@@ -6,6 +6,22 @@ use lutinrs_gpu::shader::{Float4, Graph};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend = if cfg!(any(target_os = "macos", target_os = "ios")) { Backend::Metal } else { Backend::Vulkan };
     let device = NativeDevice::open(backend)?;
+    if std::env::args().any(|arg|arg=="--components") {
+        let extent=Extent2d::new(9,7)?;let format=TextureFormat::Rgba8Unorm;
+        let source=device.create_texture(TextureDescriptor::new(extent,format,1,1,TextureUsage::STORAGE|TextureUsage::COPY_DESTINATION)?)?;
+        let destination=device.create_texture(TextureDescriptor::new(extent,format,1,1,TextureUsage::STORAGE|TextureUsage::COPY_SOURCE)?)?;
+        device.upload_texture(&source,0,&[32,200,64,255].repeat(63))?;
+        let mut graph=Graph::new()?;let input=graph.input::<Float4>(0)?;
+        let threshold=graph.constant::<Float4>(&[0.5;4])?;
+        let one=graph.constant::<Float4>(&[1.0;4])?;let zero=graph.constant::<Float4>(&[0.0;4])?;
+        let result=graph.select_components(lutinrs_gpu::shader::ScalarComparison::Greater,input,threshold,one,zero)?;
+        let shader=graph.compute_image_map(result)?;
+        device.dispatch_image_compute(&shader,&source,&destination)?;
+        let mut output=[0u8;63*4];device.read_texture(&destination,0,&mut output)?;
+        assert!(output.as_chunks::<4>().0.iter().all(|pixel| *pixel==[0,255,0,255]));
+        println!("{backend:?}: individually selected RGBA channels");
+        return Ok(());
+    }
     if std::env::args().any(|arg| arg == "--sequence") {
         let extent=Extent2d::new(9,7)?;
         let format=TextureFormat::Rgba8Unorm;

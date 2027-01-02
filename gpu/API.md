@@ -467,3 +467,5 @@ The same bounded shared framebuffer cache now serves ordinary single-pipeline mu
 A retained shared framebuffer hit now compares the borrowed exact attachments directly, avoiding a heap allocation for the key vector and recomputing immutable image-size totals. Misses still enforce the logical-memory bound. No timing claim without a local benchmark.
 
 `trim_texture_caches(texture)` selectively evicts this owned texture's internal framebuffer/storage views and a matching shared device framebuffer, without invalidating the texture or independently returned sampled views. Backend ownership is checked; no global external-resource registry is touched.
+
+`Graph::select_components` adds lane-wise typed vector comparison/selection in vertex, fragment, bounded element-map and image-map shaders. SPIR-V vector bool comparisons feed OpSelect directly (no scalar condition replication), MSL uses vector select. It enables branchless per-channel tone-map/color thresholds, without arbitrary control flow. `storage_image --components` checks independent RGBA channel selection.

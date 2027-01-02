@@ -121,6 +121,7 @@ enum Op {
     Constant([f32; 4]), Input(u8), UintInput(u8), VertexIndex, InstanceIndex, PointCoord, FragmentPosition, FrontFacing, Binary(Binary, usize, usize), Scale(usize, usize),
     Dot(usize, usize), Normalize(usize), Cross(usize, usize), Reflect(usize, usize),
     Select(ScalarComparison, usize, usize, usize, usize),
+    SelectComponents(ScalarComparison,usize,usize,usize,usize),
     Clamp(usize, usize, usize), Mix(usize, usize, usize), Pow(usize, usize),
     MathUnary(MathUnary, usize), MathBinary(MathBinary, usize, usize), SmoothStep(usize, usize, usize),
     Length(usize), Distance(usize, usize), FaceForward(usize, usize, usize), Fma(usize, usize, usize), Refract(usize, usize, usize), Derivative(Derivative, usize), Compose2(usize, usize), Compose3(usize, usize, usize),
@@ -1194,6 +1195,13 @@ impl Graph {
         self.push(Op::Select(comparison, self.get(a)?, self.get(b)?, self.get(when_true)?, self.get(when_false)?))
     }
 
+    /// Componentwise typed vector comparison and selection. Unlike scalar
+    /// select, each output lane chooses independently; no data-dependent
+    /// control flow, resource index or unbounded operation is introduced.
+    pub fn select_components<T:Vector>(&mut self,comparison:ScalarComparison,a:Expr<T>,b:Expr<T>,when_true:Expr<T>,when_false:Expr<T>) -> Result<Expr<T>,GpuError> {
+        self.push(Op::SelectComponents(comparison,self.get(a)?,self.get(b)?,self.get(when_true)?,self.get(when_false)?))
+    }
+
     pub fn clamp<T: Value>(&mut self, value: Expr<T>, low: Expr<T>, high: Expr<T>) -> Result<Expr<T>, GpuError> {
         self.push(Op::Clamp(self.get(value)?, self.get(low)?, self.get(high)?))
     }
@@ -1602,6 +1610,7 @@ impl Graph {
                 Op::Cross(a, b) => { let _ = write!(source, "cross(n{a}, n{b})"); }
                 Op::Reflect(a, b) => { let _ = write!(source, "reflect(n{a}, n{b})"); }
                 Op::Select(comparison, a, b, yes, no) => { let _ = write!(source, "(n{a} {} n{b}) ? n{yes} : n{no}", comparison.metal()); }
+                Op::SelectComponents(comparison,a,b,yes,no)=>{let _=write!(source,"select(n{no}, n{yes}, n{a} {} n{b})",comparison.metal());}
                 Op::Clamp(a, b, c) => { let _ = write!(source, "clamp(n{a}, n{b}, n{c})"); }
                 Op::Mix(a, b, c) => { let _ = write!(source, "mix(n{a}, n{b}, n{c})"); }
                 Op::Pow(a, b) => { let _ = write!(source, "pow(n{a}, n{b})"); }
@@ -1801,6 +1810,11 @@ impl Graph {
                     };
                     inst(body, 169, &[ty, value, condition, id(yes), id(no)]);
                 }
+                Op::SelectComponents(comparison,a,b,yes,no)=>{
+                    let condition=alloc();
+                    inst(body,comparison.spirv(),&[context.bool_types[node.kind.lanes()-1],condition,id(a),id(b)]);
+                    inst(body,169,&[ty,value,condition,id(yes),id(no)]);
+                }
                 Op::Clamp(a, b, c) => inst(body, 12, &[ty, value, context.ext, 43, id(a), id(b), id(c)]),
                 Op::Mix(a, b, c) => inst(body, 12, &[ty, value, context.ext, 46, id(a), id(b), id(c)]),
                 Op::Pow(a, b) => inst(body, 12, &[ty, value, context.ext, 26, id(a), id(b)]),
@@ -1915,7 +1929,7 @@ impl Graph {
         let mut bool_types = [BOOL, BOOL2, 0, 0];
         for node in &self.nodes {
             let lanes = node.kind.lanes();
-            if matches!(node.op, Op::Select(..)) && lanes > 2 && bool_types[lanes - 1] == 0 {
+            if matches!(node.op, Op::Select(..)|Op::SelectComponents(..)) && lanes > 2 && bool_types[lanes - 1] == 0 {
                 bool_types[lanes - 1] = alloc();
                 inst(&mut globals, 23, &[bool_types[lanes - 1], BOOL, lanes as u32]);
             }
@@ -2127,7 +2141,7 @@ impl Graph {
         let depth_variable = if matches!(output, StageOutput::FragmentDepth(..) | StageOutput::FragmentAdvanced {depth:Some(_),..}) { Some(alloc()) } else { None };
         let cutout_ids = if matches!(output, StageOutput::FragmentCutout(..) | StageOutput::DepthCutout(..) | StageOutput::FragmentAdvanced {cutout:Some(_),..}) { Some((alloc(), alloc(), alloc(), alloc(), alloc())) } else { None };
         let dynamic_array = self.nodes.iter().any(|node| matches!(node.op, Op::ArraySample { layer: ArrayLayer::Bounded { .. }, .. } | Op::Fetch2d { x: ArrayLayer::Bounded { .. }, .. } | Op::Fetch3 { coordinate: [ArrayLayer::Bounded { .. }, ..], .. } | Op::PaletteTransform { index: ArrayLayer::Bounded { .. }, .. } | Op::PaletteLoad { index: ArrayLayer::Bounded { .. }, .. }));
-        let selection = self.nodes.iter().any(|node| matches!(node.op, Op::Select(..)));
+        let selection = self.nodes.iter().any(|node| matches!(node.op, Op::Select(..)|Op::SelectComponents(..)));
         let boolean = if dynamic_array || selection || front_facing.is_some() || depth_variable.is_some() || matches!(point_size,Some(PointOutput::Dynamic{..})) { Some(cutout_ids.map_or_else(&mut alloc, |ids| ids.0)) } else { cutout_ids.map(|ids| ids.0) };
         let array_boolean = if dynamic_array { boolean } else { None };
         let mut resource_vars = [0u32; MAX_INPUTS];
@@ -2473,6 +2487,11 @@ impl Graph {
                         vector
                     };
                     inst(&mut body, 169, &[ty, value, condition, id(yes), id(no)]);
+                }
+                Op::SelectComponents(comparison,a,b,yes,no)=>{
+                    let condition=alloc();
+                    inst(&mut body,comparison.spirv(),&[bool_types[node.kind.lanes()-1],condition,id(a),id(b)]);
+                    inst(&mut body,169,&[ty,value,condition,id(yes),id(no)]);
                 }
                 Op::Clamp(a, b, c) => inst(&mut body, 12, &[ty, value, EXT, 43, id(a), id(b), id(c)]),
                 Op::Mix(a, b, c) => inst(&mut body, 12, &[ty, value, EXT, 46, id(a), id(b), id(c)]),
@@ -2902,7 +2921,7 @@ fn spirv_bounded_float(body: &mut Vec<u32>, globals: &mut Vec<u32>, mut alloc: i
 fn selection_types(nodes: &[Node], globals: &mut Vec<u32>, boolean: u32, mut alloc: impl FnMut() -> u32) -> [u32; 4] {
     let mut types = [boolean, 0, 0, 0];
     for node in nodes {
-        if matches!(node.op, Op::Select(..)) && node.kind.lanes() > 1 {
+        if matches!(node.op, Op::Select(..)|Op::SelectComponents(..)) && node.kind.lanes() > 1 {
             let index = node.kind.lanes() - 1;
             if types[index] == 0 {
                 types[index] = alloc();
