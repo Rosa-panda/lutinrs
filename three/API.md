@@ -849,3 +849,5 @@ MeshStandardMaterial::to_three_json_record_with_textures — [src/material_textu
 `lutinrs_three::export_three_json_with_resources` / Scene::to_three_json_with_resources — [src/three_json.rs](src/three_json.rs), actual static native Scene document with explicitly provided texture/source resource records and material UUID references.
 
 Explicit Scene JSON resource export also preserves registered background/environment texture UUIDs supported by the existing importer; advanced nondefault scene state remains outside this static contract.
+
+- Scene.js pinned r188 `Scene.toJSON` / ObjectLoader static scene fields: native JSON now preserves the existing background/environment intensity, XYZ rotation and background blurriness values (finite, intensity ≥0, blur 0..1, non-XYZ order rejected). Defaults omitted in native output and restored on read; nested Scene metadata is not silently flattened. No changes to environment lighting, filtering, PMREM, or render-path semantics. Source-only; local verification pending.

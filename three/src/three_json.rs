@@ -335,10 +335,14 @@ fn export_three_json_internal<'a>(
 )->Result<String,ThreeJsonError>{
     if scene.ambient_occlusion.is_some()||scene.override_material.is_some()
         ||(texture_ids.is_none()&&(scene.environment.is_some()||scene.background_texture.is_some()))
-        ||(scene.background.is_some()&&scene.background_texture.is_some())
-        ||scene.background_rotation!=crate::Euler::default()||scene.environment_rotation!=crate::Euler::default()
-        ||scene.background_intensity!=1.0||scene.environment_intensity!=1.0||scene.background_blurriness!=0.0{
+        ||(scene.background.is_some()&&scene.background_texture.is_some()){
         return Err(ThreeJsonError::UnsupportedFeature("native JSON advanced scene state"));
+    }
+    if !scene.background_rotation.is_finite()||!scene.environment_rotation.is_finite()
+        ||!(0.0..=1.0).contains(&scene.background_blurriness)
+        ||!scene.background_intensity.is_finite()||scene.background_intensity<0.0
+        ||!scene.environment_intensity.is_finite()||scene.environment_intensity<0.0{
+        return Err(ThreeJsonError::Invalid);
     }
     let mut writer=Writer{texture_ids,reserved_ids,..Default::default()};
     if let Some(fields)=resource_fields{writer.account(fields.len().checked_add(1).ok_or(ThreeJsonError::TooLarge)?)?;}
@@ -353,6 +357,14 @@ fn export_three_json_internal<'a>(
         let ids=texture_ids.ok_or(ThreeJsonError::UnsupportedFeature("scene environment texture not registered"))?;
         let id=ids.get(&(Arc::as_ptr(environment)as usize)).ok_or(ThreeJsonError::UnsupportedFeature("scene environment texture not registered"))?;
         extra.push_str(&format!(",\"environment\":{}",quote(id)));
+    }
+    // Omit defaults to preserve previous document output; the paired loader
+    // supplies the Scene defaults. Native Scene represents XYZ Euler order.
+    if scene.background_blurriness!=0.0{extra.push_str(&format!(",\"backgroundBlurriness\":{}",scene.background_blurriness));}
+    if scene.background_intensity!=1.0{extra.push_str(&format!(",\"backgroundIntensity\":{}",scene.background_intensity));}
+    if scene.environment_intensity!=1.0{extra.push_str(&format!(",\"environmentIntensity\":{}",scene.environment_intensity));}
+    for (key,rotation) in [("backgroundRotation",scene.background_rotation),("environmentRotation",scene.environment_rotation)]{
+        if rotation!=crate::Euler::default(){extra.push_str(&format!(",\"{key}\":[{},{},{},\"XYZ\"]",rotation.x,rotation.y,rotation.z));}
     }
     if let Some(fog)=scene.fog{
         fog.factor(0.0).map_err(|_|ThreeJsonError::Invalid)?;

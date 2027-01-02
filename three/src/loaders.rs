@@ -665,7 +665,7 @@ impl ObjectLoader{
         }
         fn object(j:&crate::json::Json)->Result<crate::Object3D,LoaderError>{
             for key in j.object()?.keys(){
-                if !matches!(key.as_str(),"uuid"|"type"|"name"|"matrix"|"matrixAutoUpdate"|"position"|"rotation"|"quaternion"|"scale"|"pivot"|"visible"|"layers"|"castShadow"|"receiveShadow"|"renderOrder"|"up"|"userData"|"children"|"geometry"|"material"|"background"|"environment"|"fog"|"morphTargetInfluences"|"morphTargetDictionary"|"fov"|"zoom"|"near"|"far"|"aspect"|"focus"|"filmGauge"|"filmOffset"|"view"|"left"|"right"|"top"|"bottom"|"color"|"intensity"|"groundColor"|"distance"|"decay"|"angle"|"penumbra"|"width"|"height"|"target"|"center"|"levels"|"autoUpdate"|"transition"|"shadow"|"sh"){return Err(LoaderError::Unsupported{line:0});}
+                if !matches!(key.as_str(),"uuid"|"type"|"name"|"matrix"|"matrixAutoUpdate"|"position"|"rotation"|"quaternion"|"scale"|"pivot"|"visible"|"layers"|"castShadow"|"receiveShadow"|"renderOrder"|"up"|"userData"|"children"|"geometry"|"material"|"background"|"environment"|"backgroundBlurriness"|"backgroundIntensity"|"backgroundRotation"|"environmentIntensity"|"environmentRotation"|"fog"|"morphTargetInfluences"|"morphTargetDictionary"|"fov"|"zoom"|"near"|"far"|"aspect"|"focus"|"filmGauge"|"filmOffset"|"view"|"left"|"right"|"top"|"bottom"|"color"|"intensity"|"groundColor"|"distance"|"decay"|"angle"|"penumbra"|"width"|"height"|"target"|"center"|"levels"|"autoUpdate"|"transition"|"shadow"|"sh"){return Err(LoaderError::Unsupported{line:0});}
             }
             let mut o=crate::Object3D::new();
             if let Some(n)=j.get("name"){o.name=n.string()?.to_owned();}
@@ -754,6 +754,7 @@ impl ObjectLoader{
         fn walk(j:&crate::json::Json,geometry:&BTreeMap<String,crate::BufferGeometryData>,mats:&BTreeMap<String,crate::MeshStandardMaterial>,depth:usize,budget:&mut usize,parent:crate::Matrix4,target_positions:&BTreeMap<String,Vector3>)->Result<crate::Node,LoaderError>{
             if depth>=128{return Err(LoaderError::Limit);}*budget=budget.checked_add(1).filter(|&n|n<=16_777_216).ok_or(LoaderError::Limit)?;
             let kind=required_json(j,"type")?.string()?;
+            if (depth!=0||kind!="Scene")&&["backgroundBlurriness","backgroundIntensity","backgroundRotation","environmentIntensity","environmentRotation"].iter().any(|key|j.get(key).is_some()){return Err(LoaderError::Unsupported{line:0});}
             let o=object(j)?;let world=parent.multiplied(o.local_matrix().map_err(|_|LoaderError::Malformed{line:0})?);
             let children=j.get("children").map(|x|x.array()).transpose()?.unwrap_or(&[]);
             if kind=="LOD"{
@@ -896,6 +897,21 @@ impl ObjectLoader{
             else{scene.background_texture=Some(textures.get(background.string()?).cloned().ok_or(LoaderError::Malformed{line:0})?);}
         }
         if let Some(environment)=root.get("environment"){scene.environment=Some(textures.get(environment.string()?).cloned().ok_or(LoaderError::Malformed{line:0})?);}
+        // Scene metadata is stored independently of resource and render state.
+        fn scene_rotation(value:Option<&crate::json::Json>)->Result<crate::Euler,LoaderError>{
+            let Some(value)=value else{return Ok(crate::Euler::default());};
+            let a=value.array()?;if a.len()!=4{return Err(LoaderError::Malformed{line:0});}
+            if a[3].string()?!="XYZ"{return Err(LoaderError::Unsupported{line:0});}
+            Ok(crate::Euler::new(record_f32(&a[0])?,record_f32(&a[1])?,record_f32(&a[2])?))
+        }
+        scene.background_blurriness=number(root,"backgroundBlurriness",0.0)?;
+        scene.background_intensity=number(root,"backgroundIntensity",1.0)?;
+        scene.environment_intensity=number(root,"environmentIntensity",1.0)?;
+        if !(0.0..=1.0).contains(&scene.background_blurriness)||scene.background_intensity<0.0||scene.environment_intensity<0.0{
+            return Err(LoaderError::Malformed{line:0});
+        }
+        scene.background_rotation=scene_rotation(root.get("backgroundRotation"))?;
+        scene.environment_rotation=scene_rotation(root.get("environmentRotation"))?;
         if let Some(fog)=root.get("fog"){
             let c=color(fog,"color",crate::Color::WHITE)?;
             scene.fog=Some(match required_json(fog,"type")?.string()?{
