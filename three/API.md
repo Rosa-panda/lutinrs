@@ -841,3 +841,5 @@ GLTFExporter::parse_scenes and parse_scenes_with_container_options reuse single-
 TextureFit::apply_to_texture and TextureUtils::contain_texture/cover_texture/fill_texture apply actual repeat/offset to an existing native 2D UV descriptor; explicit matrix overrides and other fields are retained.
 
 `lutinrs_three::LocalAssetLibrary` — [src/local_asset_library.rs](src/local_asset_library.rs), immutable local texture/material resource table with stable shared native handles, source ID/format cache and passive authoring metadata.
+
+MeshStandardMaterial::to_three_json_record_with_textures — [src/material_texture_record.rs](src/material_texture_record.rs), ordinary material descriptor plus all 27 explicit registered texture UUID map fields, preserving scalar and user metadata.

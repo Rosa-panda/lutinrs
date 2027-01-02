@@ -57,6 +57,7 @@ mod local_asset_handlers;
 mod encoded_image;
 mod bitmap_image;
 mod materials;
+mod material_texture_record;
 mod math;
 mod mesh_cut;
 mod mesh_cut_cap;
