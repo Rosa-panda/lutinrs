@@ -579,3 +579,5 @@ Selected shaped layer draws may sample separately initialized views of the same 
 Local consumer: `cargo run -p lutinrs-gpu --example storage_image -- --array` uploads one small generated RGBA8 image, submits 3 ordered native mixed storage transforms (2D→array layer0→layer1→2D), and compares both output readbacks. Not run in current cloud stage.
 
 `draw_graph_mixed_target_sequence` shares a fixed selection of 1–4 ordinary/shaped color attachments and optional ordinary/shaped depth among 1–64 compatible material/geometry pipelines in one native render pass. It validates every material's sampled subresources and native pipeline load policies before submission. Still no shaped MSAA; local validation pending.
+
+`draw_graph_mixed_target_indirect_sequence` similarly batches validated immutable native indirect material commands across mixed regular/shaped MRT. Bounded to 64 material groups and existing 4096 total packet limit. No arbitrary GPU-generated argument buffers are enabled; local validation pending.

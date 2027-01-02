@@ -2288,14 +2288,22 @@ impl NativeDevice {
     /// and shaped array/cube layers. Every attachment is a real native view.
     /// A regular or shaped depth layer is optional; no implicit copies or resolves.
     pub fn draw_graph_mixed_targets(&self,pipeline:&NativeRenderPipeline,colors:&[MixedColorTarget<'_>],depth:Option<MixedDepthTarget<'_>>,request:DrawRequest<'_>,additional:&[DrawSpan<'_>])->Result<(),GpuError>{
-        self.draw_graph_mixed_targets_impl(colors,depth,&[PipelineDraw{pipeline,request}],additional)
+        self.draw_graph_mixed_targets_impl(colors,depth,&[PipelineDraw{pipeline,request}],additional,None)
     }
     /// Up to 64 compatible graphics pipelines sharing mixed regular/shaped
     /// single-sample native MRT attachments in one render pass.
     pub fn draw_graph_mixed_target_sequence(&self,colors:&[MixedColorTarget<'_>],depth:Option<MixedDepthTarget<'_>>,draws:&[PipelineDraw<'_>])->Result<(),GpuError>{
-        self.draw_graph_mixed_targets_impl(colors,depth,draws,&[])
+        self.draw_graph_mixed_targets_impl(colors,depth,draws,&[],None)
     }
-    fn draw_graph_mixed_targets_impl(&self,colors:&[MixedColorTarget<'_>],depth:Option<MixedDepthTarget<'_>>,draws:&[PipelineDraw<'_>],additional:&[DrawSpan<'_>])->Result<(),GpuError>{
+    /// Native sealed indirect material groups drawing to mixed 2D/shaped targets
+    /// in one single-sample pass. Argument packet and geometry validation unchanged.
+    pub fn draw_graph_mixed_target_indirect_sequence(&self,colors:&[MixedColorTarget<'_>],depth:Option<MixedDepthTarget<'_>>,draws:&[PipelineIndirectDraw<'_>])->Result<(),GpuError>{
+        if draws.is_empty()||draws.len()>64{return Err(GpuError::InvalidDescriptor("mixed indirect draw requires 1..64 groups"));}
+        let direct:Vec<_>=draws.iter().map(|draw|PipelineDraw{pipeline:draw.pipeline,request:draw.request}).collect();
+        let arguments:Vec<_>=draws.iter().map(|draw|draw.arguments).collect();
+        self.draw_graph_mixed_targets_impl(colors,depth,&direct,&[],Some(&arguments))
+    }
+    fn draw_graph_mixed_targets_impl(&self,colors:&[MixedColorTarget<'_>],depth:Option<MixedDepthTarget<'_>>,draws:&[PipelineDraw<'_>],additional:&[DrawSpan<'_>],indirect:Option<&[&NativeIndirectDraws]>)->Result<(),GpuError>{
         if colors.is_empty()||colors.len()>4||draws.is_empty()||draws.len()>64||draws.iter().any(|draw|draw.pipeline.plan.samples()!=1||draw.pipeline.plan.is_depth_only()||draw.request.resolve.is_some()||draw.request.second_color.is_some()||!draw.request.additional_colors.is_empty()||depth.is_some()&&draw.request.depth.is_some())||draws.len()>1&&!additional.is_empty(){return Err(GpuError::InvalidDescriptor("mixed draw requires 1..4 explicit single-sample color targets and 1..64 compatible draws"));}
         let mut accepted:Vec<(&NativeImage,usize)>=Vec::with_capacity(colors.len()+usize::from(depth.is_some()));
         let mut proxies=Vec::with_capacity(colors.len());
@@ -2332,7 +2340,11 @@ impl NativeDevice {
             None=>None,
         };
         let prepared:Vec<_>=draws.iter().map(|draw|PipelineDraw{pipeline:draw.pipeline,request:DrawRequest{depth:depth_target.or(draw.request.depth),second_color:targets.get(1).copied(),additional_colors:targets.get(2..).unwrap_or(&[]),..draw.request}}).collect();
-        let result=if prepared.len()==1{self.draw_graph_batch(prepared[0].pipeline,first.texture,first.mip,prepared[0].request,additional,first.clear)}else{self.draw_graph_sequence(first.texture,first.mip,&prepared,first.clear)};
+        let result=if let Some(arguments)=indirect{
+            if arguments.len()!=prepared.len()||!additional.is_empty(){return Err(GpuError::InvalidDescriptor("mixed indirect group count mismatch"));}
+            let groups:Vec<_>=prepared.iter().zip(arguments).map(|(draw,&arguments)|PipelineIndirectDraw{pipeline:draw.pipeline,request:draw.request,arguments}).collect();
+            self.draw_graph_indirect_sequence(first.texture,first.mip,&groups,first.clear)
+        }else if prepared.len()==1{self.draw_graph_batch(prepared[0].pipeline,first.texture,first.mip,prepared[0].request,additional,first.clear)}else{self.draw_graph_sequence(first.texture,first.mip,&prepared,first.clear)};
         for (image,index) in accepted{image.initialized[index].set(result.is_ok());}result
     }
 
