@@ -4,7 +4,7 @@
 //! MSL source. This initial scalar/vector subset covers arithmetic, interpolation
 //! and common lighting expressions, including texture/sampler bindings and
 //! typed uniform blocks. General matrix expressions, storage bindings, control
-//! flow and compute stages remain future lowering.
+//! flow and general compute stages remain future lowering.
 use crate::GpuError;
 use std::fmt::Write;
 use std::marker::PhantomData;
@@ -146,6 +146,41 @@ pub struct VertexShader {
     pub inputs: Vec<InterfaceVariable>,
     pub varyings: Vec<InterfaceVariable>,
     pub bindings: Vec<ShaderBinding>,
+}
+
+/// A bounded one-dimensional compute map over owned vec4 storage buffers.
+/// Source at binding 0, destination at binding 1, count uniform at binding 2.
+/// Native submission is the responsibility of the general device adapter.
+#[derive(Clone, Debug)]
+pub struct ComputeMapShader {
+    pub spirv: Vec<u32>,
+    pub metal: String,
+    pub workgroup_size: u32,
+}
+
+impl ComputeMapShader {
+    pub fn dispatch_groups(&self, elements: u32) -> Result<[u32; 3], GpuError> {
+        if elements == 0 || !(1..=128).contains(&self.workgroup_size) {
+            return Err(GpuError::InvalidDescriptor("invalid compute element/workgroup count"));
+        }
+        Ok([elements.div_ceil(self.workgroup_size), 1, 1])
+    }
+
+    /// Check descriptor bounds before a native adapter binds its buffers.
+    /// Actual resources still need device-identity and usage validation.
+    pub fn validate_buffers(&self, elements: u32, source: crate::BufferDescriptor,
+        destination: crate::BufferDescriptor, count: crate::BufferDescriptor) -> Result<(), GpuError> {
+        self.dispatch_groups(elements)?;
+        let bytes = u64::from(elements).checked_mul(16).ok_or(GpuError::SizeOverflow)?;
+        if !source.usage().contains(crate::BufferUsage::STORAGE)
+            || !destination.usage().contains(crate::BufferUsage::STORAGE)
+            || !count.usage().contains(crate::BufferUsage::UNIFORM) {
+            return Err(GpuError::InvalidDescriptor("compute map binding usage mismatch"));
+        }
+        source.validate_range(0, bytes)?;
+        destination.validate_range(0, bytes)?;
+        count.validate_range(0, 4)
+    }
 }
 
 /// Typed graph output associated with one interpolated vertex/fragment location.
@@ -449,6 +484,22 @@ impl Graph {
         }
         source.push_str(") {\n");
 
+        self.emit_metal_nodes(&mut source, false);
+        match output {
+            StageOutput::Fragment(index) => { let _ = writeln!(source, "  return n{index};\n}}"); }
+            StageOutput::Vertex { position, varyings } => {
+                source.push_str("  GpuOutput output;\n");
+                let _ = writeln!(source, "  output.position = float4(n{position}.x, -n{position}.y, n{position}.z, n{position}.w);");
+                for v in varyings {
+                    let _ = writeln!(source, "  output.o{} = n{};", v.variable.location, v.index);
+                }
+                source.push_str("  return output;\n}\n");
+            }
+        }
+        source
+    }
+
+    fn emit_metal_nodes(&self, source: &mut String, compute: bool) {
         for (index, node) in self.nodes.iter().enumerate() {
             let _ = write!(source, "  {} n{} = ", node.kind.msl(), index);
             match node.op {
@@ -460,7 +511,10 @@ impl Graph {
                     }
                     if node.kind.lanes() > 1 { source.push(')'); }
                 }
-                Op::Input(location) => { let _ = write!(source, "input.i{location}"); }
+                Op::Input(location) => {
+                    if compute { source.push_str("source[gid]"); }
+                    else { let _ = write!(source, "input.i{location}"); }
+                }
                 Op::Binary(op, a, b) => { let _ = write!(source, "n{a} {} n{b}", op.symbol()); }
                 Op::Scale(a, b) => { let _ = write!(source, "n{a} * n{b}"); }
                 Op::Dot(a, b) => { let _ = write!(source, "dot(n{a}, n{b})"); }
@@ -484,18 +538,167 @@ impl Graph {
             }
             source.push_str(";\n");
         }
-        match output {
-            StageOutput::Fragment(index) => { let _ = writeln!(source, "  return n{index};\n}}"); }
-            StageOutput::Vertex { position, varyings } => {
-                source.push_str("  GpuOutput output;\n");
-                let _ = writeln!(source, "  output.position = float4(n{position}.x, -n{position}.y, n{position}.z, n{position}.w);");
-                for v in varyings {
-                    let _ = writeln!(source, "  output.o{} = n{};", v.variable.location, v.index);
+    }
+
+    /// Compile a bounded one-dimensional element map: one vec4 input at
+    /// location zero is the current source element, and the returned vec4 is
+    /// the corresponding destination element. No arbitrary indexing, external
+    /// pointers or graph resource bindings are accepted in this subset.
+    pub fn compute_map(&self, output: Expr<Float4>, workgroup_size: u32) -> Result<ComputeMapShader, GpuError> {
+        let output = self.get(output)?;
+        if !(1..=128).contains(&workgroup_size)
+            || self.inputs[0].is_none_or(|index| self.nodes[index].kind != ValueKind::Vec4)
+            || self.inputs[1..].iter().any(Option::is_some)
+            || self.bindings.iter().any(Option::is_some) {
+            return Err(GpuError::InvalidDescriptor("compute map requires one vec4 input, no extra resource bindings and workgroup 1..128"));
+        }
+        let mut metal = String::from("#include <metal_stdlib>\nusing namespace metal;\n");
+        metal.push_str("kernel void gpu_compute(device const float4* source [[buffer(0)]], device float4* destination [[buffer(1)]], constant uint& count [[buffer(2)]], uint gid [[thread_position_in_grid]]) {\n  if (gid >= count) return;\n");
+        self.emit_metal_nodes(&mut metal, true);
+        let _ = writeln!(metal, "  destination[gid] = n{output};\n}}");
+        Ok(ComputeMapShader { spirv: self.emit_compute_spirv(output, workgroup_size)?, metal, workgroup_size })
+    }
+
+    fn emit_compute_spirv(&self, output: usize, workgroup_size: u32) -> Result<Vec<u32>, GpuError> {
+        // Fixed IDs for buffer/uniform types and the guarded invocation flow.
+        const UINT: u32 = 7;
+        const BOOL: u32 = 9;
+        const GID: u32 = 11;
+        const SRC: u32 = 15;
+        const DST: u32 = 16;
+        const VEC4_PTR: u32 = 17;
+        const COUNT: u32 = 20;
+        const UINT_PTR: u32 = 21;
+        const ZERO: u32 = 22;
+        const EXT: u32 = 23;
+        const MAIN: u32 = 24;
+        const ENTRY: u32 = 25;
+        const GID_VALUE: u32 = 26;
+        const INDEX: u32 = 27;
+        const SRC_LEN: u32 = 28;
+        const DST_LEN: u32 = 29;
+        const COUNT_PTR: u32 = 30;
+        const COUNT_VALUE: u32 = 31;
+        const COND_COUNT: u32 = 32;
+        const COND_SRC: u32 = 33;
+        const COND_DST: u32 = 34;
+        const COND_A: u32 = 35;
+        const COND_ALL: u32 = 36;
+        const THEN: u32 = 37;
+        const MERGE: u32 = 38;
+        const SOURCE_PTR: u32 = 39;
+        const DEST_PTR: u32 = 40;
+        let id = |index: usize| 41 + index as u32;
+        let mut next = id(self.nodes.len());
+        let mut alloc = || { let current = next; next += 1; current };
+        let mut annotations = Vec::new();
+        let mut globals = Vec::new();
+        let mut body = Vec::new();
+
+        inst(&mut annotations, 71, &[GID, 11, 28]); // BuiltIn GlobalInvocationId
+        inst(&mut annotations, 71, &[12, 6, 16]); // vec4 ArrayStride
+        inst(&mut annotations, 71, &[13, 3]); // BufferBlock (SPIR-V 1.0)
+        inst(&mut annotations, 72, &[13, 0, 35, 0]); // Offset
+        inst(&mut annotations, 71, &[18, 2]); // count Block
+        inst(&mut annotations, 72, &[18, 0, 35, 0]);
+        for (binding, variable) in [SRC, DST, COUNT].into_iter().enumerate() {
+            inst(&mut annotations, 71, &[variable, 34, 0]);
+            inst(&mut annotations, 71, &[variable, 33, binding as u32]);
+        }
+
+        inst(&mut globals, 22, &[1, 32]);
+        for lanes in 2..=4 { inst(&mut globals, 23, &[lanes, 1, lanes]); }
+        inst(&mut globals, 19, &[5]);
+        inst(&mut globals, 33, &[6, 5]);
+        inst(&mut globals, 21, &[UINT, 32, 0]);
+        inst(&mut globals, 23, &[8, UINT, 3]);
+        inst(&mut globals, 20, &[BOOL]);
+        inst(&mut globals, 32, &[10, 1, 8]);
+        inst(&mut globals, 59, &[10, GID, 1]);
+        inst(&mut globals, 29, &[12, 4]); // runtime vec4 array
+        inst(&mut globals, 30, &[13, 12]);
+        inst(&mut globals, 32, &[14, 2, 13]); // Uniform + BufferBlock storage buffer
+        inst(&mut globals, 59, &[14, SRC, 2]);
+        inst(&mut globals, 59, &[14, DST, 2]);
+        inst(&mut globals, 32, &[VEC4_PTR, 2, 4]);
+        inst(&mut globals, 30, &[18, UINT]);
+        inst(&mut globals, 32, &[19, 2, 18]);
+        inst(&mut globals, 59, &[19, COUNT, 2]);
+        inst(&mut globals, 32, &[UINT_PTR, 2, UINT]);
+        inst(&mut globals, 43, &[UINT, ZERO, 0]);
+
+        for (index, node) in self.nodes.iter().enumerate() {
+            let ty = node.kind.spirv_type();
+            let value = id(index);
+            match node.op {
+                Op::Constant(components) => {
+                    if node.kind == ValueKind::Scalar { inst(&mut globals, 43, &[1, value, components[0].to_bits()]); }
+                    else {
+                        let mut operands = vec![ty, value];
+                        for component in &components[..node.kind.lanes()] {
+                            let component_id = alloc();
+                            inst(&mut globals, 43, &[1, component_id, component.to_bits()]);
+                            operands.push(component_id);
+                        }
+                        inst(&mut globals, 44, &operands);
+                    }
                 }
-                source.push_str("  return output;\n}\n");
+                Op::Input(0) => inst(&mut body, 61, &[ty, value, SOURCE_PTR]),
+                Op::Binary(op, a, b) => inst(&mut body, op.opcode(), &[ty, value, id(a), id(b)]),
+                Op::Scale(a, b) => inst(&mut body, if node.kind == ValueKind::Scalar { 133 } else { 142 }, &[ty, value, id(a), id(b)]),
+                Op::Dot(a, b) => inst(&mut body, 148, &[ty, value, id(a), id(b)]),
+                Op::Normalize(a) => inst(&mut body, 12, &[ty, value, EXT, 69, id(a)]),
+                Op::Cross(a, b) => inst(&mut body, 12, &[ty, value, EXT, 68, id(a), id(b)]),
+                Op::Reflect(a, b) => inst(&mut body, 12, &[ty, value, EXT, 71, id(a), id(b)]),
+                Op::Clamp(a, b, c) => inst(&mut body, 12, &[ty, value, EXT, 43, id(a), id(b), id(c)]),
+                Op::Mix(a, b, c) => inst(&mut body, 12, &[ty, value, EXT, 46, id(a), id(b), id(c)]),
+                Op::Pow(a, b) => inst(&mut body, 12, &[ty, value, EXT, 26, id(a), id(b)]),
+                Op::Compose4(a, b) => inst(&mut body, 80, &[ty, value, id(a), id(b)]),
+                Op::Xyz(a) => inst(&mut body, 79, &[ty, value, id(a), id(a), 0, 1, 2]),
+                Op::Extract(a, component) => inst(&mut body, 81, &[ty, value, id(a), u32::from(component)]),
+                _ => return Err(GpuError::InvalidDescriptor("unsupported node in compute element map")),
             }
         }
-        source
+        let mut words = vec![0x0723_0203, 0x0001_0000, 0, next, 0];
+        inst(&mut words, 17, &[1]);
+        let mut import = vec![EXT];
+        import.extend(string_words("GLSL.std.450"));
+        inst(&mut words, 11, &import);
+        inst(&mut words, 14, &[0, 1]);
+        let mut entry = vec![5, MAIN];
+        entry.extend(string_words("gpu_compute"));
+        entry.push(GID);
+        inst(&mut words, 15, &entry);
+        inst(&mut words, 16, &[MAIN, 17, workgroup_size, 1, 1]); // LocalSize
+        words.extend(annotations);
+        words.extend(globals);
+        inst(&mut words, 54, &[5, MAIN, 0, 6]);
+        inst(&mut words, 248, &[ENTRY]);
+        inst(&mut words, 61, &[8, GID_VALUE, GID]);
+        inst(&mut words, 81, &[UINT, INDEX, GID_VALUE, 0]);
+        inst(&mut words, 68, &[UINT, SRC_LEN, SRC, 0]);
+        inst(&mut words, 68, &[UINT, DST_LEN, DST, 0]);
+        inst(&mut words, 65, &[UINT_PTR, COUNT_PTR, COUNT, ZERO]);
+        inst(&mut words, 61, &[UINT, COUNT_VALUE, COUNT_PTR]);
+        // Guard all storage accesses against the logical count and the actual
+        // descriptor runtime array lengths, including padded final workgroups.
+        inst(&mut words, 176, &[BOOL, COND_COUNT, INDEX, COUNT_VALUE]);
+        inst(&mut words, 176, &[BOOL, COND_SRC, INDEX, SRC_LEN]);
+        inst(&mut words, 176, &[BOOL, COND_DST, INDEX, DST_LEN]);
+        inst(&mut words, 167, &[BOOL, COND_A, COND_COUNT, COND_SRC]);
+        inst(&mut words, 167, &[BOOL, COND_ALL, COND_A, COND_DST]);
+        inst(&mut words, 247, &[MERGE, 0]);
+        inst(&mut words, 250, &[COND_ALL, THEN, MERGE]);
+        inst(&mut words, 248, &[THEN]);
+        inst(&mut words, 65, &[VEC4_PTR, SOURCE_PTR, SRC, ZERO, INDEX]);
+        words.extend(body);
+        inst(&mut words, 65, &[VEC4_PTR, DEST_PTR, DST, ZERO, INDEX]);
+        inst(&mut words, 62, &[DEST_PTR, id(output)]);
+        inst(&mut words, 249, &[MERGE]);
+        inst(&mut words, 248, &[MERGE]);
+        inst(&mut words, 253, &[]);
+        inst(&mut words, 56, &[]);
+        Ok(words)
     }
 
     fn emit_spirv(&self, output: StageOutput<'_>) -> Vec<u32> {

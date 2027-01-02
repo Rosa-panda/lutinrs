@@ -149,3 +149,10 @@ logical block/mip sizes, scoped views, block-aligned subresource regions and
 linear row/slice transfer ranges. The `ImageDevice` / `ImageEncoder` extension
 contracts expose generic uploads/readback/copies/mip generation; native format
 feature discovery and execution remain pending.
+
+The typed graph also provides a bounded 1D compute element map, emitting
+SPIR-V and MSL for an owned vec4 storage-buffer source/destination pair and a
+count uniform. Vulkan checks invocation index against count and actual runtime
+array lengths; the Metal adapter must apply the provided descriptor-range
+validation before dispatch, and the generated kernel guards the count. Native
+general compute pipeline/dispatch execution is still pending.

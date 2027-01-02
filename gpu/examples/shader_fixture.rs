@@ -59,5 +59,13 @@ fn main() -> io::Result<()> {
     let bytes: Vec<u8> = shadow.spirv.into_iter().flat_map(u32::to_le_bytes).collect();
     std::fs::write(directory.join("shadow.frag.spv"), bytes)?;
     std::fs::write(directory.join("shadow.frag.metal"), shadow.metal)?;
+    let mut compute = Graph::new().map_err(io::Error::other)?;
+    let input = compute.input::<Float4>(0).map_err(io::Error::other)?;
+    let half = compute.constant::<Float>(&[0.5]).map_err(io::Error::other)?;
+    let output = compute.scale(input, half).map_err(io::Error::other)?;
+    let compute = compute.compute_map(output, 64).map_err(io::Error::other)?;
+    let bytes: Vec<u8> = compute.spirv.into_iter().flat_map(u32::to_le_bytes).collect();
+    std::fs::write(directory.join("map.comp.spv"), bytes)?;
+    std::fs::write(directory.join("map.comp.metal"), compute.metal)?;
     Ok(())
 }
