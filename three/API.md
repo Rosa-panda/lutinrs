@@ -510,3 +510,8 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::LUT3dlLoader` — [src/lut.rs](src/lut.rs#L139)
 - `lutinrs_three::Lut3D` — [src/lut.rs](src/lut.rs#L12)
 - `lutinrs_three::LutStorage` — [src/lut.rs](src/lut.rs#L10)
+
+- `lutinrs_three::PCDLoader` — [src/pcd.rs](src/pcd.rs#L134)
+- `lutinrs_three::PcdData` — [src/pcd.rs](src/pcd.rs#L118)
+- `lutinrs_three::PcdError` — [src/pcd.rs](src/pcd.rs#L12)
+- `lutinrs_three::PcdEncoding` — [src/pcd.rs](src/pcd.rs#L17)

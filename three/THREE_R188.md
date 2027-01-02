@@ -397,3 +397,7 @@ Native KTXLoader follows pinned r188 addon and [Khronos KTX1 specification](http
 ### Local 3D LUT authoring (source-only)
 
 Pinned r188 LUTCubeLoader/LUT3dlLoader source conventions: strict `.cube` 3D size/title/domain, red-fastest local volume; integer-grid `.3dl` with blue-fastest source converted to red-fastest, inferred unsigned output depth and retained input grid. Explicit U8 quantization rejects outside-unit outputs; Float32 preserves finite HDR/excursions. Checked trilinear sampling operates in the LUT's own numerical encoding and supports nonuniform grid; native 3D texture conversion requires uniform spacing and caller domain remap. One-dimensional/shaper/mesh dialects are explicit unsupported. No GPU/post-processing code or cloud verification.
+
+### Local ordinary point-model PCD loader (source-only)
+
+Source compared to r188 PCDLoader and [PCL PCD 0.7 format](https://pointclouds.org/documentation/tutorials/pcd_file_format.html). Bounded ASCII and fixed-layout binary, field-major LZF binary-compressed, explicit endian, organized dimensions/viewpoint metadata, packed RGB-to-linear, position/normal channel grouping and typed custom numeric attributes (including intensity/label). Legacy point view is explicit positions/colors projection, not a claim that extra attributes are rendered. Nonfinite position records, unsupported scalar types/header dialects and compressed padding fields reject. No sensor acquisition, external access or cloud verification.

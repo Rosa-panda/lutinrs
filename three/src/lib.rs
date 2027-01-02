@@ -29,6 +29,7 @@ mod import;
 mod json;
 mod ktx;
 mod lut;
+mod pcd;
 mod lights;
 mod loaders;
 mod materials;
@@ -80,6 +81,7 @@ pub use glb::{export_glb, export_gltf_json, export_glb_with_gpu_instances, expor
 pub use hdr::{HDRLoader,RGBELoader};
 pub use helpers::{ArrowHelper,AxesHelper,Box3Helper,BoxHelper,CameraHelper,GridHelper,PlaneHelper,PolarGridHelper,SphereHelper,DirectionalLightHelper,HemisphereLightHelper,PointLightHelper,SpotLightHelper};
 pub use ies::{IESLoader,IesError,IesVersion,IesHorizontalSymmetry,IesMetadata,IesProfile,IES_TILT_SAMPLES,IES_TWIST_SAMPLES};
+pub use pcd::{PCDLoader,PcdData,PcdError,PcdEncoding};
 pub use lut::{LUTCubeLoader,LUT3dlLoader,Lut3D,LutStorage};
 pub use ktx::{KTXLoader,KTX2Loader,Ktx2Data,KtxData,KtxError,KtxFormat,KtxKind,KtxLevel};
 pub use import::{import_glb, import_glb_with_images, import_gltf_json,import_gltf_json_with_resources,GltfImageInput, ImportError};

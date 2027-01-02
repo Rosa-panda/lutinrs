@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 403,
+  "count": 407,
   "examples": [
     {
       "name": "model",
@@ -4074,6 +4074,46 @@
       "category": "textures",
       "source_path": "src/lut.rs",
       "source_line": 10,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "PCDLoader",
+      "rust_path": "lutinrs_three::PCDLoader",
+      "category": "loaders",
+      "source_path": "src/pcd.rs",
+      "source_line": 134,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "PcdData",
+      "rust_path": "lutinrs_three::PcdData",
+      "category": "loaders",
+      "source_path": "src/pcd.rs",
+      "source_line": 118,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "PcdError",
+      "rust_path": "lutinrs_three::PcdError",
+      "category": "loaders",
+      "source_path": "src/pcd.rs",
+      "source_line": 12,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "PcdEncoding",
+      "rust_path": "lutinrs_three::PcdEncoding",
+      "category": "loaders",
+      "source_path": "src/pcd.rs",
+      "source_line": 17,
       "declared_as": "enum",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
