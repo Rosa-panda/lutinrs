@@ -207,6 +207,7 @@ pub(crate) struct PersistentTexture {
     descriptor: TextureDescriptor,
     layouts: Cell<[i32; 32]>,
     color_framebuffer: RefCell<Option<Rc<CachedColorFramebuffer>>>,
+    storage_view: RefCell<Option<Rc<PersistentResource>>>,
     context: Rc<Context>,
 }
 
@@ -215,6 +216,7 @@ impl Drop for PersistentTexture {
         // Cached view has no parent Rc to avoid a cycle. Retire the framebuffer
         // and its view before releasing this image and allocation.
         drop(self.color_framebuffer.get_mut().take());
+        drop(self.storage_view.get_mut().take());
         let device = self.context.device.as_ptr();
         if let Some(image) = self.image.take() {
             // SAFETY: unique owner, no pending native command, live context.
@@ -595,7 +597,7 @@ impl PersistentDevice {
         let image = allocation.image.into_raw();
         let memory = allocation.memory.into_raw();
         Ok(Rc::new(PersistentTexture { image: Some(image), memory: Some(memory), descriptor,
-            layouts: Cell::new([0; 32]), color_framebuffer: RefCell::new(None), context: Rc::clone(&self.0) }))
+            layouts: Cell::new([0; 32]), color_framebuffer: RefCell::new(None), storage_view: RefCell::new(None), context: Rc::clone(&self.0) }))
     }
 
     pub(crate) fn create_view(&self, texture: &Rc<PersistentTexture>, source: TextureDescriptor, view: TextureViewDescriptor) -> Result<Rc<PersistentResource>, GpuError> {
@@ -1510,6 +1512,7 @@ type Dispatch = unsafe extern "system" fn(Handle, u32, u32, u32);
 pub(crate) struct PersistentComputePipeline {
     // Descriptor pools drop before pipeline/layout owners.
     buffer_descriptor_cache: RefCell<std::collections::VecDeque<CachedComputeBufferDescriptor>>,
+    image_descriptor_cache: RefCell<std::collections::VecDeque<CachedComputeImageDescriptor>>,
     // Pipeline is destroyed before its layout, which retains the set layout.
     pipeline: Rc<PersistentResource>,
     layout: Rc<PersistentResource>,
@@ -1537,6 +1540,20 @@ impl ComputeBufferKey {
     }
 }
 struct CachedComputeBufferDescriptor { key: ComputeBufferKey, descriptors: ComputeDescriptors }
+struct ComputeImageKey {
+    source: Weak<PersistentResource>,
+    second: Option<Weak<PersistentResource>>,
+    destination: Weak<PersistentResource>,
+}
+impl ComputeImageKey {
+    fn matches(&self, other: &Self) -> bool {
+        Weak::ptr_eq(&self.source, &other.source) && Weak::ptr_eq(&self.destination, &other.destination)
+            && match (&self.second, &other.second) {
+                (Some(a), Some(b)) => Weak::ptr_eq(a, b), (None, None) => true, _ => false,
+            }
+    }
+}
+struct CachedComputeImageDescriptor { key: ComputeImageKey, descriptors: ComputeDescriptors }
 const COMPUTE_DESCRIPTOR_CACHE_CAPACITY: usize = 4;
 
 impl PersistentResource {
@@ -1600,7 +1617,7 @@ impl PersistentDevice {
             return Err(GpuError::NativeError(code));
         }
         let pipeline = self.own_raw(OwnedResource::new(pipeline, destroy_pipeline, device, "vkCreateComputePipelines")?.into_raw());
-        Ok(Rc::new(PersistentComputePipeline { buffer_descriptor_cache: RefCell::new(std::collections::VecDeque::new()), pipeline, layout, set_layout, source_count, image, context: Rc::clone(&self.0) }))
+        Ok(Rc::new(PersistentComputePipeline { buffer_descriptor_cache: RefCell::new(std::collections::VecDeque::new()), image_descriptor_cache: RefCell::new(std::collections::VecDeque::new()), pipeline, layout, set_layout, source_count, image, context: Rc::clone(&self.0) }))
     }
 
     fn compute_descriptors(&self, pipeline: &PersistentComputePipeline, source: Resource, second: Option<Resource>, destination: Resource,
@@ -1682,6 +1699,42 @@ impl PersistentDevice {
         Ok(ComputeDescriptors { pool, set })
     }
 
+    /// The fixed RGBA8 storage view belongs to its texture. It has no parent Rc
+    /// (which would form a cycle) and is retired before that native image.
+    fn cached_storage_view(&self, texture: &Rc<PersistentTexture>) -> Result<Rc<PersistentResource>, GpuError> {
+        self.texture_owner(texture)?;
+        if texture.descriptor.format() != crate::TextureFormat::Rgba8Unorm
+            || texture.descriptor.samples() != 1 || texture.descriptor.mip_levels() != 1
+            || !texture.descriptor.usage().contains(crate::TextureUsage::STORAGE) {
+            return Err(GpuError::InvalidDescriptor("storage compute requires owned single-mip RGBA8 storage texture"));
+        }
+        if let Some(view) = texture.storage_view.borrow().as_ref() { return Ok(Rc::clone(view)); }
+        let mut view = self.create_view(texture, texture.descriptor, TextureViewDescriptor { base_mip: 0, mip_count: 1, aspect: TextureAspect::Color })?;
+        let owner = Rc::get_mut(&mut view).ok_or(GpuError::InvalidDescriptor("fresh storage view was shared"))?;
+        drop(owner._parent.take());
+        *texture.storage_view.borrow_mut() = Some(Rc::clone(&view));
+        Ok(view)
+    }
+
+    fn cached_compute_image_descriptors(&self, pipeline: &PersistentComputePipeline, source: &Rc<PersistentResource>,
+        second: Option<&Rc<PersistentResource>>, destination: &Rc<PersistentResource>) -> Result<ComputeDescriptors, GpuError> {
+        let key = ComputeImageKey { source: Rc::downgrade(source), second: second.map(Rc::downgrade), destination: Rc::downgrade(destination) };
+        {
+            let mut cache = pipeline.image_descriptor_cache.borrow_mut();
+            if let Some(index) = cache.iter().position(|entry| entry.key.matches(&key)) {
+                let entry = cache.remove(index).ok_or(GpuError::InvalidDescriptor("compute image descriptor cache index"))?;
+                let descriptors = entry.descriptors.clone();
+                cache.push_front(entry);
+                return Ok(descriptors);
+            }
+        }
+        let descriptors = self.compute_image_descriptors(pipeline, source.handle()?, second.map(|view| view.handle()).transpose()?, destination.handle()?)?;
+        let mut cache = pipeline.image_descriptor_cache.borrow_mut();
+        cache.push_front(CachedComputeImageDescriptor { key, descriptors: descriptors.clone() });
+        if cache.len() > COMPUTE_DESCRIPTOR_CACHE_CAPACITY { drop(cache.pop_back()); }
+        Ok(descriptors)
+    }
+
     pub(crate) fn dispatch_image_compute(&self, pipeline: &Rc<PersistentComputePipeline>, source: &Rc<PersistentTexture>,
         second: Option<&Rc<PersistentTexture>>, destination: &Rc<PersistentTexture>, groups: [u32; 3]) -> Result<(), GpuError> {
         self.texture_owner(source)?; self.texture_owner(destination)?;
@@ -1696,11 +1749,10 @@ impl PersistentDevice {
         // SAFETY: owned physical device and fixed RGBA8 format.
         unsafe { get_format(self.0.physical, offscreen::native_format(crate::TextureFormat::Rgba8Unorm), &mut properties) };
         if properties.optimal & 2 == 0 { return Err(GpuError::NotImplemented(crate::Backend::Vulkan)); }
-        let view = TextureViewDescriptor { base_mip: 0, mip_count: 1, aspect: TextureAspect::Color };
-        let source_view = self.create_view(source, source.descriptor, view)?;
-        let destination_view = self.create_view(destination, destination.descriptor, view)?;
-        let second_view = second.map(|texture| self.create_view(texture, texture.descriptor, view)).transpose()?;
-        let descriptors = self.compute_image_descriptors(pipeline, source_view.handle()?, second_view.as_ref().map(|view| view.handle()).transpose()?, destination_view.handle()?)?;
+        let source_view = self.cached_storage_view(source)?;
+        let destination_view = self.cached_storage_view(destination)?;
+        let second_view = second.map(|texture| self.cached_storage_view(texture)).transpose()?;
+        let descriptors = self.cached_compute_image_descriptors(pipeline, &source_view, second_view.as_ref(), &destination_view)?;
         let bind_pipeline = direct_command!(library, c"vkCmdBindPipeline", "vkCmdBindPipeline", BindPipeline);
         let bind_sets = direct_command!(library, c"vkCmdBindDescriptorSets", "vkCmdBindDescriptorSets", BindDescriptorSets);
         let dispatch = direct_command!(library, c"vkCmdDispatch", "vkCmdDispatch", Dispatch);
