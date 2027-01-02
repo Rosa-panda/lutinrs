@@ -326,6 +326,14 @@ fn material(j: &Json,r188_material_extensions:bool) -> Result<MeshStandardMateri
         "MASK" => false,
         mode => return Err(ImportError::UnsupportedFeature(format!("alphaMode {mode}"))),
     };
+    let user_data=match j.get("extras"){
+        Some(v @ Json::Object(_))=>crate::loaders::parse_material_user_data(v,Some("lutinrsPhysical")).map_err(|e|match e{
+            crate::LoaderError::Limit=>ImportError::TooLarge,_=>ImportError::InvalidAttribute,
+        })?,
+        Some(Json::Array(_))=>return Err(ImportError::UnsupportedFeature("array material extras".into())),
+        // Primitive extras are not userData members in r188.
+        _=>Default::default(),
+    };
     Ok(MeshStandardMaterial {
         name: name(j)?,
         color: color([base[0], base[1], base[2]]),
@@ -343,7 +351,7 @@ fn material(j: &Json,r188_material_extensions:bool) -> Result<MeshStandardMateri
         physical,
         bump_scale,
         model: if unlit { crate::MaterialModel::Basic } else if draft_physical || clearcoat>0.0 || clearcoat_roughness>0.0 || physical!=crate::PhysicalParameters::default() { crate::MaterialModel::Physical } else { crate::MaterialModel::Standard },
-        options: crate::MaterialOptions { alpha_test: alpha_cutoff,..Default::default() },
+        options: crate::MaterialOptions { alpha_test: alpha_cutoff,user_data,..Default::default() },
         ..Default::default()
     })
 }

@@ -425,6 +425,37 @@ impl BufferGeometryLoader{
 }
 impl Loader for BufferGeometryLoader{type Output=crate::BufferGeometryData;fn parse(&self,bytes:&[u8])->Result<Self::Output,LoaderError>{BufferGeometryLoader::parse(self,bytes)}}
 
+/// Shared bounded JSON object metadata parser for static material records.
+pub(crate) fn parse_material_user_data(data:&crate::json::Json,exclude:Option<&str>)->Result<BTreeMap<String,crate::MaterialUserValue>,LoaderError>{
+    fn metadata(value:&crate::json::Json,depth:usize,nodes:&mut usize,bytes:&mut usize)->Result<crate::MaterialUserValue,LoaderError>{
+        use crate::{json::Json as J,MaterialUserValue as U};
+        if depth>32{return Err(LoaderError::Limit);}
+        *nodes=nodes.checked_add(1).filter(|&n|n<=65_536).ok_or(LoaderError::Limit)?;
+        Ok(match value{
+            J::Null=>U::Null,J::Bool(v)=>U::Bool(*v),J::Number(v)=>U::Number(*v),
+            J::String(v)=>{*bytes=bytes.checked_add(v.len()).filter(|&n|n<=1024*1024).ok_or(LoaderError::Limit)?;U::String(v.clone())},
+            J::Array(values)=>U::Array(values.iter().map(|v|metadata(v,depth+1,nodes,bytes)).collect::<Result<Vec<_>,_>>()?),
+            J::Object(values)=>{
+                let mut out=BTreeMap::new();
+                for(key,value)in values{
+                    if key.len()>4096{return Err(LoaderError::Limit);}
+                    *bytes=bytes.checked_add(key.len()).filter(|&n|n<=1024*1024).ok_or(LoaderError::Limit)?;
+                    out.insert(key.clone(),metadata(value,depth+1,nodes,bytes)?);
+                }U::Object(out)
+            }
+        })
+    }
+    let mut nodes=1usize;let mut bytes=0usize;let mut out=BTreeMap::new();
+    for(key,value)in data.object()?{
+        if exclude==Some(key.as_str()){continue;}
+        if key.len()>4096{return Err(LoaderError::Limit);}
+        bytes=bytes.checked_add(key.len()).filter(|&n|n<=1024*1024).ok_or(LoaderError::Limit)?;
+        out.insert(key.clone(),metadata(value,1,&mut nodes,&mut bytes)?);
+    }
+    crate::MaterialOptions::validate_user_data(&out).map_err(|_|LoaderError::Malformed{line:0})?;
+    Ok(out)
+}
+
 #[derive(Clone,Copy,Debug,Default)]
 pub struct MaterialLoader;
 impl MaterialLoader{
@@ -540,27 +571,7 @@ impl MaterialLoader{
             Some(v)=>Some(match v.string()?{"lowp"=>crate::ShaderPrecision::Low,"mediump"=>crate::ShaderPrecision::Medium,"highp"=>crate::ShaderPrecision::High,_=>return Err(LoaderError::Unsupported{line:0})}),
         };
         if let Some(data)=j.get("userData"){
-            fn metadata(value:&crate::json::Json,depth:usize,nodes:&mut usize,bytes:&mut usize)->Result<crate::MaterialUserValue,LoaderError>{
-                use crate::{json::Json as J,MaterialUserValue as U};
-                if depth>32{return Err(LoaderError::Limit);}
-                *nodes=nodes.checked_add(1).filter(|&n|n<=65_536).ok_or(LoaderError::Limit)?;
-                Ok(match value{
-                    J::Null=>U::Null,J::Bool(v)=>U::Bool(*v),J::Number(v)=>U::Number(*v),
-                    J::String(v)=>{*bytes=bytes.checked_add(v.len()).filter(|&n|n<=1024*1024).ok_or(LoaderError::Limit)?;U::String(v.clone())},
-                    J::Array(values)=>U::Array(values.iter().map(|v|metadata(v,depth+1,nodes,bytes)).collect::<Result<Vec<_>,_>>()?),
-                    J::Object(values)=>{
-                        let mut out=BTreeMap::new();
-                        for(key,value)in values{
-                            if key.len()>4096{return Err(LoaderError::Limit);}
-                            *bytes=bytes.checked_add(key.len()).filter(|&n|n<=1024*1024).ok_or(LoaderError::Limit)?;
-                            out.insert(key.clone(),metadata(value,depth+1,nodes,bytes)?);
-                        }U::Object(out)
-                    }
-                })
-            }
-            let mut nodes=0usize;let mut bytes=0usize;
-            let crate::MaterialUserValue::Object(data)=metadata(data,0,&mut nodes,&mut bytes)?else{return Err(LoaderError::Malformed{line:0});};
-            m.options.set_user_data(data).map_err(|_|LoaderError::Malformed{line:0})?;
+            m.options.set_user_data(parse_material_user_data(data,None)?).map_err(|_|LoaderError::Malformed{line:0})?;
         }
         m.options.depth_func=match uint("depthFunc",3)?{0=>crate::DepthFunction::Never,1=>crate::DepthFunction::Always,2=>crate::DepthFunction::Less,3=>crate::DepthFunction::LessEqual,4=>crate::DepthFunction::Equal,5=>crate::DepthFunction::GreaterEqual,6=>crate::DepthFunction::Greater,7=>crate::DepthFunction::NotEqual,_=>return Err(LoaderError::Malformed{line:0})};
         m.options.depth_test=boolean("depthTest",true)?;m.options.depth_write=boolean("depthWrite",true)?;m.options.color_write=boolean("colorWrite",true)?;

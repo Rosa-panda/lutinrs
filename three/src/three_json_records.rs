@@ -293,6 +293,14 @@ fn material_metadata(w:&mut Writer,value:&crate::MaterialUserValue)->Result<(),E
     }
 }
 
+/// Serialize validated passive metadata, reused for glTF material extras.
+pub(crate) fn material_user_data_json(data:&std::collections::BTreeMap<String,crate::MaterialUserValue>)->Result<String,ThreeJsonError>{
+    crate::MaterialOptions::validate_user_data(data).map_err(|_|Error::Invalid)?;
+    let mut w=Writer::new();w.push("{")?;
+    for(i,(key,value))in data.iter().enumerate(){if i!=0{w.push(",")?;}w.text(key)?;w.push(":")?;material_metadata(&mut w,value)?;}
+    w.push("}")?;Ok(w.out)
+}
+
 /// Serialize an ordinary static material record in the accepted native JSON
 /// subset. No texture records or references, no shader/backend evaluation.
 /// Color fields are sRGB 24-bit hex in the file. The legacy double-sided flag

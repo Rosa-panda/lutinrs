@@ -343,7 +343,18 @@ impl Writer {
         if r188_material_extensions&&(m.bump_scale!=1.0||!bump_map.is_empty()){
             physical("EXT_materials_bump",format!("{{\"bumpFactor\":{}{bump_map}}}",m.bump_scale));
         }
-        let physical_extra=if sheen{format!(",\"extras\":{{\"lutinrsPhysical\":{{\"sheen\":{},\"sheenColor\":{}}}}}",p.sheen,nums(&p.sheen_color.to_array()))}else{String::new()};
+        if m.options.user_data.contains_key("lutinrsPhysical"){return Err(ExportError::UnsupportedFeature("reserved material extras key"));}
+        let mut extras=if m.options.user_data.is_empty(){String::from("{}")}else{
+            crate::three_json_records::material_user_data_json(&m.options.user_data).map_err(|e|match e{
+                crate::ThreeJsonError::TooLarge=>ExportError::TooLarge,_=>ExportError::InvalidMaterial,
+            })?
+        };
+        if sheen{
+            extras.pop();
+            if extras.len()>1{extras.push(',');}
+            extras.push_str(&format!("\"lutinrsPhysical\":{{\"sheen\":{},\"sheenColor\":{}}}}}",p.sheen,nums(&p.sheen_color.to_array())));
+        }
+        let physical_extra=if extras=="{}"{String::new()}else{format!(",\"extras\":{extras}")};
         let ext = if extensions.is_empty() {
             String::new()
         } else {
