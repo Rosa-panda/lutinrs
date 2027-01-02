@@ -185,7 +185,10 @@ pub(crate) fn material_record(uuid:&str,m:&MeshStandardMaterial)->Result<String,
         .into_iter().any(|x|!x.is_finite()||!(0.0..=1.0).contains(&x)){return Err(Error::Invalid)}
     m.physical.validate().map_err(|_|Error::Invalid)?;
     use MaterialModel as M;
+    let authored_physical=m.physical!=crate::PhysicalParameters::default()||m.clearcoat!=0.0||m.clearcoat_roughness!=0.0;
+    if authored_physical&&!matches!(&m.model,M::Standard|M::Physical){return Err(Error::UnsupportedFeature("physical material state on nonphysical model"));}
     let kind=match &m.model{
+        M::Standard if authored_physical=>"MeshPhysicalMaterial",
         M::Standard=>"MeshStandardMaterial",M::Physical=>"MeshPhysicalMaterial",M::Basic=>"MeshBasicMaterial",
         M::Lambert=>"MeshLambertMaterial",M::Phong{..}=>"MeshPhongMaterial",
         M::Toon{steps:3}=>"MeshToonMaterial",M::Toon{..}=>return Err(Error::UnsupportedFeature("non-default toon steps")),
@@ -213,16 +216,21 @@ pub(crate) fn material_record(uuid:&str,m:&MeshStandardMaterial)->Result<String,
     w.floats("normalScale",&[m.normal_scale.x,m.normal_scale.y])?;
     w.floats("clearcoatNormalScale",&[m.clearcoat_normal_scale.x,m.clearcoat_normal_scale.y])?;
     w.f("aoMapIntensity",m.ao_map_intensity)?;
-    w.f("ior",p.ior)?;w.f("transmission",p.transmission)?;w.f("thickness",p.thickness)?;
+    w.f("ior",p.ior)?;
+    if kind=="MeshPhysicalMaterial"{
+        if p.ior>7.0/3.0{return Err(Error::UnsupportedFeature("IOR outside native Three reflectivity range"));}
+        w.f("reflectivity",p.reflectivity().map_err(|_|Error::Invalid)?)?;
+    }
+    w.f("transmission",p.transmission)?;w.f("thickness",p.thickness)?;
     // Positive infinity is the documented default for attenuation distance
     // and is represented by absence, not an invalid JSON infinity number.
     if p.attenuation_distance.is_finite(){w.f("attenuationDistance",p.attenuation_distance)?;}
     w.color("attenuationColor",p.attenuation_color)?;w.f("sheen",p.sheen)?;
     w.color("sheenColor",p.sheen_color)?;w.f("sheenRoughness",p.sheen_roughness)?;
     w.f("iridescence",p.iridescence)?;w.f("iridescenceIOR",p.iridescence_ior)?;
-    w.floats("iridescenceThicknessRange",&p.iridescence_thickness_range)?;
+    w.f("iridescenceThicknessMinimum",p.iridescence_thickness_range[0])?;w.f("iridescenceThicknessMaximum",p.iridescence_thickness_range[1])?;
     w.f("anisotropy",p.anisotropy)?;w.f("anisotropyRotation",p.anisotropy_rotation)?;
-    w.f("specularIntensity",p.specular_intensity)?;w.color("specularColor",p.specular_color)?;w.f("dispersion",p.dispersion)?;
+    w.f("specularIntensity",p.specular_intensity)?;w.color("specularColor",p.specular_color)?;w.f("dispersion",p.dispersion)?;w.f("diffuseRoughness",p.diffuse_roughness)?;w.f("retroreflectivity",p.retroreflectivity)?;
     use crate::{Blending as B,BlendEquation as E};
     w.i("blending",match o.blending{B::None=>0,B::Normal=>1,B::Additive=>2,B::Subtractive=>3,B::Multiply=>4,B::Custom=>5})?;
     w.i("blendSrc",blend_factor(o.blend_src))?;w.i("blendDst",blend_factor(o.blend_dst))?;

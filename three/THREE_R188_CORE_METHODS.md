@@ -509,16 +509,16 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | set anisotropy | Rust field/typed method where available; property behavior pending review |
 | get clearcoat | Rust field/typed method where available; property behavior pending review |
 | set clearcoat | Rust field/typed method where available; property behavior pending review |
-| get diffuseRoughness | Rust field/typed method where available; property behavior pending review |
-| set diffuseRoughness | Rust field/typed method where available; property behavior pending review |
+| get diffuseRoughness | `PhysicalParameters.diffuse_roughness` — validated native field, CPU EON subset |
+| set diffuseRoughness | `PhysicalParameters.diffuse_roughness` / `MaterialPatch` — native field |
 | get iridescence | Rust field/typed method where available; property behavior pending review |
 | set iridescence | Rust field/typed method where available; property behavior pending review |
 | get dispersion | Rust field/typed method where available; property behavior pending review |
 | set dispersion | Rust field/typed method where available; property behavior pending review |
-| get reflectivity | Rust field/typed method where available; property behavior pending review |
-| set reflectivity | Rust field/typed method where available; property behavior pending review |
-| get retroreflectivity | Rust field/typed method where available; property behavior pending review |
-| set retroreflectivity | Rust field/typed method where available; property behavior pending review |
+| get reflectivity | `PhysicalParameters::reflectivity` — deprecated IOR view |
+| set reflectivity | `PhysicalParameters::set_reflectivity` — checked IOR mapping |
+| get retroreflectivity | `PhysicalParameters.retroreflectivity` — direct retroreflective GGX preview |
+| set retroreflectivity | `PhysicalParameters.retroreflectivity` / `MaterialPatch` — native field |
 | get sheen | Rust field/typed method where available; property behavior pending review |
 | set sheen | Rust field/typed method where available; property behavior pending review |
 | get transmission | Rust field/typed method where available; property behavior pending review |

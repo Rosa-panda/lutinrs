@@ -40,25 +40,25 @@ pub struct MaterialTextures{
     pub gradient_map:Option<Arc<Texture>>,pub matcap:Option<Arc<Texture>>,pub clearcoat_map:Option<Arc<Texture>>,
     pub clearcoat_roughness_map:Option<Arc<Texture>>,pub clearcoat_normal_map:Option<Arc<Texture>>,
     pub transmission_map:Option<Arc<Texture>>,pub thickness_map:Option<Arc<Texture>>,pub sheen_color_map:Option<Arc<Texture>>,
-    pub sheen_roughness_map:Option<Arc<Texture>>,pub iridescence_map:Option<Arc<Texture>>,pub iridescence_thickness_map:Option<Arc<Texture>>,
+    pub sheen_roughness_map:Option<Arc<Texture>>,pub diffuse_roughness_map:Option<Arc<Texture>>,pub iridescence_map:Option<Arc<Texture>>,pub iridescence_thickness_map:Option<Arc<Texture>>,
     pub anisotropy_map:Option<Arc<Texture>>,pub specular_intensity_map:Option<Arc<Texture>>,pub specular_color_map:Option<Arc<Texture>>,
 }
 impl MaterialTextures{
     pub fn standard_channels(&self)->impl Iterator<Item=u8>+'_ {
-        [self.map.as_ref(),self.alpha_map.as_ref(),self.normal_map.as_ref(),self.ao_map.as_ref(),self.roughness_map.as_ref(),self.metalness_map.as_ref(),self.emissive_map.as_ref(),self.clearcoat_map.as_ref(),self.clearcoat_roughness_map.as_ref(),self.clearcoat_normal_map.as_ref(),self.transmission_map.as_ref(),self.thickness_map.as_ref(),self.sheen_color_map.as_ref(),self.sheen_roughness_map.as_ref(),self.iridescence_map.as_ref(),self.iridescence_thickness_map.as_ref(),self.anisotropy_map.as_ref(),self.specular_intensity_map.as_ref(),self.specular_color_map.as_ref()].into_iter().flatten().map(|t|t.channel)
+        [self.map.as_ref(),self.alpha_map.as_ref(),self.normal_map.as_ref(),self.ao_map.as_ref(),self.roughness_map.as_ref(),self.metalness_map.as_ref(),self.emissive_map.as_ref(),self.clearcoat_map.as_ref(),self.clearcoat_roughness_map.as_ref(),self.clearcoat_normal_map.as_ref(),self.transmission_map.as_ref(),self.thickness_map.as_ref(),self.sheen_color_map.as_ref(),self.sheen_roughness_map.as_ref(),self.diffuse_roughness_map.as_ref(),self.iridescence_map.as_ref(),self.iridescence_thickness_map.as_ref(),self.anisotropy_map.as_ref(),self.specular_intensity_map.as_ref(),self.specular_color_map.as_ref()].into_iter().flatten().map(|t|t.channel)
     }
     pub fn has_any(&self)->bool{self.map.is_some()||self.alpha_map.is_some()||self.has_advanced()}
     pub fn has_advanced(&self)->bool{
-        self.light_map.is_some()||self.ao_map.is_some()||self.emissive_map.is_some()||self.bump_map.is_some()||self.normal_map.is_some()||self.displacement_map.is_some()||self.specular_map.is_some()||self.roughness_map.is_some()||self.metalness_map.is_some()||self.env_map.is_some()||self.gradient_map.is_some()||self.matcap.is_some()||self.clearcoat_map.is_some()||self.clearcoat_roughness_map.is_some()||self.clearcoat_normal_map.is_some()||self.transmission_map.is_some()||self.thickness_map.is_some()||self.sheen_color_map.is_some()||self.sheen_roughness_map.is_some()||self.iridescence_map.is_some()||self.iridescence_thickness_map.is_some()||self.anisotropy_map.is_some()||self.specular_intensity_map.is_some()||self.specular_color_map.is_some()
+        self.light_map.is_some()||self.ao_map.is_some()||self.emissive_map.is_some()||self.bump_map.is_some()||self.normal_map.is_some()||self.displacement_map.is_some()||self.specular_map.is_some()||self.roughness_map.is_some()||self.metalness_map.is_some()||self.env_map.is_some()||self.gradient_map.is_some()||self.matcap.is_some()||self.clearcoat_map.is_some()||self.clearcoat_roughness_map.is_some()||self.clearcoat_normal_map.is_some()||self.transmission_map.is_some()||self.thickness_map.is_some()||self.sheen_color_map.is_some()||self.sheen_roughness_map.is_some()||self.diffuse_roughness_map.is_some()||self.iridescence_map.is_some()||self.iridescence_thickness_map.is_some()||self.anisotropy_map.is_some()||self.specular_intensity_map.is_some()||self.specular_color_map.is_some()
     }
 }
 #[derive(Clone,Copy,Debug,PartialEq)]
 pub struct PhysicalParameters{
     pub ior:f32,pub transmission:f32,pub thickness:f32,pub attenuation_distance:f32,pub attenuation_color:Color,
     pub sheen:f32,pub sheen_color:Color,pub sheen_roughness:f32,pub iridescence:f32,pub iridescence_ior:f32,pub iridescence_thickness_range:[f32;2],
-    pub anisotropy:f32,pub anisotropy_rotation:f32,pub specular_intensity:f32,pub specular_color:Color,pub dispersion:f32,
+    pub anisotropy:f32,pub anisotropy_rotation:f32,pub specular_intensity:f32,pub specular_color:Color,pub dispersion:f32,pub diffuse_roughness:f32,pub retroreflectivity:f32,
 }
-impl Default for PhysicalParameters{fn default()->Self{Self{ior:1.5,transmission:0.0,thickness:0.0,attenuation_distance:f32::INFINITY,attenuation_color:Color::WHITE,sheen:0.0,sheen_color:Color::BLACK,sheen_roughness:1.0,iridescence:0.0,iridescence_ior:1.3,iridescence_thickness_range:[100.0,400.0],anisotropy:0.0,anisotropy_rotation:0.0,specular_intensity:1.0,specular_color:Color::WHITE,dispersion:0.0}}}
+impl Default for PhysicalParameters{fn default()->Self{Self{ior:1.5,transmission:0.0,thickness:0.0,attenuation_distance:f32::INFINITY,attenuation_color:Color::WHITE,sheen:0.0,sheen_color:Color::BLACK,sheen_roughness:1.0,iridescence:0.0,iridescence_ior:1.3,iridescence_thickness_range:[100.0,400.0],anisotropy:0.0,anisotropy_rotation:0.0,specular_intensity:1.0,specular_color:Color::WHITE,dispersion:0.0,diffuse_roughness:0.0,retroreflectivity:0.0}}}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum DepthPacking{Basic,Rgba,Rgb,Rg}
 #[derive(Clone,Debug,PartialEq)]
@@ -178,11 +178,20 @@ impl RawShaderMaterial {
 }
 
 impl PhysicalParameters{
+    /// Deprecated Three.js reflectivity view of dielectric IOR.
+    pub fn reflectivity(self)->Result<f32,crate::MathError>{
+        if !self.ior.is_finite()||self.ior<1.0{return Err(crate::MathError::InvalidParameter);}
+        Ok((2.5*(self.ior-1.0)/(self.ior+1.0)).clamp(0.0,1.0))
+    }
+    pub fn set_reflectivity(&mut self,value:f32)->Result<&mut Self,crate::MathError>{
+        if !(0.0..=1.0).contains(&value){return Err(crate::MathError::InvalidParameter);}
+        let r=0.4*value;self.ior=(1.0+r)/(1.0-r);Ok(self)
+    }
     /// Validate the conventional scalar glTF/Three.js physical ranges.
     pub fn validate(self)->Result<(),crate::MathError>{
         let unit=|v:f32|v.is_finite()&&(0.0..=1.0).contains(&v);
         let rgb=|c:Color|c.to_array().into_iter().all(unit);
-        if !self.ior.is_finite()||self.ior<1.0||!self.iridescence_ior.is_finite()||self.iridescence_ior<1.0||!self.thickness.is_finite()||self.thickness<0.0||self.attenuation_distance.is_nan()||self.attenuation_distance<=0.0||!self.anisotropy_rotation.is_finite()||!self.dispersion.is_finite()||self.dispersion<0.0||!self.iridescence_thickness_range.into_iter().all(|v|v.is_finite()&&v>=0.0)||self.iridescence_thickness_range[0]>self.iridescence_thickness_range[1]||![self.transmission,self.sheen,self.sheen_roughness,self.iridescence,self.anisotropy,self.specular_intensity].into_iter().all(unit)||!rgb(self.attenuation_color)||!rgb(self.sheen_color)||!rgb(self.specular_color){
+        if !self.ior.is_finite()||self.ior<1.0||!self.iridescence_ior.is_finite()||self.iridescence_ior<1.0||!self.thickness.is_finite()||self.thickness<0.0||self.attenuation_distance.is_nan()||self.attenuation_distance<=0.0||!self.anisotropy_rotation.is_finite()||!self.dispersion.is_finite()||self.dispersion<0.0||!self.iridescence_thickness_range.into_iter().all(|v|v.is_finite()&&v>=0.0)||self.iridescence_thickness_range[0]>self.iridescence_thickness_range[1]||![self.transmission,self.sheen,self.sheen_roughness,self.iridescence,self.anisotropy,self.specular_intensity,self.diffuse_roughness,self.retroreflectivity].into_iter().all(unit)||!rgb(self.attenuation_color)||!rgb(self.sheen_color)||!rgb(self.specular_color){
             return Err(crate::MathError::InvalidParameter);
         }Ok(())
     }

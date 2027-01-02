@@ -303,6 +303,7 @@ impl Writer {
             self.clearcoat = true;
         }
         let p=m.physical;let def=crate::PhysicalParameters::default();
+        if p.diffuse_roughness!=0.0||p.retroreflectivity!=0.0||m.maps.diffuse_roughness_map.is_some(){return Err(ExportError::UnsupportedFeature("r188 rough diffuse/retroreflective material without glTF extension"));}
         let mut physical=|name:&'static str,value:String|{self.physical_extensions.insert(name);extensions.push(format!("\"{name}\":{value}"));};
         if p.ior!=def.ior{physical("KHR_materials_ior",format!("{{\"ior\":{}}}",p.ior));}
         let volume=p.thickness!=def.thickness||p.attenuation_distance!=def.attenuation_distance||p.attenuation_color!=def.attenuation_color||!thickness_map.is_empty();
