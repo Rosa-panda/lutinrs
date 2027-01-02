@@ -296,3 +296,4 @@ mod curve_modifier; pub use curve_modifier::{Flow,InstancedFlow,FlowError,FlowSp
 mod color_spaces; pub use color_spaces::{ColorSpaceImpl,ColorSpaceRegistry,ColorSpaceError,ToneMappingMode,WorkingColorSpaceConfig,OutputColorSpaceConfig,srgb_to_linear_r188,linear_to_srgb_r188,NO_COLOR_SPACE,SRGB_COLOR_SPACE,LINEAR_SRGB_COLOR_SPACE,DISPLAY_P3_COLOR_SPACE,LINEAR_DISPLAY_P3_COLOR_SPACE,LINEAR_REC2020_COLOR_SPACE,EXTENDED_SRGB_COLOR_SPACE,SRGB_COLOR_SPACE_IMPL,LINEAR_SRGB_COLOR_SPACE_IMPL,DISPLAY_P3_COLOR_SPACE_IMPL,LINEAR_DISPLAY_P3_COLOR_SPACE_IMPL,LINEAR_REC2020_COLOR_SPACE_IMPL,EXTENDED_SRGB_COLOR_SPACE_IMPL};
 mod decal_vertex; pub use decal_vertex::DecalVertex;
 mod convex_hull_graph; pub use convex_hull_graph::{ConvexHullGraph,ConvexHullFace,ConvexHullHalfEdge};
+mod octree_collision; pub use octree_collision::{OctreeTriangleHit,OctreeCollision};
