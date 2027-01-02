@@ -1,6 +1,7 @@
 //! Deterministic CPU orthographic preview of opaque triangle scenes.
 //! World-space transforms, depth testing and metallic-roughness direct lighting.
-//! Not a full game renderer: no shadow maps or image-based environment.
+//! An analytic studio environment supplies roughness-filtered reflected radiance.
+//! No environment image, raytraced reflections, or renderer parity is implied.
 use crate::{
     BufferGeometry, Color, GeometryError, MeshStandardMaterial, Node, Object3D, Quaternion, Scene,
     Vector3,
@@ -341,18 +342,71 @@ fn light_terms(n: Vector3, v: Vector3, l: Vector3, roughness: f32, intensity: f3
         fresnel: (1.0 - vh).powi(5),
     }
 }
+/// The studio has a broad overhead hemisphere and two emitting panels.
+/// Treat each panel as a spherical Gaussian. Broadening its lobe by roughness
+/// while reducing its peak approximates an energy-preserving prefilter;
+/// it is not a sampled HDR cubemap or a full split-sum BRDF integration.
+#[derive(Clone, Copy)]
+struct EnvironmentTerms {
+    diffuse: [f32; 3],
+    reflected: [f32; 3],
+    grazing: f32,
+    roughness: f32,
+}
+
+fn environment_terms(
+    normal: Vector3,
+    view: Vector3,
+    key: Vector3,
+    fill: Vector3,
+    roughness: f32,
+) -> EnvironmentTerms {
+    let nv = normal.dot(view).clamp(0.0, 1.0);
+    let reflected = normal * (2.0 * nv) - view;
+    let blur = roughness * roughness;
+    // A product of Gaussian lobes on the tangent plane motivates the
+    // width/peak tradeoff. Clamp the dot product at unit length for numerical
+    // roundoff and avoid singular point emitters at zero roughness.
+    let panel = |direction: Vector3, sharpness: f32, radiance: f32| {
+        let width = 1.0 + sharpness * blur * 0.42;
+        let cosine = reflected.dot(direction).clamp(-1.0, 1.0);
+        (radiance / width) * ((cosine - 1.0) * sharpness / width).exp()
+    };
+    let upper = (normal.y * 0.5 + 0.5).clamp(0.0, 1.0);
+    let reflected_upper = (reflected.y * 0.5 + 0.5).clamp(0.0, 1.0);
+    let key = panel(key, 18.0, 5.0);
+    let fill = panel(fill, 9.0, 2.2);
+    let sky = 0.13 + 0.38 * reflected_upper;
+    EnvironmentTerms {
+        diffuse: [
+            0.24 + 0.25 * upper,
+            0.23 + 0.25 * upper,
+            0.22 + 0.28 * upper,
+        ],
+        reflected: [
+            sky + key + fill * 0.86,
+            sky + key * 0.93 + fill * 0.95,
+            sky * 1.08 + key * 0.80 + fill,
+        ],
+        grazing: (1.0 - nv).powi(5),
+        roughness,
+    }
+}
 fn shade_channel(
     base: f32,
     emissive: f32,
     metal: f32,
-    ambient: f32,
+    environment: (f32, f32, f32, f32),
     lights: [LightTerms; 2],
     coat_specular: f32,
     coat_transmit: f32,
 ) -> f32 {
     let base = base.clamp(0.0, 1.0);
     let f0 = 0.04 + (base - 0.04) * metal;
-    let mut radiance = base * (1.0 - metal) * ambient + f0 * 0.22;
+    let (diffuse, reflected, grazing, roughness) = environment;
+    let env_fresnel = f0 + ((1.0 - roughness).max(f0) - f0) * grazing;
+    let mut radiance = base * (1.0 - metal) * diffuse * (1.0 - env_fresnel)
+        + env_fresnel * reflected;
     for l in lights {
         let f = f0 + (1.0 - f0) * l.fresnel;
         radiance += base * (1.0 - metal) * (1.0 - f) * l.diffuse + f * l.specular;
@@ -620,7 +674,7 @@ fn rasterize(
                     let sign = if area > 0.0 { -1.0 } else { 1.0 };
                     let normal =
                         (v0.normal * a + v1.normal * b + v2.normal * c).normalized() * sign;
-                    let ambient = 0.25 + 0.18 * (normal.dot(Vector3::Y) + 1.0) * 0.5;
+                    let environment = environment_terms(normal, camera, light, fill, tri.roughness);
                     let lights = [
                         light_terms(normal, camera, light, tri.roughness, 2.7),
                         light_terms(normal, camera, fill, tri.roughness, 0.85),
@@ -630,10 +684,20 @@ fn rasterize(
                             light_terms(normal, camera, light, tri.clearcoat_roughness, 2.7),
                             light_terms(normal, camera, fill, tri.clearcoat_roughness, 0.85),
                         ];
-                        let spec = terms
+                        let coat_environment = environment_terms(
+                            normal,
+                            camera,
+                            light,
+                            fill,
+                            tri.clearcoat_roughness,
+                        );
+                        let environment_spec = (0.04 + 0.96 * coat_environment.grazing)
+                            * (coat_environment.reflected.iter().sum::<f32>() / 3.0);
+                        let spec = (terms
                             .into_iter()
                             .map(|l| (0.04 + 0.96 * l.fresnel) * l.specular)
                             .sum::<f32>()
+                            + environment_spec)
                             * tri.clearcoat;
                         let transmit = 1.0
                             - tri.clearcoat
@@ -643,21 +707,26 @@ fn rasterize(
                     } else {
                         (0.0, 1.0)
                     };
-                    let blend = |a0: f32, a1: f32, a2: f32, emissive: f32| {
+                    let blend = |channel: usize, a0: f32, a1: f32, a2: f32, emissive: f32| {
                         shade_channel(
                             a0 * a + a1 * b + a2 * c,
                             emissive,
                             tri.metalness,
-                            ambient,
+                            (
+                                environment.diffuse[channel],
+                                environment.reflected[channel],
+                                environment.grazing,
+                                environment.roughness,
+                            ),
                             lights,
                             coat_specular,
                             coat_transmit,
                         )
                     };
                     let color = [
-                        blend(v0.color.r, v1.color.r, v2.color.r, tri.emissive.r),
-                        blend(v0.color.g, v1.color.g, v2.color.g, tri.emissive.g),
-                        blend(v0.color.b, v1.color.b, v2.color.b, tri.emissive.b),
+                        blend(0, v0.color.r, v1.color.r, v2.color.r, tri.emissive.r),
+                        blend(1, v0.color.g, v1.color.g, v2.color.g, tri.emissive.g),
+                        blend(2, v0.color.b, v1.color.b, v2.color.b, tri.emissive.b),
                     ];
                     if transparent {
                         if fragments.len() >= MAX_FRAGMENTS {
@@ -834,4 +903,23 @@ pub fn inspect_studio(scene: &Scene) -> Result<StudioReport, StudioError> {
         visit(n, Affine::IDENTITY, 0, &mut out)?;
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod environment_tests {
+    use super::*;
+
+    #[test]
+    fn studio_environment_reflects_direction_and_filters_roughness() {
+        let view = Vector3::Z;
+        let key = Vector3::new(1.0, 1.0, 1.0).normalized();
+        let fill = Vector3::new(-1.0, 0.3, 0.5).normalized();
+        let normal = (view + key).normalized();
+        let smooth = environment_terms(normal, view, key, fill, 0.0);
+        let rough = environment_terms(normal, view, key, fill, 1.0);
+        let away = environment_terms(Vector3::Z, view, key, fill, 0.0);
+        assert!(smooth.reflected[0] > rough.reflected[0] * 2.0);
+        assert!(smooth.reflected[0] > away.reflected[0] * 2.0);
+        assert!(rough.reflected.iter().all(|x| x.is_finite() && *x > 0.0));
+    }
 }

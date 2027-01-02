@@ -90,7 +90,8 @@ and `new` for fixed known dimensions.
   Unsupported named fields, extensions and attributes identify their names.
   Flat shading duplicates face normals; clearcoat uses a Khronos extension.
 - CPU orthographic studio: GGX/Smith/Schlick direct illumination, key/fill,
-  hemispheric ambient, a monotonic tone shoulder, sRGB, optional soft 2D
+  hemispheric ambient and a roughness-filtered analytic studio reflection environment,
+  a monotonic tone shoulder, sRGB, optional soft 2D
   grounding, clearcoat, per-pixel sorted display-linear alpha (not refraction),
   optional 2×2 supersampling, PNG (stored DEFLATE) and PPM.
   `inspect_studio` reports bounds, per-mesh closure, degenerate triangles,
@@ -117,7 +118,7 @@ with an independent Python stdlib decoder and produces artifacts.
 
 No texture images, animation, sparse/normalized import attributes, arbitrary
 node matrices, external URIs, perspective camera, custom light scene, raytraced
-shadows, image-based lighting or exact Bevy parity. No arbitrary concave/holed
+shadows, sampled HDR environment maps or exact Bevy parity. No arbitrary concave/holed
 bevel or exact arbitrary triangle-mesh booleans. Unsupported inputs return
 errors rather than pretend support. No GPU/OS runtime claim from cross-checks.
 
