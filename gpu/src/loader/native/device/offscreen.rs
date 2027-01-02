@@ -174,11 +174,12 @@ pub(super) struct ImageAllocation<'a> {
 
 pub(super) const fn native_format(format: TextureFormat) -> i32 {
     match format {
-        TextureFormat::R8Unorm => 9, TextureFormat::Rg8Unorm => 16, TextureFormat::R16Float => 76, TextureFormat::Rg16Float => 83,
+        TextureFormat::R8Unorm=>9,TextureFormat::R8Snorm=>10,TextureFormat::Rg8Unorm=>16,TextureFormat::Rg8Snorm=>17,
+        TextureFormat::R16Unorm=>70,TextureFormat::R16Snorm=>71,TextureFormat::R16Float=>76,TextureFormat::Rg16Unorm=>77,TextureFormat::Rg16Snorm=>78,TextureFormat::Rg16Float=>83,
         TextureFormat::R32Float => 100, TextureFormat::Rg32Float => 103, TextureFormat::Rgba32Float => 109,
-        TextureFormat::Rgba8Unorm => 37, TextureFormat::Rgba8Srgb => 43,
+        TextureFormat::Rgba8Unorm=>37,TextureFormat::Rgba8Snorm=>38,TextureFormat::Rgba8Srgb=>43,
         TextureFormat::Bgra8Unorm => 44, TextureFormat::Bgra8Srgb => 50,
-        TextureFormat::Rgba16Float => 97, TextureFormat::Rgb10a2Unorm => 64, TextureFormat::Rg11b10Float => 122, TextureFormat::Depth16Unorm => 124, TextureFormat::Depth24Stencil8 => 129, TextureFormat::Depth32Float => 126, TextureFormat::Depth32FloatStencil8 => 130,
+        TextureFormat::Rgba16Unorm=>91,TextureFormat::Rgba16Snorm=>92,TextureFormat::Rgba16Float=>97, TextureFormat::Rgb10a2Unorm => 64, TextureFormat::Rg11b10Float => 122, TextureFormat::Depth16Unorm => 124, TextureFormat::Depth24Stencil8 => 129, TextureFormat::Depth32Float => 126, TextureFormat::Depth32FloatStencil8 => 130,
     }
 }
 

@@ -357,18 +357,18 @@ mod native {
 
     fn format(format: TextureFormat) -> usize {
         match format {
-            TextureFormat::R8Unorm => 10,
-            TextureFormat::Rg8Unorm => 30,
-            TextureFormat::R16Float => 25,
-            TextureFormat::Rg16Float => 65,
+            TextureFormat::R8Unorm=>10,TextureFormat::R8Snorm=>12,
+            TextureFormat::Rg8Unorm=>30,TextureFormat::Rg8Snorm=>32,
+            TextureFormat::R16Unorm=>20,TextureFormat::R16Snorm=>22,TextureFormat::R16Float=>25,
+            TextureFormat::Rg16Unorm=>60,TextureFormat::Rg16Snorm=>62,TextureFormat::Rg16Float=>65,
             TextureFormat::R32Float => 55,
             TextureFormat::Rg32Float => 105,
             TextureFormat::Rgba32Float => 125,
-            TextureFormat::Rgba8Unorm => 70,
+            TextureFormat::Rgba8Unorm=>70,TextureFormat::Rgba8Snorm=>72,
             TextureFormat::Rgba8Srgb => 71,
             TextureFormat::Bgra8Unorm => 80,
             TextureFormat::Bgra8Srgb => 81,
-            TextureFormat::Rgba16Float => 115,
+            TextureFormat::Rgba16Unorm=>110,TextureFormat::Rgba16Snorm=>112,TextureFormat::Rgba16Float=>115,
             TextureFormat::Rgb10a2Unorm => 90,
             TextureFormat::Rg11b10Float => 92,
             TextureFormat::Depth16Unorm => 250,
@@ -376,6 +376,18 @@ mod native {
             TextureFormat::Depth32Float => 252,
             TextureFormat::Depth32FloatStencil8 => 260,
         }
+    }
+
+    /// Feature tables admit these normalized render formats from Apple2 /
+    /// Mac2; 16-bit normalized multisample resolve needs Apple4 or Mac2.
+    fn require_normalized_format(device:Object,format:TextureFormat,samples:u32)->Result<(),GpuError>{
+        let normalized16=matches!(format,TextureFormat::R16Unorm|TextureFormat::R16Snorm|TextureFormat::Rg16Unorm|TextureFormat::Rg16Snorm|TextureFormat::Rgba16Unorm|TextureFormat::Rgba16Snorm);
+        if normalized16||matches!(format,TextureFormat::R8Snorm|TextureFormat::Rg8Snorm|TextureFormat::Rgba8Snorm){
+            let mac=metal_supports_family(device,2002);
+            if !mac&&!metal_supports_family(device,1002){return Err(GpuError::NotImplemented(Backend::Metal));}
+            if normalized16&&samples>1&&!mac&&!metal_supports_family(device,1004){return Err(GpuError::NotImplemented(Backend::Metal));}
+        }
+        Ok(())
     }
 
     fn address(mode: AddressMode) -> usize {
@@ -495,6 +507,7 @@ mod native {
 
         pub(crate) fn create_texture(&self, descriptor: TextureDescriptor) -> Result<Rc<PersistentResource>, GpuError> {
             self.active()?;
+            require_normalized_format(self.0.device.ptr(),descriptor.format(),descriptor.samples())?;
             if descriptor.format() == TextureFormat::Depth24Stencil8 && !metal_supports_depth24_stencil8(self.0.device.ptr()) {
                 return Err(GpuError::NotImplemented(Backend::Metal));
             }
@@ -1362,6 +1375,7 @@ mod native {
             plan: &crate::render_plan::RenderPlan) -> Result<Rc<PersistentGraphPipeline>, GpuError> {
             use crate::api::{VertexFormat, VertexStepMode, BlendFactor, BlendOperation};
             self.active()?;
+            for color in plan.color().into_iter().chain(plan.second_color()).chain(plan.additional_colors().iter().copied()) { require_normalized_format(self.0.device.ptr(),color.format,plan.samples())?; }
             if (plan.polygon_mode() == crate::api::PolygonMode::Line || plan.point_size().is_some_and(|size| size > 1)) && !metal_supports_family(self.0.device.ptr(), 1002) && !metal_supports_family(self.0.device.ptr(), 2002) {
                 return Err(GpuError::NotImplemented(Backend::Metal));
             }

@@ -130,14 +130,16 @@ pub enum TextureFormat {
     Depth24Stencil8,
     Depth32Float,
     Depth32FloatStencil8,
+    R8Snorm, Rg8Snorm, Rgba8Snorm,
+    R16Unorm, R16Snorm,Rg16Unorm,Rg16Snorm,Rgba16Unorm,Rgba16Snorm,
 }
 
 impl TextureFormat {
     pub const fn bytes_per_texel(self) -> u64 {
         match self {
-            Self::R8Unorm => 1,
-            Self::Rg8Unorm | Self::R16Float | Self::Depth16Unorm => 2,
-            Self::Rgba16Float | Self::Rg32Float | Self::Depth32FloatStencil8 => 8,
+            Self::R8Unorm|Self::R8Snorm => 1,
+            Self::Rg8Unorm|Self::Rg8Snorm|Self::R16Unorm|Self::R16Snorm|Self::R16Float|Self::Depth16Unorm=>2,
+            Self::Rgba16Float|Self::Rgba16Unorm|Self::Rgba16Snorm|Self::Rg32Float|Self::Depth32FloatStencil8=>8,
             Self::Rgba32Float => 16,
             _ => 4,
         }
