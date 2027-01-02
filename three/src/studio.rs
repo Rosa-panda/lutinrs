@@ -116,11 +116,14 @@ pub struct StudioDisplaySettings{
     pub tone_map_background:bool,
 }
 impl Default for StudioDisplaySettings{
-    fn default()->Self{Self{tone_mapping:crate::ToneMappingSettings{mode:crate::ToneMapping::LegacyStudio,exposure:1.0},tone_map_background:false}}
+    fn default()->Self{Self{tone_mapping:crate::ToneMappingSettings{mode:crate::ToneMapping::Neutral,exposure:1.0},tone_map_background:false}}
 }
 impl StudioDisplaySettings{
-    /// r188-style no-tone-mapping/exposure-one starting point, unlike the
-    /// library's historic preview default.
+    /// Preserve the historic CPU studio tone curve and implicit light rig.
+    /// Explicitly supplied scene lights and environments remain authoritative.
+    pub fn legacy()->Self{Self{tone_mapping:crate::ToneMappingSettings{mode:crate::ToneMapping::LegacyStudio,exposure:1.0},tone_map_background:false}}
+    /// r188-style no-tone-mapping/exposure-one starting point. The default
+    /// modeling preview uses Neutral to protect highlights and base chroma.
     pub fn three_default()->Self{Self{tone_mapping:crate::ToneMappingSettings::default(),tone_map_background:false}}
 }
 /// A row-major sRGB RGB image (top-left origin).
@@ -918,7 +921,7 @@ struct EnvironmentTerms {
     roughness: f32,
 }
 
-fn environment_terms(
+fn legacy_environment_terms(
     normal: Vector3,
     view: Vector3,
     key: Vector3,
@@ -954,6 +957,45 @@ fn environment_terms(
         ],
         grazing: (1.0 - nv).powi(5),
         roughness,
+    }
+}
+/// Procedural HDR photo-studio environment: dark lower/side surroundings
+/// and anisotropic softbox/strip highlights. Distinct diffuse irradiance and
+/// reflected radiance avoid bathing the metal in a constant gray field.
+/// Roughness broadens each lobe and lowers its peak (approximate GGX
+/// prefilter, not a numerical PMREM convolution).
+fn environment_terms(normal:Vector3,view:Vector3,key:Vector3,fill:Vector3,roughness:f32)->EnvironmentTerms{
+    let nv=normal.dot(view).clamp(0.0,1.0);
+    let reflected=normal*(2.0*nv)-view;
+    let blur=roughness*roughness;
+    let panel=|direction:Vector3,sharp:[f32;2],radiance:f32|{
+        // Orthogonal emitter axes, using an alternate pole near vertical.
+        let u=direction.cross(if direction.y.abs()<0.95{Vector3::Y}else{Vector3::X}).normalized();
+        let v=direction.cross(u);
+        let x=reflected.dot(u);let y=reflected.dot(v);
+        let back=1.0-reflected.dot(direction).clamp(-1.0,1.0);
+        let wx=1.0+sharp[0]*blur*0.48;let wy=1.0+sharp[1]*blur*0.48;
+        let sx=sharp[0]/wx;let sy=sharp[1]/wy;
+        // The extra longitudinal term prevents the opposite hemisphere
+        // from reflecting an artificial duplicate of the panel.
+        let exponent=-0.5*(sx*x*x+sy*y*y+sx.min(sy)*back*back);
+        radiance/(wx*wy).sqrt()*exponent.exp()
+    };
+    let key_r=panel(key,[45.0,11.0],6.2);
+    let fill_r=panel(fill,[16.0,28.0],2.6);
+    let rim=((key+fill)*(-0.7)+Vector3::Y*0.8).normalized();
+    let rim_r=if rim==Vector3::ZERO{0.0}else{panel(rim,[48.0,8.0],3.3)};
+    let sky=((normal.y+1.0)*0.5).clamp(0.0,1.0);
+    let sky_r=((reflected.y+1.0)*0.5).clamp(0.0,1.0);
+    let reflected_base=0.055+0.24*sky_r*sky_r+0.12*blur;
+    EnvironmentTerms{
+        diffuse:[0.12+0.31*sky,0.13+0.32*sky,0.145+0.345*sky],
+        reflected:[
+            reflected_base+key_r+fill_r*0.82+rim_r*0.88,
+            reflected_base*1.025+key_r*0.94+fill_r*0.91+rim_r*0.94,
+            reflected_base*1.10+key_r*0.84+fill_r+rim_r,
+        ],
+        grazing:(1.0-nv).powi(5),roughness,
     }
 }
 #[derive(Clone, Copy)]
@@ -1391,6 +1433,7 @@ fn surface_lighting(
     bvh:Option<&ShadowContext<'_>>,
     ao:Option<crate::AmbientOcclusion>,
     environment:Option<(&crate::Texture,crate::Quaternion)>,
+    display:StudioDisplaySettings,
 ) -> Result<SurfaceLighting,StudioError> {
     let roughness=maps.roughness;let coat_normal=maps.coat_normal;let coat_nv=coat_normal.dot(view).clamp(0.0,1.0);let coat_grazing=(1.0-coat_nv).powi(5);let coat_reflection=coat_normal*(2.0*coat_nv)-view;
     let nv = normal.dot(view).clamp(0.0, 1.0);
@@ -1399,8 +1442,10 @@ fn surface_lighting(
     let environment=material_environment.or(environment);
     let material_environment_intensity=if material_environment.is_some(){tri.env_map_intensity}else{1.0};
     let coat_transmit = 1.0 - maps.clearcoat * (0.04 + 0.96 * coat_grazing);
+    let historical=display.tone_mapping.mode==crate::ToneMapping::LegacyStudio;
+    let environment_profile:fn(Vector3,Vector3,Vector3,Vector3,f32)->EnvironmentTerms=if historical{legacy_environment_terms}else{environment_terms};
     let mut env = if scene_lights.is_empty() && environment.is_none() {
-        environment_terms(normal, view, key, fill, roughness)
+        environment_profile(normal, view, key, fill, roughness)
     } else {
         EnvironmentTerms {
             diffuse: [0.0; 3],
@@ -1450,10 +1495,11 @@ fn surface_lighting(
         for (i,c) in color.to_array().into_iter().enumerate(){out.lambert[i]+=diffuse*c;out.phong[i]+=spec*c;out.toon[i]+=toon*c;}Ok(())
     };
     if scene_lights.is_empty() {
-        direct(&mut out, key, 2.7, Color::WHITE)?;
-        direct(&mut out, fill, 0.85, Color::WHITE)?;
+        let (key_color,fill_color)=if historical||environment.is_some(){(Color::WHITE,Color::WHITE)}else{(Color::linear(1.0,0.96,0.90),Color::linear(0.84,0.93,1.0))};
+        direct(&mut out, key, 2.7, key_color)?;
+        direct(&mut out, fill, 0.85, fill_color)?;
         if maps.clearcoat > 0.0 && environment.is_none() {
-            let coat = environment_terms(coat_normal, view, key, fill, maps.clearcoat_roughness);
+            let coat = environment_profile(coat_normal, view, key, fill, maps.clearcoat_roughness);
             for (i, radiance) in coat.reflected.into_iter().enumerate() {
                 out.coat_specular[i] += (0.04 + 0.96 * coat_grazing) * radiance * maps.clearcoat;
             }
@@ -2024,7 +2070,7 @@ fn rasterize(
                         (v0.color.b*a+v1.color.b*b+v2.color.b*c)*tex[2],
                     ];
                     let tangent=v0.tangent.zip(v1.tangent).zip(v2.tangent).map(|((x,y),z)|x*a+y*b+z*c);let maps=shading_maps(tri,uv,normal,tangent,if area>0.0{-1.0}else{1.0})?;let normal=maps.normal;
-                    let light_values=||{let mut l=surface_lighting(normal,camera,point,light,fill,tri,maps,lights,shadow,style.ambient_occlusion,style.environment)?;let scale=if tri.env_map.is_some(){1.0}else{style.environment_intensity};for v in l.environment.diffuse.iter_mut().chain(l.environment.reflected.iter_mut()){*v*=scale*maps.ao;}for(i,v)in maps.light_map.into_iter().enumerate(){l.environment.diffuse[i]+=v*maps.ao;}Ok::<_,StudioError>(l)};
+                    let light_values=||{let mut l=surface_lighting(normal,camera,point,light,fill,tri,maps,lights,shadow,style.ambient_occlusion,style.environment,style.display)?;let scale=if tri.env_map.is_some(){1.0}else{style.environment_intensity};for v in l.environment.diffuse.iter_mut().chain(l.environment.reflected.iter_mut()){*v*=scale*maps.ao;}for(i,v)in maps.light_map.into_iter().enumerate(){l.environment.diffuse[i]+=v*maps.ao;}Ok::<_,StudioError>(l)};
                     // Keep scene-linear radiance until the full RGB display stage.
                     let color=match tri.model{
                         StudioModel::Basic|StudioModel::Shadow=>base,
@@ -2440,7 +2486,7 @@ fn render_camera_internal(scene:&Scene,camera:&crate::CameraNode,width:u32,heigh
                     if prepass{depths[pixel]=z;winner[pixel]=token;continue;}
                     let base=[(a0.color.r*a+b0.color.r*b+c0.color.r*c)*tex[0],(a0.color.g*a+b0.color.g*b+c0.color.g*c)*tex[1],(a0.color.b*a+b0.color.b*b+c0.color.b*c)*tex[2]];
                     let tangent=a0.tangent.zip(b0.tangent).zip(c0.tangent).map(|((x,y),z)|x*a+y*b+z*c);let maps=shading_maps(tri,uv,normal,tangent,if area>0.0{-1.0}else{1.0})?;let normal=maps.normal;
-                    let lit=||{let mut l=surface_lighting(normal,viewer,point,key,fill,tri,maps,&lights,shadow,style.ambient_occlusion,style.environment)?;let scale=if tri.env_map.is_some(){1.0}else{style.environment_intensity};for v in l.environment.diffuse.iter_mut().chain(l.environment.reflected.iter_mut()){*v*=scale*maps.ao;}for(i,v)in maps.light_map.into_iter().enumerate(){l.environment.diffuse[i]+=v*maps.ao;}Ok::<_,StudioError>(l)};
+                    let lit=||{let mut l=surface_lighting(normal,viewer,point,key,fill,tri,maps,&lights,shadow,style.ambient_occlusion,style.environment,style.display)?;let scale=if tri.env_map.is_some(){1.0}else{style.environment_intensity};for v in l.environment.diffuse.iter_mut().chain(l.environment.reflected.iter_mut()){*v*=scale*maps.ao;}for(i,v)in maps.light_map.into_iter().enumerate(){l.environment.diffuse[i]+=v*maps.ao;}Ok::<_,StudioError>(l)};
                     // Keep scene-linear radiance until the full RGB display stage.
                     let mut color=match tri.model{
                         StudioModel::Basic|StudioModel::Shadow=>base,
