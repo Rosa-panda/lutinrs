@@ -128,9 +128,10 @@ impl NativeRenderPipeline {
 }
 /// Retained ordinary color-filter graph pipeline for repeated image/effect passes.
 #[derive(Clone)]
-pub struct NativeColorFilter{pipeline:NativeRenderPipeline,extent:crate::Extent2d,format:crate::TextureFormat}
+pub struct NativeColorFilter{pipeline:NativeRenderPipeline,extent:crate::Extent2d,source_extent:crate::Extent2d,format:crate::TextureFormat}
 impl NativeColorFilter{
     pub const fn extent(&self)->crate::Extent2d{self.extent}
+    pub const fn source_extent(&self)->crate::Extent2d{self.source_extent}
     pub const fn format(&self)->crate::TextureFormat{self.format}
 }
 /// One app-owned regular or shaped color mip used by an ordinary image filter.
@@ -433,6 +434,9 @@ pub enum ColorMipReduction{Minimum,Maximum,Average,NormalMapRgb,NormalMapRg}
 /// Small separable 1D kernel for native image filtering (e.g. blur/sharpen).
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum FilterAxis{Horizontal,Vertical}
+/// Pixel-center aligned ordinary native image resampling.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum ColorResampleFilter{Nearest,Linear,CatmullRom}
 #[derive(Clone,Debug)]
 pub struct ColorFilterKernel{axis:FilterAxis,weights:Vec<f32>}
 impl ColorFilterKernel{
@@ -2067,7 +2071,51 @@ impl NativeDevice {
         if format.is_depth()||extent.width()>4096||extent.height()>4096{return Err(GpuError::InvalidDescriptor("color filter requires bounded color target extent"));}
         let vertex=Self::depth_reduction_vertex()?;
         let pipeline=self.color_filter_pipeline(&vertex,format,extent,taps)?;
-        Ok(NativeColorFilter{pipeline,extent,format})
+        Ok(NativeColorFilter{pipeline,extent,source_extent:extent,format})
+    }
+
+    /// Compile a native nearest/linear/Catmull-Rom resampling pipeline with
+    /// explicit source/destination extents. Reuse it through filter_color_mip.
+    /// Edge taps are clamped; bicubic overshoot follows target-format conversion.
+    pub fn create_color_resampler(&self,format:crate::TextureFormat,source_extent:crate::Extent2d,extent:crate::Extent2d,filter:ColorResampleFilter)->Result<NativeColorFilter,GpuError>{
+        use crate::api::{ColorTargetState,CullMode,FrontFace,PrimitiveTopology};
+        use crate::shader::{Expr,Float,Float4,Graph};
+        if format.is_depth()||[source_extent.width(),source_extent.height(),extent.width(),extent.height()].into_iter().any(|n|n>4096){return Err(GpuError::InvalidDescriptor("resampler requires bounded color extents"));}
+        let vertex=Self::depth_reduction_vertex()?;
+        let mut graph=Graph::new()?;let input=graph.texture2d(0)?;let position=graph.fragment_position()?;
+        let px=graph.extract(position,0)?;let py=graph.extract(position,1)?;
+        let ratio_x=graph.constant::<Float>(&[source_extent.width() as f32/extent.width() as f32])?;
+        let ratio_y=graph.constant::<Float>(&[source_extent.height() as f32/extent.height() as f32])?;
+        let px=graph.mul(px,ratio_x)?;let py=graph.mul(py,ratio_y)?;
+        let half=graph.constant::<Float>(&[0.5])?;let px=graph.sub(px,half)?;let py=graph.sub(py,half)?;
+        type WeightedAxis=Vec<(Expr<Float>,Expr<Float>)>;
+        let axis=|g:&mut Graph,coordinate:Expr<Float>|->Result<WeightedAxis,GpuError>{
+            let one=g.constant::<Float>(&[1.])?;
+            if filter==ColorResampleFilter::Nearest{
+                let rounded=g.add(coordinate,half)?;let sample=g.floor(rounded)?;return Ok(vec![(sample,one)]);
+            }
+            let base=g.floor(coordinate)?;let t=g.sub(coordinate,base)?;let next=g.add(base,one)?;
+            if filter==ColorResampleFilter::Linear {let left=g.sub(one,t)?;return Ok(vec![(base,left),(next,t)]);}
+            // Standard Catmull-Rom weights for four neighboring texels.
+            let two=g.constant::<Float>(&[2.])?;let one_half=g.constant::<Float>(&[1.5])?;let two_half=g.constant::<Float>(&[2.5])?;
+            let t2=g.mul(t,t)?;let t3=g.mul(t2,t)?;
+            let ht=g.mul(half,t)?;let ht2=g.mul(half,t2)?;let ht3=g.mul(half,t3)?;
+            let w0=g.sub(t2,ht)?;let w0=g.sub(w0,ht3)?;
+            let a=g.mul(two_half,t2)?;let b=g.mul(one_half,t3)?;let w1=g.sub(one,a)?;let w1=g.add(w1,b)?;
+            let a=g.mul(two,t2)?;let w2=g.add(ht,a)?;let w2=g.sub(w2,b)?;
+            let w3=g.sub(ht3,ht2)?;
+            let prior=g.sub(base,one)?;let far=g.add(base,two)?;
+            Ok(vec![(prior,w0),(base,w1),(next,w2),(far,w3)])
+        };
+        let xs=axis(&mut graph,px)?;let ys=axis(&mut graph,py)?;
+        let mut output=graph.constant::<Float4>(&[0.;4])?;
+        for &(y,yweight) in &ys{for &(x,xweight) in &xs{
+            let pixel=graph.fetch_texel2d_dynamic(input,x,y,source_extent.width(),source_extent.height(),0)?;
+            let weight=graph.mul(xweight,yweight)?;let tap=graph.scale(pixel,weight)?;output=graph.add(output,tap)?;
+        }}
+        let fragment=graph.fragment(output)?;
+        let pipeline=self.create_graph_pipeline(crate::render_plan::GraphRenderDescriptor{vertex:&vertex,fragment:&fragment,vertex_buffers:&[],color:ColorTargetState{format,blend:None,write_mask:15},second_color:None,additional_colors:&[],blend_constant:[0.;4],alpha_to_coverage:false,depth:None,depth_bias:None,stencil:None,samples:1,preserve_color:false,preserve_depth:false,topology:PrimitiveTopology::TriangleList,front_face:FrontFace::CounterClockwise,cull:CullMode::None})?;
+        Ok(NativeColorFilter{pipeline,extent,source_extent,format})
     }
 
     /// Native clamp-edge separable convolution between owned regular 2D mips.
@@ -2089,7 +2137,7 @@ impl NativeDevice {
         let resource=match source{
             ColorFilterMip::Texture(texture,mip)=>{
                 self.require_backend(texture.backend)?;let d=texture.descriptor;
-                if d.format().is_depth()||mip>=d.mip_levels()||d.samples()!=1||!d.usage().contains(TextureUsage::SAMPLED)||d.extent().mip(mip)?!=filter.extent{return Err(GpuError::InvalidDescriptor("filter source requires matching single-sample sampled color extent"));}
+                if d.format().is_depth()||mip>=d.mip_levels()||d.samples()!=1||!d.usage().contains(TextureUsage::SAMPLED)||d.extent().mip(mip)?!=filter.source_extent{return Err(GpuError::InvalidDescriptor("filter source requires matching single-sample sampled color extent"));}
                 texture_view=self.create_texture_view(texture,TextureViewDescriptor{base_mip:mip,mip_count:1,aspect:TextureAspect::Color})?;
                 GraphBindingResource::Texture(&texture_view)
             }
@@ -2097,7 +2145,7 @@ impl NativeDevice {
                 self.require_backend(image.backend)?;let d=image.descriptor;
                 if d.format().has_depth()||d.format().has_stencil()||!matches!(d.shape(),ImageShape::D2{..}|ImageShape::Cube{..})||d.samples()!=1||!d.usage().contains(ImageUsage::SAMPLED){return Err(GpuError::InvalidDescriptor("filter source requires sampled shaped color layer"));}
                 d.subresource_index(mip,layer)?;let extent=d.extent().mip(mip)?;
-                if extent.width()!=filter.extent.width()||extent.height()!=filter.extent.height(){return Err(GpuError::InvalidDescriptor("filter source extent mismatch"));}
+                if extent.width()!=filter.source_extent.width()||extent.height()!=filter.source_extent.height(){return Err(GpuError::InvalidDescriptor("filter source extent mismatch"));}
                 image_view=self.create_image_view(image,ImageViewDescriptor{dimension:ViewDimension::D2,aspect:ImageAspect::Color,base_mip:mip,mip_count:1,base_layer:layer,layer_count:1})?;
                 GraphBindingResource::ShapedTexture(&image_view)
             }
