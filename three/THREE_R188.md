@@ -359,3 +359,7 @@ TypedLine and TypedPoints retain authoritative BufferGeometryData, static morph 
 ### Grouped open curve sweep and native extrudePath (source-only)
 
 Existing bounded open 3D curve sweep now exposes `try_from_curve_grouped` and `try_from_shapes_curve_grouped`: cap vs side material ranges are counted from the already-built straight cap before bending, not re-triangulated or classified by world z. ObjectLoader accepts known r188 built-in `extrudePath` records using CurveRecord3; path mode ignores depth/disables bevel per upstream. Closed-loop, custom/nested curves, custom UV generators and arbitrary sweep self-intersection remain unsupported/unverified. No cloud compile/test.
+
+### Static glTF EXT_mesh_gpu_instancing (source-only)
+
+Ratified official [Khronos EXT_mesh_gpu_instancing](https://github.com/KhronosGroup/glTF/tree/main/extensions/2.0/Vendor/EXT_mesh_gpu_instancing): matching accessor counts, FLOAT translation/scale, FLOAT or signed normalized byte/short quaternion, checked normalized TRS matrix in node-local space, default omitted channels. Ordinary triangle primitives retain shared geometry/instance matrices; multiprimitive sets use a native transform group. Typed static vertex/morph data retains real values through explicit bounded Group expansion until a direct typed instance Node is available. No original uninstanced duplicate, custom instance attributes, nontriangle instancing, combined camera/light extension, or GPU draw claim. Export remains ordinary glTF shared mesh nodes; no extension writer yet. No cloud compile/test.

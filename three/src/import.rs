@@ -822,6 +822,100 @@ impl<'a> Reader<'a> {
         };
         crate::LineSegments::new(crate::LineGeometry{positions,indices:pairs},mat).map(Into::into).map_err(|_|ImportError::InvalidAttribute)
     }
+    /// Static EXT_mesh_gpu_instancing transforms. No GPU submission is
+    /// implied; ordinary primitives retain one geometry with matrix instances.
+    fn instance_matrices(&mut self,extension:&Json)->Result<Vec<crate::Matrix4>,ImportError>{
+        for key in extension.object()?.keys(){if key!="attributes"{return Err(ImportError::UnsupportedFeature(key.clone()));}}
+        let attrs=required(extension,"attributes")?.object()?;
+        if attrs.is_empty(){return Err(ImportError::InvalidAttribute);}
+        let mut count=None;
+        for (name,index) in attrs{
+            let a=self.accessor(index.uint()?)?;
+            let accepted=match name.as_str(){
+                "TRANSLATION"|"SCALE"=>a.components==3&&a.component==5126&&!a.normalized,
+                "ROTATION"=>a.components==4&&(a.component==5126&&!a.normalized||matches!(a.component,5120|5122)&&a.normalized),
+                _=>return Err(ImportError::UnsupportedFeature(format!("instance attribute {name}"))),
+            };
+            if !accepted||a.count==0||a.count>100_000||count.is_some_and(|v|v!=a.count){return Err(ImportError::InvalidAttribute);}
+            count=Some(a.count);
+        }
+        let n=count.ok_or(ImportError::InvalidAttribute)?;
+        self.account(n,std::mem::size_of::<crate::Matrix4>()+std::mem::size_of::<[f32;10]>())?;
+        let values3=|key:&str|->Result<Option<Vec<[f32;3]>>,ImportError>{
+            attrs.get(key).map(|v|self.accessor(v.uint()?)?.values::<3>()).transpose()
+        };
+        let translations=values3("TRANSLATION")?;let scales=values3("SCALE")?;
+        let rotations=attrs.get("ROTATION").map(|v|->Result<_,ImportError>{let a=self.accessor(v.uint()?)?;let tolerance=if a.component==5120{0.02}else{0.001};Ok((a.values::<4>()?,tolerance))}).transpose()?;
+        let mut result=Vec::with_capacity(n);
+        for i in 0..n{
+            let translation=translations.as_ref().map_or(Vector3::ZERO,|v|v3(v[i]));
+            let scale=scales.as_ref().map_or(Vector3::ONE,|v|v3(v[i]));
+            let q=if let Some((values,tolerance))=&rotations{
+                let [x,y,z,w]=values[i];let q=Quaternion{x,y,z,w};let norm=q.dot(q).sqrt();
+                if !norm.is_finite()||norm<=0.0||(norm-1.0).abs()>*tolerance{return Err(ImportError::InvalidAttribute);}
+                q.normalized()
+            }else{Quaternion::default()};
+            let m=crate::Matrix4::from_trs(translation,q,scale);
+            if m.elements.iter().any(|x|!x.is_finite()){return Err(ImportError::InvalidAttribute);}
+            result.push(m);
+        }
+        Ok(result)
+    }
+    fn instanced_node(&mut self,node:&Json,extension:&Json,obj:Object3D,children:&[Json],depth:u8)->Result<Node,ImportError>{
+        if node.get("camera").is_some()||node.get("extras").and_then(|v|v.get("lutinrsLight")).is_some(){return Err(ImportError::UnsupportedFeature("instancing on camera/light".into()));}
+        if node.get("extensions").ok_or(ImportError::InvalidAttribute)?.object()?.len()!=1{return Err(ImportError::UnsupportedFeature("combined instanced node extensions".into()));}
+        let matrices=self.instance_matrices(extension)?;
+        let mesh=array(self.doc,"meshes")?.get(required(node,"mesh")?.uint()?).ok_or(ImportError::InvalidReference)?;
+        require_absent(mesh,&["extensions"])?;
+        let primitives=required(mesh,"primitives")?.array()?;
+        if primitives.is_empty()||primitives.len()>256{return Err(ImportError::InvalidScene);}
+        let weights=node.get("weights").or_else(||mesh.get("weights")).map(|v|->Result<Vec<f32>,ImportError>{
+            let a=v.array()?;if a.len()>256{return Err(ImportError::TooLarge);}a.iter().map(number).collect()
+        }).transpose()?;
+        let names=mesh.get("extras").and_then(|v|v.get("targetNames")).map(|v|->Result<Vec<String>,ImportError>{
+            let a=v.array()?;if a.len()>256{return Err(ImportError::TooLarge);}
+            a.iter().map(|v|{let s=v.string()?;if s.is_empty()||s.len()>4096{return Err(ImportError::InvalidAttribute);}Ok(s.to_owned())}).collect()
+        }).transpose()?;
+        let mut group=Group::new();
+        for primitive in primitives{
+            if !matches!(uint(primitive,"mode",4)?,4|5|6){return Err(ImportError::UnsupportedFeature("instanced nontriangle primitive".into()));}
+            if self.needs_typed(primitive)?{
+                // Current typed geometry has no direct Node instancing variant.
+                // Keep all authored channels and explicitly bounded expansion;
+                // refuse huge expansion instead of silently dropping attributes.
+                let (geometry,material)=self.typed_geometry(primitive)?;
+                let mut scalars=geometry.index.as_ref().map_or(0,Vec::len);
+                for a in geometry.attributes.values().chain(geometry.morph_attributes.values().flatten()){
+                    scalars=scalars.checked_add(a.count().checked_mul(a.item_size()).ok_or(ImportError::TooLarge)?).ok_or(ImportError::TooLarge)?;
+                }
+                self.account(matrices.len(),scalars.checked_mul(8).ok_or(ImportError::TooLarge)?)?;
+                self.account(matrices.len(),std::mem::size_of::<Object3D>()+std::mem::size_of::<MeshStandardMaterial>())?;
+                let mut batch=crate::TypedInstancedMesh::new(std::sync::Arc::new(geometry),vec![material],matrices.len()).map_err(|_|ImportError::InvalidAttribute)?;
+                if let Some(names)=&names{
+                    if names.len()!=batch.geometry.morph_target_count()||names.iter().collect::<std::collections::BTreeSet<_>>().len()!=names.len(){return Err(ImportError::InvalidAttribute);}
+                    batch.morph_target_names=names.clone();
+                }
+                for (i,m) in matrices.iter().copied().enumerate(){
+                    batch.set_matrix_at(i,m).map_err(|_|ImportError::InvalidAttribute)?;
+                    if let Some(weights)=&weights{batch.set_morph_at(i,weights).map_err(|_|ImportError::InvalidAttribute)?;}
+                }
+                let mut expanded=batch.to_group().map_err(|_|ImportError::TooLarge)?;
+                expanded.name=name(mesh)?;
+                group.add(expanded);
+            }else{
+                if weights.as_ref().is_some_and(|v|!v.is_empty())||names.as_ref().is_some_and(|v|!v.is_empty()){return Err(ImportError::InvalidAttribute);}
+                let (geometry,material)=self.geometry(primitive)?;
+                self.account(matrices.len(),std::mem::size_of::<Object3D>())?;
+                let mut batch=crate::InstancedMesh::try_new(geometry,material,matrices.len())?;
+                for (i,m) in matrices.iter().copied().enumerate(){batch.set_matrix_at(i,m).map_err(|_|ImportError::InvalidAttribute)?;}
+                if primitives.len()==1&&children.is_empty(){batch.object=obj;return Ok(batch.into());}
+                batch.name=name(mesh)?;group.add(batch);
+            }
+        }
+        group.object=obj;
+        for child in children{group.add(self.node(child.uint()?,depth+1)?);}
+        Ok(group.into())
+    }
     fn node(&mut self, index: usize, depth: u8) -> Result<Node, ImportError> {
         if depth >= 128 {
             return Err(ImportError::TooLarge);
@@ -840,6 +934,9 @@ impl<'a> Reader<'a> {
             .ok_or(ImportError::InvalidReference)?;
         let obj = object(node)?;
         let children = array(node, "children")?;
+        if let Some(extension)=node.get("extensions").and_then(|v|v.get("EXT_mesh_gpu_instancing")){
+            return self.instanced_node(node,extension,obj,children,depth);
+        }
         if let Some(light) = read_light(node, doc, obj.clone())? {
             if !children.is_empty() || node.get("mesh").is_some() {
                 return Err(ImportError::UnsupportedFeature("light with children or mesh".into()));
@@ -1059,7 +1156,7 @@ fn import_document<'a>(doc:&'a Json,buffers:Vec<&'a[u8]>,image_inputs:&'a[Option
     {
         if !matches!(
             e.string()?,
-            "KHR_materials_emissive_strength" | "KHR_materials_clearcoat" | "KHR_materials_unlit" | "KHR_lights_punctual" | "KHR_materials_ior" | "KHR_materials_transmission" | "KHR_materials_volume" | "KHR_materials_sheen" | "KHR_materials_specular" | "KHR_materials_iridescence" | "KHR_materials_anisotropy" | "KHR_materials_dispersion" | "KHR_texture_transform" | "KHR_mesh_quantization"
+            "KHR_materials_emissive_strength" | "KHR_materials_clearcoat" | "KHR_materials_unlit" | "KHR_lights_punctual" | "KHR_materials_ior" | "KHR_materials_transmission" | "KHR_materials_volume" | "KHR_materials_sheen" | "KHR_materials_specular" | "KHR_materials_iridescence" | "KHR_materials_anisotropy" | "KHR_materials_dispersion" | "KHR_texture_transform" | "KHR_mesh_quantization" | "EXT_mesh_gpu_instancing"
         ) {
             return Err(ImportError::UnsupportedFeature(e.string()?.to_owned()));
         }

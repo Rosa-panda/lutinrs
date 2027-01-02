@@ -354,10 +354,10 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 ## static glTF import
 
 `lutinrs_three::GltfImageInput` — [src/import.rs](src/import.rs#L382)  
-`lutinrs_three::import_glb` — [src/import.rs](src/import.rs#L943)  
-`lutinrs_three::import_glb_with_images` — [src/import.rs](src/import.rs#L946)  
-`lutinrs_three::import_gltf_json` — [src/import.rs](src/import.rs#L996)  
-`lutinrs_three::import_gltf_json_with_resources` — [src/import.rs](src/import.rs#L1002)  
+`lutinrs_three::import_glb` — [src/import.rs](src/import.rs#L1040)  
+`lutinrs_three::import_glb_with_images` — [src/import.rs](src/import.rs#L1043)  
+`lutinrs_three::import_gltf_json` — [src/import.rs](src/import.rs#L1093)  
+`lutinrs_three::import_gltf_json_with_resources` — [src/import.rs](src/import.rs#L1099)  
 `lutinrs_three::ImportError` — [src/import.rs](src/import.rs#L10)
 
 ## texture data/sampling
