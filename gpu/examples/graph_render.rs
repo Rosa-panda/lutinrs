@@ -46,8 +46,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     device.write_buffer(&vertices, 0, &bytes)?;
     let indices_data: &[u16] = if restart { &[0,1,2,u16::MAX,3,4,5] } else { &[0,1,2] };
     let index_bytes: Vec<u8> = indices_data.iter().copied().flat_map(u16::to_ne_bytes).collect();
-    let indices = device.create_buffer(BufferDescriptor::new(index_bytes.len() as u64, BufferUsage::INDEX | BufferUsage::COPY_SOURCE | BufferUsage::COPY_DESTINATION)?)?;
-    device.write_buffer(&indices, 0, &index_bytes)?;
+    let indices = if std::env::args().any(|arg| arg == "--immutable-indices") {
+        device.create_immutable_index_buffer(index_bytes, IndexFormat::Uint16, lutinrs_gpu::native_device::BufferPlacement::DeviceLocal)?
+    } else {
+        let indices = device.create_buffer(BufferDescriptor::new(index_bytes.len() as u64, BufferUsage::INDEX | BufferUsage::COPY_SOURCE | BufferUsage::COPY_DESTINATION)?)?;
+        device.write_buffer(&indices, 0, &index_bytes)?;
+        indices
+    };
     let target = device.create_texture(TextureDescriptor::new(
         Extent2d::new(8, 8)?, TextureFormat::Rgba8Unorm, 1, 1,
         TextureUsage::RENDER_ATTACHMENT | TextureUsage::COPY_SOURCE,

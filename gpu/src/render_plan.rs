@@ -453,3 +453,82 @@ pub(crate) enum PreparedTransferCommand<'a, B, T> {
     Color(PreparedColorCommand<'a, T>),
     BufferTexture(&'a Rc<B>, crate::native_device::BufferTextureLayout, &'a Rc<T>, TextureDescriptor, crate::native_device::ColorRegion, u64, bool),
 }
+
+// Metadata built only from owned bytes uploaded to an immutable index buffer.
+// Retained bytes handle the two partial blocks; each interior block needs one
+// min/max merge rather than a GPU readback or per-index scan.
+const INDEX_BLOCK_BYTES: usize = 4096;
+#[derive(Clone, Copy)]
+struct IndexBounds { minimum: u32, maximum: u32, vertices: bool, sentinel: bool }
+impl IndexBounds {
+    fn empty() -> Self { Self { minimum: u32::MAX, maximum: 0, vertices: false, sentinel: false } }
+    fn add(&mut self, value: u32, sentinel: u32) {
+        if value == sentinel { self.sentinel = true; } else {
+            self.minimum = self.minimum.min(value);
+            self.maximum = self.maximum.max(value);
+            self.vertices = true;
+        }
+    }
+    fn merge(&mut self, other: Self) {
+        if other.vertices {
+            self.minimum = self.minimum.min(other.minimum);
+            self.maximum = self.maximum.max(other.maximum);
+            self.vertices = true;
+        }
+        self.sentinel |= other.sentinel;
+    }
+    fn parse(bytes: &[u8], format: IndexFormat) -> Self {
+        let mut result = Self::empty();
+        match format {
+            IndexFormat::Uint16 => for word in bytes.as_chunks::<2>().0 { result.add(u16::from_ne_bytes(*word).into(), u16::MAX.into()); },
+            IndexFormat::Uint32 => for word in bytes.as_chunks::<4>().0 { result.add(u32::from_ne_bytes(*word), u32::MAX); },
+        }
+        result
+    }
+}
+
+pub(crate) struct ImmutableIndexData { bytes: Vec<u8>, format: IndexFormat, blocks: Vec<IndexBounds> }
+impl ImmutableIndexData {
+    pub(crate) fn new(bytes: Vec<u8>, format: IndexFormat) -> Result<Self, GpuError> {
+        if bytes.is_empty() || bytes.len() > 256 * 1024 * 1024 || !bytes.len().is_multiple_of(format.bytes() as usize) {
+            return Err(invalid("invalid immutable index bytes"));
+        }
+        let blocks = bytes.chunks(INDEX_BLOCK_BYTES).map(|chunk| IndexBounds::parse(chunk, format)).collect();
+        Ok(Self { bytes, format, blocks })
+    }
+    pub(crate) fn count(&self) -> u32 { (self.bytes.len() / self.format.bytes() as usize) as u32 }
+    pub(crate) fn maximum_vertex(&self, offset: u64, length: u64, format: IndexFormat, base: i32,
+        restart: bool, reject_sentinel: bool) -> Result<u32, GpuError> {
+        let offset = usize::try_from(offset).map_err(|_| GpuError::SizeOverflow)?;
+        let length = usize::try_from(length).map_err(|_| GpuError::SizeOverflow)?;
+        let end = offset.checked_add(length).ok_or(GpuError::SizeOverflow)?;
+        let alignment = format.bytes() as usize;
+        if format != self.format || length == 0 || !offset.is_multiple_of(alignment) || !length.is_multiple_of(alignment) || end > self.bytes.len() {
+            return Err(invalid("immutable index draw outside uploaded indices or incompatible format"));
+        }
+        let mut result = IndexBounds::empty();
+        let prefix_end = (offset.div_ceil(INDEX_BLOCK_BYTES) * INDEX_BLOCK_BYTES).min(end);
+        result.merge(IndexBounds::parse(&self.bytes[offset..prefix_end], format));
+        let mut cursor = prefix_end;
+        while cursor < end {
+            let block_end = (cursor + INDEX_BLOCK_BYTES).min(self.bytes.len());
+            if block_end > end { break; }
+            result.merge(self.blocks[cursor / INDEX_BLOCK_BYTES]);
+            cursor = block_end;
+        }
+        result.merge(IndexBounds::parse(&self.bytes[cursor..end], format));
+        if result.sentinel && !restart {
+            if reject_sentinel { return Err(invalid("fixed restart sentinel requires strip restart pipeline")); }
+            let sentinel = if format == IndexFormat::Uint16 { u16::MAX.into() } else { u32::MAX };
+            result.minimum = result.minimum.min(sentinel);
+            result.maximum = result.maximum.max(sentinel);
+            result.vertices = true;
+        }
+        if !result.vertices { return Ok(0); } // same conservative bound as an all-sentinel native scan
+        let checked = |index| u32::try_from(i64::from(index) + i64::from(base))
+            .map_err(|_| invalid("index plus base vertex outside nonnegative range"));
+        checked(result.minimum)?;
+        checked(result.maximum)
+    }
+}
+

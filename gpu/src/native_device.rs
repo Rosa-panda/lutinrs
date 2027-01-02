@@ -25,6 +25,7 @@ pub struct NativeBuffer {
     backend: Backend,
     descriptor: BufferDescriptor,
     placement: BufferPlacement,
+    immutable_indices: Option<Rc<crate::render_plan::ImmutableIndexData>>,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     metal: Rc<crate::metal::PersistentResource>,
     #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
@@ -318,6 +319,7 @@ impl NativeBuffer {
     pub const fn backend(&self) -> Backend { self.backend }
     pub const fn descriptor(&self) -> BufferDescriptor { self.descriptor }
     pub const fn placement(&self) -> BufferPlacement { self.placement }
+    pub fn immutable_index_count(&self) -> Option<u32> { self.immutable_indices.as_ref().map(|data| data.count()) }
 }
 
 impl NativeTexture {
@@ -413,10 +415,10 @@ impl NativeDevice {
         {
             let metal = self.metal.create_buffer(descriptor)?;
             self.metal.initialize_buffer(&metal, descriptor.size())?;
-            Ok(NativeBuffer { backend: self.backend, descriptor, placement: BufferPlacement::HostVisible, metal })
+            Ok(NativeBuffer { backend: self.backend, descriptor, placement: BufferPlacement::HostVisible, immutable_indices: None, metal })
         }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        { Ok(NativeBuffer { backend: self.backend, descriptor, placement: BufferPlacement::HostVisible, vulkan: self.vulkan.create_buffer(descriptor)? }) }
+        { Ok(NativeBuffer { backend: self.backend, descriptor, placement: BufferPlacement::HostVisible, immutable_indices: None, vulkan: self.vulkan.create_buffer(descriptor)? }) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { let _ = descriptor; Err(GpuError::NotImplemented(self.backend)) }
     }
@@ -429,11 +431,32 @@ impl NativeDevice {
             return Err(GpuError::InvalidDescriptor("device-local buffer requires aligned size and copy destination usage"));
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        { Ok(NativeBuffer { backend: self.backend, descriptor, placement, metal: self.metal.create_device_buffer(descriptor)? }) }
+        { Ok(NativeBuffer { backend: self.backend, descriptor, placement, immutable_indices: None, metal: self.metal.create_device_buffer(descriptor)? }) }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        { Ok(NativeBuffer { backend: self.backend, descriptor, placement, vulkan: self.vulkan.create_device_buffer(descriptor)? }) }
+        { Ok(NativeBuffer { backend: self.backend, descriptor, placement, immutable_indices: None, vulkan: self.vulkan.create_device_buffer(descriptor)? }) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
+    }
+
+    /// Upload owned native-endian index bytes once and make the returned buffer
+    /// read-only through the public API. Retained CPU bounds avoid index GPU
+    /// readback during validation of subsequent draw spans.
+    pub fn create_immutable_index_buffer(&self, mut bytes: Vec<u8>, format: crate::api::IndexFormat, placement: BufferPlacement) -> Result<NativeBuffer, GpuError> {
+        let length = bytes.len();
+        if length == 0 || length > 256 * 1024 * 1024 || !length.is_multiple_of(format.bytes() as usize) {
+            return Err(GpuError::InvalidDescriptor("immutable index bytes must be nonempty, complete and at most 256 MiB"));
+        }
+        let native_size = if placement == BufferPlacement::DeviceLocal { length.checked_add(3).ok_or(GpuError::SizeOverflow)? & !3 } else { length };
+        bytes.resize(native_size, 0);
+        let mut buffer = self.create_buffer_with_placement(BufferDescriptor::new(native_size as u64,
+            BufferUsage::INDEX | BufferUsage::COPY_SOURCE | BufferUsage::COPY_DESTINATION)?, placement)?;
+        self.write_buffer(&buffer, 0, &bytes)?;
+        bytes.truncate(length);
+        buffer.immutable_indices = Some(Rc::new(crate::render_plan::ImmutableIndexData::new(bytes, format)?));
+        // No writable alias was ever published. All public write/fill/copy/compute
+        // destinations require COPY_DESTINATION or STORAGE, neither of which remains.
+        buffer.descriptor = BufferDescriptor::new(native_size as u64, BufferUsage::INDEX | BufferUsage::COPY_SOURCE)?;
+        Ok(buffer)
     }
 
     pub fn write_buffer(&self, buffer: &NativeBuffer, offset: u64, bytes: &[u8]) -> Result<(), GpuError> {
@@ -1567,6 +1590,15 @@ impl NativeDevice {
                 return Err(GpuError::InvalidDescriptor("portable strip restart requires zero base vertex"));
             }
             let (mut start, mut length) = crate::render_plan::index_byte_range(index.buffer.descriptor, index.offset, index.format, request.range)?;
+            if let Some(data) = &index.buffer.immutable_indices {
+                // Native ownership is checked even when the immutable CPU proof
+                // means no native buffer readback is needed here.
+                #[cfg(any(target_os = "macos", target_os = "ios"))]
+                self.metal.validate_index_buffer_owner(&index.buffer.metal)?;
+                #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+                self.vulkan.validate_index_buffer_owner(&index.buffer.vulkan)?;
+                data.maximum_vertex(start, length, index.format, request.base_vertex, pipeline.plan.primitive_restart(), self.backend == Backend::Metal)?
+            } else {
             // The initial non-robust native devices inspect actual index bytes
             // before submission; caller claims about maximum indices are not trusted.
             // Bounded scratch avoids a full index-buffer clone.
@@ -1581,6 +1613,7 @@ impl NativeDevice {
                 length -= take as u64;
             }
             maximum
+            }
         } else {
             if request.base_vertex != 0 { return Err(GpuError::InvalidDescriptor("base vertex only valid for indexed draw")); }
             request.range.first.checked_add(request.range.count - 1).ok_or(GpuError::SizeOverflow)?

@@ -170,6 +170,8 @@ impl PersistentDevice {
         Ok(offset)
     }
 
+    pub(crate) fn validate_index_buffer_owner(&self, buffer: &PersistentBuffer) -> Result<(), GpuError> { self.check(buffer, 0, 0).map(|_| ()) }
+
     pub(crate) fn write_buffer(&self, buffer: &PersistentBuffer, offset: u64, bytes: &[u8]) -> Result<(), GpuError> {
         let offset = self.check(buffer, offset, bytes.len())?;
         // SAFETY: checked disjoint caller/internal range, no pending normal GPU operation.

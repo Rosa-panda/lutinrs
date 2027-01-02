@@ -400,6 +400,8 @@ mod native {
             Rc::new(PersistentResource { object, context: Rc::clone(&self.0), initialized_mips: Cell::new(0) })
         }
 
+        pub(crate) fn validate_index_buffer_owner(&self, buffer: &PersistentResource) -> Result<(), GpuError> { self.same(buffer) }
+
         fn same(&self, resource: &PersistentResource) -> Result<(), GpuError> {
             self.active()?;
             if !Rc::ptr_eq(&self.0, &resource.context) {
