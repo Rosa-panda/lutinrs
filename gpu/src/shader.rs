@@ -129,6 +129,7 @@ enum Op {
     Sample { texture: u8, sampler: u8, uv: usize, lod: Option<usize> },
     SampleGrad2d { texture: u8, sampler: u8, uv: usize, dx: usize, dy: usize },
     SampleBias2d { texture: u8, sampler: u8, uv: usize, bias: usize },
+    TextureExtent { texture: u8 },
     Fetch2d { texture: u8, x: ArrayLayer, y: ArrayLayer, mip: u32 },
     Fetch3 { texture: u8, coordinate: [ArrayLayer; 3], mip: u32 },
     ArraySample { texture: u8, sampler: u8, uv: usize, layer: ArrayLayer, lod: Option<usize> },
@@ -763,6 +764,41 @@ impl Graph {
         self.push(Op::Sample { texture: texture.binding, sampler: sampler.binding, uv: self.get(coordinate)?, lod: lod.map(|value| self.get(value)).transpose()? })
     }
 
+    /// View-relative base-level dimensions, returned as graph float values.
+    /// No arbitrary mip or texel address is accessed.
+    fn texture_extent<T: Value>(&mut self, graph: u64, binding: u8, kind: BindingKind) -> Result<Expr<T>, GpuError> {
+        if graph != self.id || self.bindings[usize::from(binding)] != Some(kind) {
+            return Err(GpuError::InvalidDescriptor("foreign or incompatible texture extent query"));
+        }
+        self.push(Op::TextureExtent { texture: binding })
+    }
+
+    pub fn texture_extent1d(&mut self, texture: Texture1d) -> Result<Expr<Float>, GpuError> {
+        self.texture_extent(texture.graph, texture.binding, BindingKind::ColorTexture1d)
+    }
+    pub fn texture_extent1d_array(&mut self, texture: Texture1dArray) -> Result<Expr<Float2>, GpuError> {
+        self.texture_extent(texture.graph, texture.binding, BindingKind::ColorTexture1dArray)
+    }
+    pub fn texture_extent2d(&mut self, texture: Texture2d) -> Result<Expr<Float2>, GpuError> {
+        self.texture_extent(texture.graph, texture.binding, BindingKind::ColorTexture2d)
+    }
+    pub fn texture_extent2d_array(&mut self, texture: Texture2dArray) -> Result<Expr<Float3>, GpuError> {
+        self.texture_extent(texture.graph, texture.binding, BindingKind::ColorTexture2dArray)
+    }
+    pub fn texture_extent3d(&mut self, texture: SpatialTexture) -> Result<Expr<Float3>, GpuError> {
+        self.texture_extent(texture.graph, texture.binding, BindingKind::ColorTexture3d)
+    }
+    pub fn texture_extent_cube(&mut self, texture: SpatialTexture) -> Result<Expr<Float2>, GpuError> {
+        self.texture_extent(texture.graph, texture.binding, BindingKind::ColorTextureCube)
+    }
+    /// Cube-array third component is cube count, not individual face count.
+    pub fn texture_extent_cube_array(&mut self, texture: TextureCubeArray) -> Result<Expr<Float3>, GpuError> {
+        self.texture_extent(texture.graph, texture.binding, BindingKind::ColorTextureCubeArray)
+    }
+    pub fn texture_extent_depth2d(&mut self, texture: DepthTexture2d) -> Result<Expr<Float2>, GpuError> {
+        self.texture_extent(texture.graph, texture.binding, BindingKind::DepthTexture2d)
+    }
+
     pub fn sampler(&mut self, binding: u8) -> Result<Sampler, GpuError> {
         self.bind(binding, BindingKind::Sampler)?;
         Ok(Sampler { graph: self.id, binding })
@@ -1293,6 +1329,19 @@ impl Graph {
                 Op::SampleBias2d { texture, sampler, uv, bias } => {
                     let _ = write!(source, "t{texture}.sample(s{sampler}, n{uv}, bias(n{bias}))");
                 }
+                Op::TextureExtent { texture } => {
+                    let kind = self.bindings[usize::from(texture)];
+                    match kind {
+                        Some(BindingKind::ColorTexture1d) => { let _ = write!(source, "float(t{texture}.get_width())"); }
+                        Some(BindingKind::ColorTexture1dArray) => { let _ = write!(source, "float2(t{texture}.get_width(), t{texture}.get_array_size())"); }
+                        Some(BindingKind::ColorTexture3d) => { let _ = write!(source, "float3(t{texture}.get_width(), t{texture}.get_height(), t{texture}.get_depth())"); }
+                        Some(BindingKind::ColorTexture2dArray) => { let _ = write!(source, "float3(t{texture}.get_width(), t{texture}.get_height(), t{texture}.get_array_size())"); }
+                        Some(BindingKind::ColorTextureCube) => { let _ = write!(source, "float2(t{texture}.get_width())"); }
+                        Some(BindingKind::ColorTextureCubeArray) => { let _ = write!(source, "float3(t{texture}.get_width(), t{texture}.get_width(), t{texture}.get_array_size())"); }
+                        Some(BindingKind::DepthTexture2d) => { let _ = write!(source, "float2(d{texture}.get_width(), d{texture}.get_height())"); }
+                        _ => { let _ = write!(source, "float2(t{texture}.get_width(), t{texture}.get_height())"); }
+                    }
+                }
                 Op::Fetch3 { texture, coordinate: [x,y,z], mip } => {
                     let volume = self.bindings[usize::from(texture)] == Some(BindingKind::ColorTexture3d);
                     let _ = write!(source, "t{texture}.read(uint{}(", if volume { 3 } else { 2 });
@@ -1761,9 +1810,10 @@ impl Graph {
         let has_uniform = self.bindings.iter().flatten().any(|kind| matches!(kind, BindingKind::Uniform(_) | BindingKind::UniformMat3 | BindingKind::UniformMat4 | BindingKind::UniformMat4Array(_) | BindingKind::UniformMat3Array(_) | BindingKind::UniformVec4Array(_)));
         let mut uint_lanes = [false; 4];
         for node in &self.nodes { if matches!(node.op, Op::UintInput(_)) { uint_lanes[node.kind.lanes() - 1] = true; } }
-        let fetch_coordinate_type = if uint_lanes[1] || self.nodes.iter().any(|node| matches!(node.op, Op::Fetch2d { .. })) { Some(alloc()) } else { None };
-        let fetch_coordinate3_type = if self.nodes.iter().any(|node| matches!(node.op, Op::Fetch3 { .. })) { Some(alloc()) } else { None };
-        if output.is_vertex() || has_uniform || fetch_coordinate_type.is_some() || fetch_coordinate3_type.is_some() {
+        let has_query = self.nodes.iter().any(|node| matches!(node.op, Op::TextureExtent { .. }));
+        let fetch_coordinate_type = if uint_lanes[1] || self.nodes.iter().any(|node| matches!(node.op, Op::Fetch2d { .. }) || matches!(node.op, Op::TextureExtent { .. }) && node.kind == ValueKind::Vec2) { Some(alloc()) } else { None };
+        let fetch_coordinate3_type = if self.nodes.iter().any(|node| matches!(node.op, Op::Fetch3 { .. }) || matches!(node.op, Op::TextureExtent { .. }) && node.kind == ValueKind::Vec3) { Some(alloc()) } else { None };
+        if output.is_vertex() || has_uniform || has_query || fetch_coordinate_type.is_some() || fetch_coordinate3_type.is_some() {
             inst(&mut globals, 21, &[UINT, 32, 0]);
             inst(&mut globals, 43, &[UINT, ZERO, 0]);
         }
@@ -2067,6 +2117,28 @@ impl Graph {
                     inst(&mut body, 86, &[sampled_type, combined, image, sample]);
                     inst(&mut body, 87, &[ty, value, combined, id(uv), 1, id(bias)]); // Bias
                 }
+                Op::TextureExtent { texture } => {
+                    let image = alloc(); let size = alloc();
+                    let image_type = match self.bindings[usize::from(texture)] {
+                        Some(BindingKind::ColorTexture1d) => image1_type,
+                        Some(BindingKind::ColorTexture1dArray) => image1_array_type,
+                        Some(BindingKind::ColorTexture3d) => image3_type,
+                        Some(BindingKind::ColorTextureCube) => image_cube_type,
+                        Some(BindingKind::ColorTextureCubeArray) => image_cube_array_type,
+                        Some(BindingKind::ColorTexture2dArray) => image_array_type,
+                        Some(BindingKind::DepthTexture2d) => depth_image_type,
+                        _ => image_type,
+                    };
+                    let size_type = match node.kind {
+                        ValueKind::Scalar => UINT,
+                        ValueKind::Vec2 => fetch_coordinate_type.expect("query uvec2 allocated"),
+                        ValueKind::Vec3 => fetch_coordinate3_type.expect("query uvec3 allocated"),
+                        _ => unreachable!("validated texture extent type"),
+                    };
+                    inst(&mut body, 61, &[image_type, image, resource_vars[usize::from(texture)]]);
+                    inst(&mut body, 103, &[size_type, size, image, ZERO]); // OpImageQuerySizeLod
+                    inst(&mut body, 112, &[ty, value, size]); // OpConvertUToF
+                }
                 Op::Fetch3 { texture, coordinate, mip } => {
                     let mut dynamic = false;
                     let components = coordinate.map(|component| match component {
@@ -2213,6 +2285,7 @@ impl Graph {
         }
         let mut words = vec![0x0723_0203, 0x0001_0000, 0, next, 0];
         inst(&mut words, 17, &[1]);
+        if has_query { inst(&mut words, 17, &[50]); }
         if self.bindings.contains(&Some(BindingKind::ColorTextureCubeArray)) { inst(&mut words, 17, &[45]); }
         if self.bindings.contains(&Some(BindingKind::ColorTexture1d)) || self.bindings.contains(&Some(BindingKind::ColorTexture1dArray)) { inst(&mut words, 17, &[43]); } // Shader capability
         let mut import = vec![EXT];

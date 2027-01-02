@@ -38,6 +38,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let bias = fragment.constant::<Float>(&[0.5])?;
         fragment.sample_bias(texture_input, sampler_input, uv, bias)?
     } else { fragment.sample(texture_input, sampler_input, uv)? };
+    let texel = if std::env::args().any(|arg| arg == "--extent") {
+        let size = fragment.texture_extent2d(texture_input)?;
+        let width = fragment.extract(size, 0)?;
+        let expected = if std::env::args().any(|arg| arg == "--bc1") { 4.0 } else { 2.0 };
+        let expected = fragment.constant::<Float>(&[expected])?;
+        let factor = fragment.div(width, expected)?;
+        fragment.scale(texel, factor)?
+    } else { texel };
     let output = fragment.mul(texel, tint)?;
     let fragment = fragment.fragment(output)?;
     let mut attributes = vec![
