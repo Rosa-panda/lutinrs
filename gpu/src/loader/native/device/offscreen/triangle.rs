@@ -410,13 +410,13 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
         BlendOperation::Add => 0, BlendOperation::Subtract => 1, BlendOperation::ReverseSubtract => 2,
         BlendOperation::Min => 3, BlendOperation::Max => 4,
     };
-    let blend_attachment = if let Some(blend) = plan.color.blend {
+    let blend_attachment = |target: crate::api::ColorTargetState| if let Some(blend) = target.blend {
         BlendAttachment { blend: 1, source_color: factor(blend.color.source), dest_color: factor(blend.color.destination),
             color_op: operation(blend.color.operation), source_alpha: factor(blend.alpha.source),
-            dest_alpha: factor(blend.alpha.destination), alpha_op: operation(blend.alpha.operation), write_mask: u32::from(plan.color.write_mask) }
+            dest_alpha: factor(blend.alpha.destination), alpha_op: operation(blend.alpha.operation), write_mask: u32::from(target.write_mask) }
     } else { BlendAttachment { blend: 0, source_color: 1, dest_color: 0, color_op: 0,
-        source_alpha: 1, dest_alpha: 0, alpha_op: 0, write_mask: u32::from(plan.color.write_mask) } };
-    let blend_attachments = [blend_attachment, blend_attachment];
+        source_alpha: 1, dest_alpha: 0, alpha_op: 0, write_mask: u32::from(target.write_mask) } };
+    let blend_attachments = [blend_attachment(plan.color), blend_attachment(plan.second_color().unwrap_or(plan.color))];
     let blend = BlendState { s_type: 26, next: ptr::null(), flags: 0, logic_enable: 0, logic_op: 0,
         attachment_count: color_count, attachments: if color_count == 0 { ptr::null() } else { blend_attachments.as_ptr() }, constants: plan.blend_constant() };
     let depth_state = plan.depth().map(|d| {

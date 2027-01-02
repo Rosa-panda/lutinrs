@@ -18,6 +18,7 @@ struct Context {
     family: u32,
     queue_flags: u32,
     image_cube_array: bool,
+    independent_blend: bool,
     state: Cell<DeviceState>,
 }
 
@@ -81,9 +82,9 @@ fn buffer_usage(usage: BufferUsage) -> u32 {
 }
 
 impl PersistentDevice {
-    pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32, graphics_options: (u32, bool)) -> Self {
-        let (queue_flags, image_cube_array) = graphics_options;
-        Self(Rc::new(Context { device, _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, state: Cell::new(DeviceState::Active) }))
+    pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32, graphics_options: (u32, bool, bool)) -> Self {
+        let (queue_flags, image_cube_array, independent_blend) = graphics_options;
+        Self(Rc::new(Context { device, _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, independent_blend, state: Cell::new(DeviceState::Active) }))
     }
 
     pub(crate) fn open(choice: crate::native_device::AdapterChoice) -> Result<Self, GpuError> {
@@ -1226,6 +1227,9 @@ impl PersistentDevice {
             offscreen::require_attachment_samples(&self.0.library, self.0.physical, plan.color.format, plan.samples())?;
         }
         if let Some(second) = plan.second_color() {
+            if !self.0.independent_blend && (second.blend != plan.color.blend || second.write_mask != plan.color.write_mask) {
+                return Err(GpuError::NotImplemented(crate::Backend::Vulkan));
+            }
             unsafe { get_format(self.0.physical, offscreen::native_format(second.format), &mut props) };
             if props.optimal & 0x80 == 0 || (second.blend.is_some() && props.optimal & 0x100 == 0) {
                 return Err(GpuError::InvalidDescriptor("second color target lacks required attachment/blend features"));

@@ -318,7 +318,7 @@ Ordinary stencil masking supports a single-sample attachment-only `Depth32FloatS
 
 `Graph::fragment_pair` emits two typed color outputs (SPIR-V location 0/1 and MSL color(0)/color(1)); native graph pipelines accept a matching second color target for the pair.
 
-The native two-color attachment baseline uses `fragment_pair`, `GraphRenderDescriptor.second_color` and `DrawRequest.second_color`. Both color textures are distinct and single-sample with matching extents; shared blend/write-mask avoids requiring Vulkan independentBlend. Each has an independent clear color/format, and preservation applies to both. Dual MSAA/heterogeneous blending and more than two color outputs remain pending. `dual_color` reads both attachments independently.
+The native two-color attachment baseline uses `fragment_pair`, `GraphRenderDescriptor.second_color` and `DrawRequest.second_color`. Both color textures are distinct and single-sample with matching extents; Independent blend/write-mask is supported by Metal and Vulkan adapters reporting independentBlend; otherwise matching attachment state is required. Each has an independent clear color/format, and preservation applies to both. Dual MSAA and more than two color outputs remain pending. `dual_color` reads both attachments independently.
 
 Graph fixed-function blending includes constant color/alpha factors and finite normalized blend constants (Vulkan pipeline blend constants / Metal encoder blend color). Optional alpha-to-coverage is enabled only for multisampled color pipelines; single-sample requests are rejected.
 

@@ -95,8 +95,8 @@ impl GraphRenderDescriptor<'_> {
         }
         if self.fragment.color_outputs() != 1 + u8::from(self.second_color.is_some()) { return Err(invalid("fragment outputs and color attachment count mismatch")); }
         if let Some(second) = self.second_color {
-            if self.samples != 1 || second.format.is_depth() || second.blend != self.color.blend || second.write_mask != self.color.write_mask {
-                return Err(invalid("dual color requires single-sample matching blend/write state"));
+            if self.samples != 1 || second.format.is_depth() || second.write_mask & !0xf != 0 {
+                return Err(invalid("dual color requires single-sample color attachments with valid write masks"));
             }
         }
         let mut bindings = BTreeMap::<u8, RenderBindingPlan>::new();

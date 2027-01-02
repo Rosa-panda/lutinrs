@@ -57,16 +57,17 @@ struct DeviceQueueCreateInfo {
 }
 
 // Vulkan 1.0 VkPhysicalDeviceFeatures contains exactly 55 VkBool32 members.
- // Only the ordinary imageCubeArray feature (member 2) is enabled here.
+ // Only ordinary imageCubeArray and independentBlend features are enabled here.
  // https://docs.vulkan.org/refpages/latest/refpages/source/VkPhysicalDeviceFeatures.html
 #[repr(C)]
 struct PhysicalDeviceFeatures {
     preceding: [u32; 2],
     image_cube_array: u32,
-    remaining: [u32; 52],
+    independent_blend: u32,
+    remaining: [u32; 51],
 }
 impl PhysicalDeviceFeatures {
-    const fn empty() -> Self { Self { preceding: [0; 2], image_cube_array: 0, remaining: [0; 52] } }
+    const fn empty() -> Self { Self { preceding: [0; 2], image_cube_array: 0, independent_blend: 0, remaining: [0; 51] } }
 }
 
 #[repr(C)]
@@ -242,6 +243,7 @@ pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuE
             // SAFETY: physical comes from the live instance; the output has the complete Vulkan 1.0 feature layout.
             unsafe { features(physical, &mut supported) };
             enabled.image_cube_array = u32::from(supported.image_cube_array != 0);
+            enabled.independent_blend = u32::from(supported.independent_blend != 0);
         }
         let device_info = DeviceCreateInfo {
             s_type: 3, p_next: ptr::null(), flags: 0, queue_create_info_count: 1,
@@ -251,7 +253,7 @@ pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuE
         };
         let mut device = ptr::null_mut();
         // SAFETY: queue index/count were verified; borrowed structures and
-        // priority stay live; only the reported cube-array feature may be enabled.
+        // priority stay live; only reported ordinary graphics features are enabled.
         result(unsafe { create_device(physical, &device_info, ptr::null(), &mut device) })?;
         let device = OwnedHandle::new(device, destroy_device, &library, "vkCreateDevice")?;
         let mut queue = ptr::null_mut();
@@ -267,7 +269,7 @@ pub(super) fn probe(operation: Operation<'_>) -> Result<GraphicsDeviceInfo, GpuE
                 let device = device.into_raw();
                 let instance = instance.into_raw();
                 *output = Some(persistent::PersistentDevice::from_parts(library, instance, device, physical, queue, family,
-                    (properties[family as usize].queue_flags, enabled.image_cube_array != 0)));
+                    (properties[family as usize].queue_flags, enabled.image_cube_array != 0, enabled.independent_blend != 0)));
                 return Ok(GraphicsDeviceInfo { backend: Backend::Vulkan, graphics_queue_family: Some(family) });
             }
         };
