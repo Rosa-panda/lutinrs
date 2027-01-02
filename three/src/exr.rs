@@ -2,7 +2,7 @@
 //! https://openexr.com/en/latest/OpenEXRFileLayout.html
 //! Compared with pinned Three.js r188 EXRLoader for ZIP/RLE byte reconstruction.
 //! Single-part, one-level, full-resolution UINT/HALF/FLOAT channels.
-//! No implicit I/O, tiled/deep data, PIZ/B44/DWA or external codecs.
+//! No implicit I/O, tiled/deep data, PIZ/DWA or external codecs.
 use crate::{AttributeScalar,Float16,Loader,LoaderError,PixelFormat,TexelData,TextureError,TextureImage};
 use std::{collections::BTreeMap,fmt};
 const MAX_BYTES:usize=128*1024*1024;
@@ -16,9 +16,9 @@ impl fmt::Display for ExrError{fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Res
 impl std::error::Error for ExrError{}
 impl From<TextureError> for ExrError{fn from(v:TextureError)->Self{Self::Texture(v)}}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum ExrCompression{None,Rle,Zips,Zip,Pxr24}
+pub enum ExrCompression{None,Rle,Zips,Zip,Pxr24,B44,B44a}
 impl ExrCompression{
-    fn rows(self)->usize{if matches!(self,Self::Zip|Self::Pxr24){16}else{1}}
+    fn rows(self)->usize{match self{Self::Zip|Self::Pxr24=>16,Self::B44|Self::B44a=>32,_=>1}}
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum ExrLineOrder{IncreasingY,DecreasingY}
@@ -168,6 +168,74 @@ fn decode_pxr24(raw:&[u8],channels:&[ExrChannel],width:usize,rows:usize,expected
     if reader.at!=unpacked.len()||out.len()!=expected{return Err(ExrError::Invalid);}Ok(out)
 }
 
+
+// B44/B44A ordered HALF magnitudes and 6-bit biased deltas in a 4×4
+// block. Reference OpenEXR v3.2.4 ImfB44Compressor.cpp/b44ExpLogTable.cpp.
+fn half_unorder(value:u16)->u16{if value&0x8000!=0{value&0x7fff}else{!value}}
+fn b44_log(bits:u16)->Result<u16,ExrError>{
+    let v=Float16(bits).decode(false);
+    if !v.is_finite()||v<0.0{return Ok(0);}
+    if v==0.0{return Ok(0xfc00);}
+    Ok(Float16::encode(8.0*v.ln(),false).map_err(|_|ExrError::Invalid)?.0)
+}
+fn read6(bytes:&[u8],bit:&mut usize)->Result<u32,ExrError>{
+    let mut n=0;for _ in 0..6{
+        let byte=*bytes.get(*bit/8).ok_or(ExrError::Truncated)?;
+        n=(n<<1)|((byte>>(7-*bit%8))&1)as u32;*bit+=1;
+    }Ok(n)
+}
+fn b44_block(reader:&mut Reader<'_>,flat_allowed:bool,linear:bool)->Result<[u16;16],ExrError>{
+    let head=reader.take(3)?;let first=u16::from_be_bytes([head[0],head[1]]);
+    let shift=head[2]>>2;
+    let mut values=[0u16;16];
+    if shift>=13{
+        // Canonical encoder's flat tag; noncanonical reserved tags are not
+        // guessed to be valid compressed blocks.
+        if !flat_allowed||head[2]!=0xfc{return Err(ExrError::Invalid);}
+        values.fill(first);
+    }else{
+        let rest=reader.take(11)?;let mut bytes=[0u8;14];bytes[..3].copy_from_slice(head);bytes[3..].copy_from_slice(rest);
+        values[0]=first;let mut bit=22usize;
+        // Prediction tree first descends the left edge, then progresses
+        // across columns using the preceding column's same row.
+        for x in 0..4{for y in 0..4{
+            if x==0&&y==0{continue;}
+            let i=y*4+x;let previous=if x==0{i-4}else{i-1};
+            let delta=(read6(&bytes,&mut bit)?as i32-32)*(1i32<<shift);
+            values[i]=values[previous].wrapping_add(delta as u16);
+        }}
+        if bit!=112{return Err(ExrError::Invalid);}
+    }
+    for value in &mut values{
+        *value=half_unorder(*value);if linear{*value=b44_log(*value)?;}
+    }Ok(values)
+}
+fn decode_b44(raw:&[u8],channels:&[ExrChannel],width:usize,rows:usize,expected:usize,flat_allowed:bool)->Result<Vec<u8>,ExrError>{
+    let stride=channels.iter().try_fold(0usize,|n,c|n.checked_add(width.checked_mul(c.data.scalar_bytes())?)).ok_or(ExrError::Limit)?;
+    if stride.checked_mul(rows)!=Some(expected){return Err(ExrError::Invalid);}
+    let mut out=vec![0u8;expected];let mut reader=Reader{bytes:raw,at:0};let mut channel_offset=0usize;
+    for channel in channels{
+        let row_bytes=width.checked_mul(channel.data.scalar_bytes()).ok_or(ExrError::Limit)?;
+        if matches!(&channel.data,ExrChannelData::Half(_)){
+            for by in (0..rows).step_by(4){for bx in (0..width).step_by(4){
+                let block=b44_block(&mut reader,flat_allowed,channel.perceptually_linear)?;
+                for dy in 0..(rows-by).min(4){for dx in 0..(width-bx).min(4){
+                    let at=(by+dy)*stride+channel_offset+(bx+dx)*2;
+                    out.get_mut(at..at+2).ok_or(ExrError::Invalid)?.copy_from_slice(&block[dy*4+dx].to_le_bytes());
+                }}
+            }}
+        }else{
+            // Non-HALF channels in compressed B44 chunks retain raw words,
+            // but are arranged channel-major, not raw scanline order.
+            for y in 0..rows{
+                let dst=y*stride+channel_offset;out.get_mut(dst..dst+row_bytes).ok_or(ExrError::Invalid)?.copy_from_slice(reader.take(row_bytes)?);
+            }
+        }
+        channel_offset=channel_offset.checked_add(row_bytes).ok_or(ExrError::Limit)?;
+    }
+    if reader.at!=raw.len()||channel_offset!=stride{return Err(ExrError::Invalid);}Ok(out)
+}
+
 #[derive(Clone,Copy,Debug,Default)]
 pub struct EXRLoader;
 impl EXRLoader{
@@ -192,7 +260,7 @@ impl EXRLoader{
         let data_window=window(attr(&attributes,"dataWindow","box2i")?)?;let display_window=window(attr(&attributes,"displayWindow","box2i")?)?;
         let [width,height]=data_window.dimensions()?;
         let pixels=width.checked_mul(height).filter(|&n|n<=MAX_PIXELS&&width<=8192&&height<=8192).ok_or(ExrError::Limit)?;
-        let compression=match attr(&attributes,"compression","compression")?{[0]=>ExrCompression::None,[1]=>ExrCompression::Rle,[2]=>ExrCompression::Zips,[3]=>ExrCompression::Zip,[5]=>ExrCompression::Pxr24,_=>return Err(ExrError::Unsupported("EXR compression"))};
+        let compression=match attr(&attributes,"compression","compression")?{[0]=>ExrCompression::None,[1]=>ExrCompression::Rle,[2]=>ExrCompression::Zips,[3]=>ExrCompression::Zip,[5]=>ExrCompression::Pxr24,[6]=>ExrCompression::B44,[7]=>ExrCompression::B44a,_=>return Err(ExrError::Unsupported("EXR compression"))};
         let line_order=match attr(&attributes,"lineOrder","lineOrder")?{[0]=>ExrLineOrder::IncreasingY,[1]=>ExrLineOrder::DecreasingY,_=>return Err(ExrError::Unsupported("EXR scanline order"))};
         for key in ["pixelAspectRatio","screenWindowWidth"]{
             let b=attr(&attributes,key,"float")?;let v=f32::from_le_bytes(b.try_into().map_err(|_|ExrError::Invalid)?);
@@ -221,6 +289,7 @@ impl EXRLoader{
                     ExrCompression::Rle=>undo_preprocess(rle(raw,expected)?),
                     ExrCompression::Zip|ExrCompression::Zips=>undo_preprocess(crate::png_decode::inflate(raw,expected)?),
                     ExrCompression::Pxr24=>decode_pxr24(raw,&channels,width,line_count,expected)?,
+                    ExrCompression::B44|ExrCompression::B44a=>decode_b44(raw,&channels,width,line_count,expected,compression==ExrCompression::B44a)?,
                     ExrCompression::None=>return Err(ExrError::Invalid),
                 };
                 &unpacked[..]

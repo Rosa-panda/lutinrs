@@ -579,7 +579,7 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 
 - `lutinrs_three::Ktx2Supercompression` — [src/ktx.rs](src/ktx.rs#L321)
 
-- `lutinrs_three::EXRLoader` — [src/exr.rs](src/exr.rs#L172)
+- `lutinrs_three::EXRLoader` — [src/exr.rs](src/exr.rs#L240)
 - `lutinrs_three::ExrError` — [src/exr.rs](src/exr.rs#L14)
 - `lutinrs_three::ExrCompression` — [src/exr.rs](src/exr.rs#L19)
 - `lutinrs_three::ExrLineOrder` — [src/exr.rs](src/exr.rs#L24)
@@ -588,4 +588,4 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::ExrChannelData` — [src/exr.rs](src/exr.rs#L37)
 - `lutinrs_three::ExrChannel` — [src/exr.rs](src/exr.rs#L59)
 - `lutinrs_three::ExrImage` — [src/exr.rs](src/exr.rs#L61)
-- `lutinrs_three::decode_exr_texture` — [src/exr.rs](src/exr.rs#L247)
+- `lutinrs_three::decode_exr_texture` — [src/exr.rs](src/exr.rs#L316)

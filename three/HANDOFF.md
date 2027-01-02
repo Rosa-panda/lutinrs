@@ -87,3 +87,5 @@ All these are later source-only code stages. First run exact-head local formatti
 - `exr.rs` local HDR source: bounded single-part scanline NONE/RLE/ZIPS/ZIP, original UINT/HALF/FLOAT channel values/windows/header. Explicit finite RGB/Y or chosen channels into F32 TextureImage. Verify increasing/decreasing chunk ordering, negative data-window origin, raw fallback, odd byte predictors, mixed channel types and unsupported codecs against independent local OpenEXR fixtures. No cloud testing.
 
 - EXR PXR24 additional admitted scanline mode preserves UINT/HALF and restores FLOAT upper24 bits; verify precision and raw fallback with mixed-channel local fixtures. PIZ/B44/DWA still unsupported.
+
+- EXR B44/B44A added via bounded 4×4 HALF block decode with pLinear inverse and uninterpreted UINT/FLOAT channel words. Independent local fixture comparison needed for flat tags, cropped blocks, mixed channels, raw fallback and numerical pLinear mapping. PIZ/DWA remain unsupported.
