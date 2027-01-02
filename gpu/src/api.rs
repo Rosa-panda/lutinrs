@@ -22,6 +22,7 @@ pub enum CompareFunction { Never, Less, Equal, LessEqual, Greater, NotEqual, Gre
 pub struct SamplerDescriptor {
     pub address_u: AddressMode,
     pub address_v: AddressMode,
+    pub address_w: AddressMode,
     pub min_filter: FilterMode,
     pub mag_filter: FilterMode,
     pub mip_filter: FilterMode,
@@ -33,7 +34,7 @@ pub struct SamplerDescriptor {
 
 impl Default for SamplerDescriptor {
     fn default() -> Self {
-        Self { address_u: AddressMode::ClampToEdge, address_v: AddressMode::ClampToEdge,
+        Self { address_u: AddressMode::ClampToEdge, address_v: AddressMode::ClampToEdge, address_w: AddressMode::ClampToEdge,
             min_filter: FilterMode::Linear, mag_filter: FilterMode::Linear, mip_filter: FilterMode::Linear,
             min_lod: 0.0, max_lod: 32.0, anisotropy: 1, compare: None }
     }

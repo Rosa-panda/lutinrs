@@ -136,3 +136,5 @@ Color locations 2 and 3 use `GraphRenderDescriptor.additional_colors` and `DrawR
 `fetch_texel2d_array` and `fetch_texel3d` read fixed integer texels without sampler filtering, checked against view-relative mip, dimensions and array layer counts. Cube texel fetch is not exposed because cube sampling uses a direction, not integer image coordinates.
 
 `fetch_texel3d_dynamic` and `fetch_texel2d_array_dynamic` extend the same clamp-floor/nonfinite-to-zero bounded fetch contract to volume boxes and array rectangles/declared layers.
+
+`SamplerDescriptor` now exposes all three address axes (`address_u/v/w`) and supports anisotropy 1..16 on Metal and Vulkan devices reporting `samplerAnisotropy`. Unsupported Vulkan adapters reject explicit >1 requests. The 1.0 spec guarantees at least 16 for the enabled feature; no broader device-property query is needed. Linear filtering remains required for anisotropy.

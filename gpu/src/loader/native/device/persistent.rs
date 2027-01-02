@@ -19,6 +19,7 @@ struct Context {
     queue_flags: u32,
     image_cube_array: bool,
     independent_blend: bool,
+    sampler_anisotropy: bool,
     state: Cell<DeviceState>,
 }
 
@@ -82,9 +83,9 @@ fn buffer_usage(usage: BufferUsage) -> u32 {
 }
 
 impl PersistentDevice {
-    pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32, graphics_options: (u32, bool, bool)) -> Self {
-        let (queue_flags, image_cube_array, independent_blend) = graphics_options;
-        Self(Rc::new(Context { device, _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, independent_blend, state: Cell::new(DeviceState::Active) }))
+    pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32, graphics_options: (u32, bool, bool, bool)) -> Self {
+        let (queue_flags, image_cube_array, independent_blend, sampler_anisotropy) = graphics_options;
+        Self(Rc::new(Context { device, _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, independent_blend, sampler_anisotropy, state: Cell::new(DeviceState::Active) }))
     }
 
     pub(crate) fn open(choice: crate::native_device::AdapterChoice) -> Result<Self, GpuError> {
@@ -519,18 +520,19 @@ impl PersistentDevice {
     pub(crate) fn create_sampler(&self, descriptor: SamplerDescriptor) -> Result<Rc<PersistentResource>, GpuError> {
         self.0.active()?;
         descriptor.validate()?;
-        // Persistent core device currently enables no optional Vulkan features.
-        // Do not silently degrade an explicitly requested anisotropic sampler.
-        if descriptor.anisotropy > 1 {
-            return Err(GpuError::InvalidDescriptor("Vulkan sampler anisotropy feature not enabled"));
+        // Vulkan's required limits specify maxSamplerAnisotropy >= 16 when
+        // samplerAnisotropy is supported. The portable descriptor caps at 16.
+        // https://docs.vulkan.org/refpages/latest/refpages/source/Required_Limits.html
+        if descriptor.anisotropy > 1 && !self.0.sampler_anisotropy {
+            return Err(GpuError::NotImplemented(crate::Backend::Vulkan));
         }
         let info = SamplerInfo {
             s_type: 31, next: ptr::null(), flags: 0,
             mag_filter: if descriptor.mag_filter == FilterMode::Linear { 1 } else { 0 },
             min_filter: if descriptor.min_filter == FilterMode::Linear { 1 } else { 0 },
             mip_mode: if descriptor.mip_filter == FilterMode::Linear { 1 } else { 0 },
-            address_u: address(descriptor.address_u), address_v: address(descriptor.address_v), address_w: 2,
-            mip_bias: 0.0, anisotropy_enable: 0, max_anisotropy: 1.0,
+            address_u: address(descriptor.address_u), address_v: address(descriptor.address_v), address_w: address(descriptor.address_w),
+            mip_bias: 0.0, anisotropy_enable: u32::from(descriptor.anisotropy > 1), max_anisotropy: f32::from(descriptor.anisotropy),
             compare_enable: u32::from(descriptor.compare.is_some()), compare_op: descriptor.compare.map_or(0, compare),
             min_lod: descriptor.min_lod, max_lod: descriptor.max_lod, border_color: 0, unnormalized: 0,
         };

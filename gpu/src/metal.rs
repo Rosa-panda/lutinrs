@@ -648,7 +648,7 @@ mod native {
             let desc = Owned::new(send!(raw.as_ptr(), c"init", Object), "MTLSamplerDescriptor init")?;
             send!(desc.ptr(), c"setSAddressMode:", (), usize => address(descriptor.address_u));
             send!(desc.ptr(), c"setTAddressMode:", (), usize => address(descriptor.address_v));
-            send!(desc.ptr(), c"setRAddressMode:", (), usize => 0);
+            send!(desc.ptr(), c"setRAddressMode:", (), usize => address(descriptor.address_w));
             send!(desc.ptr(), c"setMinFilter:", (), usize => if descriptor.min_filter == FilterMode::Linear { 1 } else { 0 });
             send!(desc.ptr(), c"setMagFilter:", (), usize => if descriptor.mag_filter == FilterMode::Linear { 1 } else { 0 });
             send!(desc.ptr(), c"setMipFilter:", (), usize => if descriptor.mip_filter == FilterMode::Linear { 2 } else { 1 });
