@@ -118,7 +118,8 @@ struct Vertex {
     position: Vector3,
     normal: Vector3,
     color: Color,
-    uv: crate::Vector2,
+    uv: [crate::Vector2;4],
+    alpha:f32,
 }
 #[derive(Clone, Copy)]
 enum StudioModel { Pbr, Basic, Lambert, Phong { specular:Color, shininess:f32 }, Toon{steps:u8}, Normal, Depth, Distance{reference:Vector3,near:f32,far:f32} }
@@ -142,7 +143,7 @@ struct Triangle {
     normal_map:Option<std::sync::Arc<crate::Texture>>,
     ao_map:Option<std::sync::Arc<crate::Texture>>,
     emissive_map:Option<std::sync::Arc<crate::Texture>>,
-    tangent_basis:Option<(Vector3,Vector3)>,
+    tangent_basis:[Option<(Vector3,Vector3)>;4],
     normal_scale:crate::Vector2,clearcoat_normal_scale:crate::Vector2,ao_map_intensity:f32,
     physical:crate::PhysicalParameters,
     clearcoat_map:Option<std::sync::Arc<crate::Texture>>,clearcoat_roughness_map:Option<std::sync::Arc<crate::Texture>>,clearcoat_normal_map:Option<std::sync::Arc<crate::Texture>>,
@@ -167,14 +168,20 @@ fn collect_mesh(
     triangles: &mut Vec<Triangle>,
     cast_shadow:bool,receive_shadow:bool,
 ) -> Result<(), StudioError> {
+    collect_mesh_channels(g,mat,world,triangles,cast_shadow,receive_shadow,[Some(g.uvs.as_slice()),None,None,None],None)
+}
+fn collect_mesh_channels(
+    g:&BufferGeometry,mat:&MeshStandardMaterial,world:Affine,triangles:&mut Vec<Triangle>,
+    cast_shadow:bool,receive_shadow:bool,uv:[Option<&[crate::Vector2]>;4],alpha:Option<&[f32]>,
+)->Result<(),StudioError>{
     g.validate()?;
+    if uv.iter().flatten().any(|c|!c.is_empty()&&c.len()!=g.positions.len())||alpha.is_some_and(|a|a.len()!=g.positions.len()){return Err(StudioError::InvalidScene);}
     if !mat.options.visible {return Ok(());}
     let mut unsupported=mat.maps.clone();unsupported.map=None;unsupported.alpha_map=None;unsupported.roughness_map=None;unsupported.metalness_map=None;unsupported.normal_map=None;unsupported.ao_map=None;unsupported.emissive_map=None;unsupported.clearcoat_map=None;unsupported.clearcoat_roughness_map=None;unsupported.clearcoat_normal_map=None;unsupported.specular_intensity_map=None;unsupported.specular_color_map=None;unsupported.sheen_color_map=None;unsupported.sheen_roughness_map=None;
     mat.physical.validate().map_err(|_|StudioError::InvalidScene)?;
     let def=crate::PhysicalParameters::default();let mut remaining=mat.physical;remaining.ior=def.ior;remaining.specular_intensity=def.specular_intensity;remaining.specular_color=def.specular_color;remaining.sheen=def.sheen;remaining.sheen_color=def.sheen_color;remaining.sheen_roughness=def.sheen_roughness;
     if unsupported.has_any()||remaining!=def||mat.options.wireframe||mat.options.alpha_hash||mat.options.stencil_write||!mat.options.clipping_planes.is_empty()||mat.options.blending!=crate::Blending::Normal||!mat.options.depth_test||!mat.options.depth_write||!mat.options.color_write||mat.options.depth_func!=crate::DepthFunction::LessEqual||mat.options.polygon_offset||mat.options.premultiplied_alpha{return Err(StudioError::UnsupportedMaterial);}
-    if mat.maps.has_any()&&g.uvs.is_empty(){return Err(StudioError::UnsupportedMaterial);}
-    if mat.maps.standard_channels().any(|channel|channel!=0){return Err(StudioError::UnsupportedFeature("legacy mesh nonzero UV channel"));}
+    if mat.maps.standard_channels().any(|channel|uv.get(channel as usize).and_then(|v|*v).is_none_or(|v|v.is_empty())){return Err(StudioError::UnsupportedFeature("material missing UV channel"));}
     if !(0.0..=1.0).contains(&mat.options.alpha_test){return Err(StudioError::InvalidScene);}
     let model=match &mat.model{
         crate::MaterialModel::Standard|crate::MaterialModel::Physical=>StudioModel::Pbr,
@@ -237,7 +244,8 @@ fn collect_mesh(
         .map(|(i, &p)| Vertex {
             position: world.point(p),
             normal: g.normals.get(i).map_or(Vector3::ZERO, |&n| norm(n)),
-            uv: g.uvs.get(i).copied().unwrap_or_default(),
+            uv: std::array::from_fn(|n|uv[n].and_then(|c|c.get(i)).copied().unwrap_or_default()),
+            alpha: if mat.vertex_colors{alpha.and_then(|a|a.get(i)).copied().unwrap_or(1.0)}else{1.0},
             color: material_color(
                 mat,
                 if mat.vertex_colors {
@@ -250,7 +258,7 @@ fn collect_mesh(
         .collect();
     if vertices
         .iter()
-        .any(|v| !v.position.is_finite() || !v.color.is_finite())
+        .any(|v| !v.position.is_finite() || !v.color.is_finite()||!v.uv.iter().all(|uv|uv.is_finite())||!(0.0..=1.0).contains(&v.alpha))
     {
         return Err(StudioError::InvalidScene);
     }
@@ -272,13 +280,18 @@ fn collect_mesh(
                 p.normal = face;
             }
         }
-        let tangent_basis=if mat.maps.normal_map.is_some()||mat.maps.clearcoat_normal_map.is_some(){
+        let mut tangent_basis=[None;4];
+        for map in [mat.maps.normal_map.as_ref(),mat.maps.clearcoat_normal_map.as_ref()].into_iter().flatten(){
+            let channel=map.channel as usize;
+            if tangent_basis[channel].is_some(){continue;}
             let a=v[1].position-v[0].position;let b=v[2].position-v[0].position;
-            let u1=v[1].uv.x-v[0].uv.x;let v1=v[1].uv.y-v[0].uv.y;let u2=v[2].uv.x-v[0].uv.x;let v2=v[2].uv.y-v[0].uv.y;
+            let u1=v[1].uv[channel].x-v[0].uv[channel].x;let v1=v[1].uv[channel].y-v[0].uv[channel].y;
+            let u2=v[2].uv[channel].x-v[0].uv[channel].x;let v2=v[2].uv[channel].y-v[0].uv[channel].y;
             let d=u1*v2-u2*v1;if !d.is_finite()||d.abs()<1e-12{return Err(StudioError::UnsupportedFeature("normal map degenerate UV"));}
             let tangent=(a*v2-b*v1)*(1.0/d);let bitangent=(b*u1-a*u2)*(1.0/d);
-            if !tangent.is_finite()||!bitangent.is_finite(){return Err(StudioError::InvalidScene);}Some((tangent,bitangent))
-        }else{None};
+            if !tangent.is_finite()||!bitangent.is_finite(){return Err(StudioError::InvalidScene);}
+            tangent_basis[channel]=Some((tangent,bitangent));
+        }
         triangles.push(Triangle {
             vertices: v,
             emissive,
@@ -334,7 +347,7 @@ fn collect_points(points:&crate::Points,world:Affine,extra:&mut StudioExtras)->R
 }
 fn clip_vertex(a:Vertex,b:Vertex,t:f32)->Vertex{
     let one=1.0-t;
-    Vertex{position:a.position*one+b.position*t,normal:a.normal*one+b.normal*t,color:Color::linear(a.color.r*one+b.color.r*t,a.color.g*one+b.color.g*t,a.color.b*one+b.color.b*t),uv:crate::Vector2::new(a.uv.x*one+b.uv.x*t,a.uv.y*one+b.uv.y*t)}
+    Vertex{position:a.position*one+b.position*t,normal:a.normal*one+b.normal*t,color:Color::linear(a.color.r*one+b.color.r*t,a.color.g*one+b.color.g*t,a.color.b*one+b.color.b*t),uv:std::array::from_fn(|n|a.uv[n]*one+b.uv[n]*t),alpha:a.alpha*one+b.alpha*t}
 }
 fn clip_polygon(poly:&[Vertex],plane:crate::Plane,positive:bool)->Result<Vec<Vertex>,StudioError>{
     let mut out=Vec::with_capacity(poly.len()+1);let Some(&last)=poly.last()else{return Ok(out);};
@@ -400,6 +413,60 @@ fn lod_level(lod:&crate::Lod,world:Affine,eye:Option<Vector3>)->Option<&Node>{
     let distance=eye?.distance_to(world.offset);let current=lod.current_level.min(lod.levels.len().saturating_sub(1));
     let mut selected=0usize;for(i,l)in lod.levels.iter().enumerate().skip(1){let threshold=if i<=current{l.distance*(1.0-l.hysteresis)}else{l.distance};if distance>=threshold{selected=i;}else{break;}}lod.children.get(selected)
 }
+/// Derived CPU mesh view, retaining all sampled UV channels and alpha.
+/// Material groups remap only referenced vertices; source typed data is unchanged.
+fn collect_typed_mesh(mesh:&crate::TypedMesh,world:Affine,triangles:&mut Vec<Triangle>,override_material:Option<&MeshStandardMaterial>)->Result<(),StudioError>{
+    let data=&mesh.geometry;
+    data.validate().map_err(|_|StudioError::InvalidScene)?;
+    if !data.morph_attributes.is_empty(){return Err(StudioError::UnsupportedFeature("typed mesh morph preview"));}
+    let count=data.vertex_count().map_err(|_|StudioError::InvalidScene)?;
+    if count>1_000_000{return Err(StudioError::TooLarge);}
+    let generated;
+    let index=if let Some(i)=&data.index{i.as_slice()}else{generated=(0..count as u32).collect::<Vec<_>>();generated.as_slice()};
+    let start=data.draw_range.start;
+    let end=start.checked_add(data.draw_range.count.unwrap_or(index.len().saturating_sub(start))).ok_or(StudioError::TooLarge)?;
+    if start>end||end>index.len()||start%3!=0||end%3!=0{return Err(StudioError::InvalidScene);}
+    let default=[crate::GeometryGroup{start:0,count:index.len(),material_index:0}];
+    let groups=if data.groups.is_empty(){&default[..]}else{data.groups.as_slice()};
+    fn read<const N:usize>(a:Option<&crate::AttributeData>,row:usize,default:[f32;N])->Result<[f32;N],StudioError>{
+        let Some(a)=a else{return Ok(default);};
+        if a.item_size()!=N{return Err(StudioError::InvalidScene);}
+        let mut out=[0.0;N];
+        for(i,v)in out.iter_mut().enumerate(){*v=a.get_component(row,i).map_err(|_|StudioError::InvalidScene)? as f32;if !v.is_finite(){return Err(StudioError::InvalidScene);}}
+        Ok(out)
+    }
+    let uv_names=["uv","uv1","uv2","uv3"];
+    let mut budget=0usize;
+    for group in groups{
+        let lo=start.max(group.start);let hi=end.min(group.start.checked_add(group.count).ok_or(StudioError::TooLarge)?);
+        if hi<=lo{continue;}if lo%3!=0||hi%3!=0{return Err(StudioError::InvalidScene);}
+        budget=budget.checked_add(hi-lo).filter(|&n|n<=3*MAX_TRIANGLES).ok_or(StudioError::TooLarge)?;
+        let material=override_material.or_else(||mesh.materials.get(group.material_index)).ok_or(StudioError::InvalidScene)?;
+        let mut remap=std::collections::HashMap::<u32,u32>::new();
+        let mut g=BufferGeometry::default();
+        let mut uvs:[Vec<crate::Vector2>;4]=std::array::from_fn(|_|Vec::new());
+        let mut alpha=Vec::new();
+        let position=data.attributes.get("position");let normal=data.attributes.get("normal");let color=data.attributes.get("color");
+        for &source in &index[lo..hi]{
+            if let Some(&mapped)=remap.get(&source){g.indices.push(mapped);continue;}
+            let row=source as usize;
+            let mapped=u32::try_from(g.positions.len()).map_err(|_|StudioError::TooLarge)?;
+            remap.insert(source,mapped);g.indices.push(mapped);
+            let [x,y,z]=read(position,row,[0.0;3])?;g.positions.push(Vector3::new(x,y,z));
+            if normal.is_some(){let [x,y,z]=read(normal,row,[0.0;3])?;g.normals.push(Vector3::new(x,y,z));}
+            if let Some(c)=color{
+                if c.item_size()==4{let [r,gc,b,a]=read(color,row,[1.0;4])?;g.colors.push(Color::linear(r,gc,b));alpha.push(a);}
+                else{let [r,gc,b]=read(color,row,[1.0;3])?;g.colors.push(Color::linear(r,gc,b));}
+            }
+            for(channel,name)in uv_names.into_iter().enumerate(){
+                if let Some(uv)=data.attributes.get(name){let [u,v]=read(Some(uv),row,[0.0;2])?;uvs[channel].push(crate::Vector2::new(u,v));}
+            }
+        }
+        let channels=std::array::from_fn(|n|if uvs[n].is_empty(){None}else{Some(uvs[n].as_slice())});
+        collect_mesh_channels(&g,material,world,triangles,mesh.cast_shadow,mesh.receive_shadow,channels,if alpha.is_empty(){None}else{Some(alpha.as_slice())})?;
+    }
+    Ok(())
+}
 fn collect(
     node: &Node,
     parent: Affine,
@@ -448,8 +515,7 @@ fn collect(
         }
         Node::Additional(extra) => match extra.as_ref() {
             crate::AdditionalObject::TypedMesh(m)=>{if m.layers.test(camera_layers){
-                let group=m.to_group().map_err(|_|StudioError::UnsupportedFeature("typed mesh legacy preview"))?;
-                for child in &group.children{if let Node::Mesh(p)=child{collect_mesh(&p.geometry,override_material.unwrap_or(&p.material),world,triangles,m.cast_shadow,m.receive_shadow)?;}}
+                collect_typed_mesh(m,world,triangles,override_material)?;
             }},
             crate::AdditionalObject::MultiMesh(m)=>{if m.layers.test(camera_layers){for p in &m.primitives{collect_mesh(&p.geometry,override_material.unwrap_or(&p.material),world,triangles,m.cast_shadow,m.receive_shadow)?;}}},
             crate::AdditionalObject::Lod(lod) => {
@@ -803,15 +869,15 @@ fn environment_lobe(texture:&crate::Texture,rotation:crate::Quaternion,direction
 }
 #[derive(Clone,Copy)]
 struct ShadingMaps{normal:Vector3,geometric_normal:Vector3,roughness:f32,metalness:f32,emissive:Color,ao:f32,coat_normal:Vector3,clearcoat:f32,clearcoat_roughness:f32,dielectric_f0:[f32;3],specular_intensity:f32,sheen_color:[f32;3],sheen_roughness:f32}
-fn shading_maps(tri:&Triangle,uv:crate::Vector2,geometric_normal:Vector3)->Result<ShadingMaps,StudioError>{
-    let sample=|m:&crate::Texture|m.sample(uv,m.mag_filter).map_err(|_|StudioError::UnsupportedMaterial);
+fn shading_maps(tri:&Triangle,uv:[crate::Vector2;4],geometric_normal:Vector3)->Result<ShadingMaps,StudioError>{
+    let sample=|m:&crate::Texture|m.sample(uv[m.channel as usize],m.mag_filter).map_err(|_|StudioError::UnsupportedMaterial);
     let roughness=tri.roughness*if let Some(m)=&tri.roughness_map{sample(m)?[1].clamp(0.0,1.0)}else{1.0};
     let metalness=tri.metalness*if let Some(m)=&tri.metalness_map{sample(m)?[2].clamp(0.0,1.0)}else{1.0};
     let ao=if let Some(m)=&tri.ao_map{1.0+(sample(m)?[0].clamp(0.0,1.0)-1.0)*tri.ao_map_intensity}else{1.0};
     let emissive=if let Some(m)=&tri.emissive_map{let c=sample(m)?;Color::linear(tri.emissive.r*c[0],tri.emissive.g*c[1],tri.emissive.b*c[2])}else{tri.emissive};
     let mapped_normal=|map:Option<&std::sync::Arc<crate::Texture>>,scale:crate::Vector2|->Result<Vector3,StudioError>{
         let Some(map)=map else{return Ok(geometric_normal);};
-        let (t,b)=tri.tangent_basis.ok_or(StudioError::InvalidScene)?;
+        let (t,b)=tri.tangent_basis[map.channel as usize].ok_or(StudioError::InvalidScene)?;
         let tangent=(t-geometric_normal*geometric_normal.dot(t)).normalized();let sign=if geometric_normal.cross(tangent).dot(b)<0.0{-1.0}else{1.0};
         let bitangent=geometric_normal.cross(tangent)*sign;let rgb=sample(map)?;
         let local=Vector3::new((rgb[0]*2.0-1.0)*scale.x,(rgb[1]*2.0-1.0)*scale.y,rgb[2]*2.0-1.0);
@@ -1372,10 +1438,10 @@ fn rasterize(
                     let normal =
                         (v0.normal * a + v1.normal * b + v2.normal * c).normalized() * sign;
                     let point = v0.position * a + v1.position * b + v2.position * c;
-                    let uv=crate::Vector2::new(v0.uv.x*a+v1.uv.x*b+v2.uv.x*c,v0.uv.y*a+v1.uv.y*b+v2.uv.y*c);
-                    let tex=if let Some(map)=&tri.map{map.sample(uv,map.mag_filter).map_err(|_|StudioError::UnsupportedMaterial)?}else{[1.0;4]};
-                    let alpha_tex=if let Some(map)=&tri.alpha_map{map.sample(uv,map.mag_filter).map_err(|_|StudioError::UnsupportedMaterial)?[1]}else{1.0};
-                    let alpha=(tri.opacity*tex[3]*alpha_tex).clamp(0.0,1.0);
+                    let uv=std::array::from_fn(|n|v0.uv[n]*a+v1.uv[n]*b+v2.uv[n]*c);
+                    let tex=if let Some(map)=&tri.map{map.sample(uv[map.channel as usize],map.mag_filter).map_err(|_|StudioError::UnsupportedMaterial)?}else{[1.0;4]};
+                    let alpha_tex=if let Some(map)=&tri.alpha_map{map.sample(uv[map.channel as usize],map.mag_filter).map_err(|_|StudioError::UnsupportedMaterial)?[1]}else{1.0};
+                    let alpha=(tri.opacity*tex[3]*alpha_tex*(v0.alpha*a+v1.alpha*b+v2.alpha*c)).clamp(0.0,1.0);
                     if alpha<tri.alpha_test||(transparent&&alpha==0.0){continue;}
                     if !transparent{zbuffer[i]=z;}
                     let base=[
@@ -1669,7 +1735,7 @@ pub fn render_camera(scene:&Scene,camera:&crate::CameraNode,width:u32,height:u32
             Self{clip:self.clip*one+other.clip*t,vertex:Vertex{
                 position:a.position*one+b.position*t,normal:a.normal*one+b.normal*t,
                 color:Color::linear(a.color.r*one+b.color.r*t,a.color.g*one+b.color.g*t,a.color.b*one+b.color.b*t),
-                uv:crate::Vector2::new(a.uv.x*one+b.uv.x*t,a.uv.y*one+b.uv.y*t),
+                uv:std::array::from_fn(|n|a.uv[n]*one+b.uv[n]*t),alpha:a.alpha*one+b.alpha*t,
             }}
         }
     }
@@ -1758,10 +1824,10 @@ pub fn render_camera(scene:&Scene,camera:&crate::CameraNode,width:u32,height:u32
                     let point=a0.position*a+b0.position*b+c0.position*c;
                     let normal=(a0.normal*a+b0.normal*b+c0.normal*c).normalized()*if area>0.0{-1.0}else{1.0};
                     let viewer=if perspective{(eye-point).normalized()}else{back};
-                    let uv=crate::Vector2::new(a0.uv.x*a+b0.uv.x*b+c0.uv.x*c,a0.uv.y*a+b0.uv.y*b+c0.uv.y*c);
-                    let tex=if let Some(map)=&tri.map{map.sample(uv,map.mag_filter).map_err(|_|StudioError::UnsupportedMaterial)?}else{[1.0;4]};
-                    let alpha_tex=if let Some(map)=&tri.alpha_map{map.sample(uv,map.mag_filter).map_err(|_|StudioError::UnsupportedMaterial)?[1]}else{1.0};
-                    let alpha=(tri.opacity*tex[3]*alpha_tex).clamp(0.0,1.0);
+                    let uv=std::array::from_fn(|n|a0.uv[n]*a+b0.uv[n]*b+c0.uv[n]*c);
+                    let tex=if let Some(map)=&tri.map{map.sample(uv[map.channel as usize],map.mag_filter).map_err(|_|StudioError::UnsupportedMaterial)?}else{[1.0;4]};
+                    let alpha_tex=if let Some(map)=&tri.alpha_map{map.sample(uv[map.channel as usize],map.mag_filter).map_err(|_|StudioError::UnsupportedMaterial)?[1]}else{1.0};
+                    let alpha=(tri.opacity*tex[3]*alpha_tex*(a0.alpha*a+b0.alpha*b+c0.alpha*c)).clamp(0.0,1.0);
                     if alpha<tri.alpha_test||(transparent&&alpha==0.0){continue;}
                     let base=[(a0.color.r*a+b0.color.r*b+c0.color.r*c)*tex[0],(a0.color.g*a+b0.color.g*b+c0.color.g*c)*tex[1],(a0.color.b*a+b0.color.b*b+c0.color.b*c)*tex[2]];
                     let maps=shading_maps(tri,uv,normal)?;let normal=maps.normal;

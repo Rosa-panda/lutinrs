@@ -169,3 +169,7 @@ CPU PBR now admits sheen, sheen color and sheen roughness maps (RGB / alpha resp
 ### Primitive material groups
 
 `BoxGeometry::try_new_grouped` exposes the six r188 face material slots in source order; `CylinderGeometry::try_new_grouped` provides side/top/bottom slots and retains missing-cap slot identity. The adapters preserve existing f32 vertex/index values and validate contiguous geometry partition. The one-quad box and prior cylinder constructor retain their existing limitations. No compilation/testing in this stage. The crate-specific workflow now triggers only via PR (rather than duplicate PR and draft-branch pushes), leaving root workflows unchanged.
+
+### Typed CPU mesh UV/color channels
+
+The fitted and explicit-camera CPU paths read typed static material groups/ranges directly. UV0–3 are interpolated independently through triangle clipping and projection; texture sampling selects each map's authored channel; geometric normal-map tangent basis is derived independently per used UV channel. COLOR_0 VEC4 alpha is interpolated when vertex colors are enabled and participates in existing material alpha-test/blending. Original typed vertices/indices remain unchanged; shader/custom attributes, authored tangent interpolation and morph preview are not implemented. This no longer requires the older `to_group` legacy adapter for rasterization. Source-only, awaiting local verification.
