@@ -63,9 +63,9 @@ pub enum ImageFormat {
     Depth16Unorm, Depth24Stencil8, Depth32Float, Depth32Stencil8, Stencil8,
     /// BC1 RGBA (including one-bit alpha), distinct from opaque BC1 RGB.
     Bc1Unorm, Bc1Srgb, Bc1RgbUnorm, Bc1RgbSrgb,
-    Bc2Unorm, Bc2Srgb, Bc3Unorm, Bc3Srgb, Bc4Unorm, Bc5Unorm, Bc7Unorm, Bc7Srgb,
+    Bc2Unorm, Bc2Srgb, Bc3Unorm, Bc3Srgb, Bc4Unorm, Bc4Snorm, Bc5Unorm, Bc5Snorm, Bc6hUfloat, Bc6hSfloat, Bc7Unorm, Bc7Srgb,
     Etc2Rgb8Unorm, Etc2Rgb8Srgb, Etc2Rgb8A1Unorm, Etc2Rgb8A1Srgb, Etc2Rgba8Unorm, Etc2Rgba8Srgb,
-    EacR11Unorm, EacRg11Unorm,
+    EacR11Unorm, EacR11Snorm, EacRg11Unorm, EacRg11Snorm,
     Astc4x4Unorm, Astc4x4Srgb,
     Astc5x4Unorm, Astc5x4Srgb,
     Astc5x5Unorm, Astc5x5Srgb,
@@ -95,8 +95,8 @@ impl ImageFormat {
     pub const fn compression_family(self) -> Option<CompressionFamily> {
         use ImageFormat::*;
         match self {
-            Bc1Unorm | Bc1Srgb | Bc1RgbUnorm | Bc1RgbSrgb | Bc2Unorm | Bc2Srgb | Bc3Unorm | Bc3Srgb | Bc4Unorm | Bc5Unorm | Bc7Unorm | Bc7Srgb => Some(CompressionFamily::Bc),
-            Etc2Rgb8Unorm | Etc2Rgb8Srgb | Etc2Rgb8A1Unorm | Etc2Rgb8A1Srgb | Etc2Rgba8Unorm | Etc2Rgba8Srgb | EacR11Unorm | EacRg11Unorm => Some(CompressionFamily::Etc2Eac),
+            Bc1Unorm | Bc1Srgb | Bc1RgbUnorm | Bc1RgbSrgb | Bc2Unorm | Bc2Srgb | Bc3Unorm | Bc3Srgb | Bc4Unorm | Bc4Snorm | Bc5Unorm | Bc5Snorm | Bc6hUfloat | Bc6hSfloat | Bc7Unorm | Bc7Srgb => Some(CompressionFamily::Bc),
+            Etc2Rgb8Unorm | Etc2Rgb8Srgb | Etc2Rgb8A1Unorm | Etc2Rgb8A1Srgb | Etc2Rgba8Unorm | Etc2Rgba8Srgb | EacR11Unorm | EacR11Snorm | EacRg11Unorm | EacRg11Snorm => Some(CompressionFamily::Etc2Eac),
             Astc4x4Unorm | Astc4x4Srgb
             | Astc5x4Unorm | Astc5x4Srgb
             | Astc5x5Unorm | Astc5x5Srgb
@@ -158,9 +158,9 @@ impl ImageFormat {
             | Rgb10a2Unorm | Rg11b10Float | Depth24Stencil8 | Depth32Float => (1, 1, 4),
             Rgba16Float | Rg32Float | Depth32Stencil8 => (1, 1, 8),
             Rgba32Float => (1, 1, 16),
-            Bc1Unorm | Bc1Srgb | Bc1RgbUnorm | Bc1RgbSrgb | Bc4Unorm | Etc2Rgb8Unorm | Etc2Rgb8Srgb | Etc2Rgb8A1Unorm | Etc2Rgb8A1Srgb | EacR11Unorm => (4, 4, 8),
-            Bc2Unorm | Bc2Srgb | Bc3Unorm | Bc3Srgb | Bc5Unorm | Bc7Unorm | Bc7Srgb | Etc2Rgba8Unorm
-            | Etc2Rgba8Srgb | EacRg11Unorm => (4, 4, 16),
+            Bc1Unorm | Bc1Srgb | Bc1RgbUnorm | Bc1RgbSrgb | Bc4Unorm | Bc4Snorm | Etc2Rgb8Unorm | Etc2Rgb8Srgb | Etc2Rgb8A1Unorm | Etc2Rgb8A1Srgb | EacR11Unorm | EacR11Snorm => (4, 4, 8),
+            Bc2Unorm | Bc2Srgb | Bc3Unorm | Bc3Srgb | Bc5Unorm | Bc5Snorm | Bc6hUfloat | Bc6hSfloat | Bc7Unorm | Bc7Srgb | Etc2Rgba8Unorm
+            | Etc2Rgba8Srgb | EacRg11Unorm | EacRg11Snorm => (4, 4, 16),
             Astc4x4Unorm | Astc4x4Srgb => (4, 4, 16),
             Astc5x4Unorm | Astc5x4Srgb => (5, 4, 16),
             Astc5x5Unorm | Astc5x5Srgb => (5, 5, 16),

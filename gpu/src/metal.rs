@@ -327,8 +327,8 @@ mod native {
         Ok(match format {
                 R8Unorm => 10, Rg8Unorm => 30, Rgba8Unorm => 70, Rgba8Srgb => 71, Bgra8Unorm => 80, Bgra8Srgb => 81,
                 R16Float => 25, Rg16Float => 65, Rgba16Float => 115, R32Float => 55, Rg32Float => 105, Rgba32Float => 125, Rgb10a2Unorm => 90, Rg11b10Float => 92,
-                Bc1Unorm => 130, Bc1Srgb => 131, Bc2Unorm => 132, Bc2Srgb => 133, Bc3Unorm => 134, Bc3Srgb => 135, Bc4Unorm => 140, Bc5Unorm => 142, Bc7Unorm => 152, Bc7Srgb => 153,
-                EacR11Unorm => 170, EacRg11Unorm => 174, Etc2Rgba8Unorm => 178, Etc2Rgba8Srgb => 179, Etc2Rgb8Unorm => 180, Etc2Rgb8Srgb => 181, Etc2Rgb8A1Unorm => 182, Etc2Rgb8A1Srgb => 183,
+                Bc1Unorm => 130, Bc1Srgb => 131, Bc2Unorm => 132, Bc2Srgb => 133, Bc3Unorm => 134, Bc3Srgb => 135, Bc4Unorm => 140, Bc4Snorm => 141, Bc5Unorm => 142, Bc5Snorm => 143, Bc6hSfloat => 150, Bc6hUfloat => 151, Bc7Unorm => 152, Bc7Srgb => 153,
+                EacR11Unorm => 170, EacR11Snorm => 172, EacRg11Unorm => 174, EacRg11Snorm => 176, Etc2Rgba8Unorm => 178, Etc2Rgba8Srgb => 179, Etc2Rgb8Unorm => 180, Etc2Rgb8Srgb => 181, Etc2Rgb8A1Unorm => 182, Etc2Rgb8A1Srgb => 183,
                 Astc4x4Unorm => 204, Astc4x4Srgb => 186,
                 Astc5x4Unorm => 205, Astc5x4Srgb => 187,
                 Astc5x5Unorm => 206, Astc5x5Srgb => 188,

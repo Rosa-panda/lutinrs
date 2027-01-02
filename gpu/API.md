@@ -295,3 +295,7 @@ Ordinary color samplers can choose `AddressMode::ClampToBorder` per axis and `Bo
 ### Batched regular 2D texture readback
 
 `ColorRead { region, output }` and `NativeDevice::read_texture_regions(texture, reads)` perform the symmetric 1–32 distinct mip readback with checked exact output lengths and initialized sources. One aligned staging allocation/submission, synchronized before exposing any bytes; only tight regions are copied, not GPU row padding. Vulkan records transfer-to-host dependency; Metal waits for completion then copies validated rows. A CPU mapping error after successful submission can leave earlier output entries populated. Existing single-region read delegates to this path. The `mip_chain --upload-batch` local sample now uses both batch APIs and exact independent color comparison; cloud execution pending.
+
+### Signed normal maps and HDR compressed color formats
+
+Exact native formats include `Bc4Snorm`, `Bc5Snorm`, `Bc6hUfloat`, `Bc6hSfloat`, `EacR11Snorm`, and `EacRg11Snorm`. Existing Vulkan and Metal compression-family gates and exact format capability checks apply; native block geometry is 4×4, 8 bytes for one-channel BC4/EAC R11 and 16 bytes for BC5/EAC RG11/BC6H. Signed/unsigned and HDR values are distinct and have no sRGB-pair alias. The sampled graph exposes the actual values as floats, not normalized unsigned conversions. CPU decompression and ASTC-HDR are not implied. `textured_graph --bc4-snorm` uses an original -64/127 constant block and maps it to a display value near 63; local native check pending.
