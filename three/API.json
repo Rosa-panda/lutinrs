@@ -3023,7 +3023,7 @@
       "rust_path": "lutinrs_three::CompressedMip",
       "category": "texture data/sampling",
       "source_path": "src/textures.rs",
-      "source_line": 53,
+      "source_line": 57,
       "declared_as": "struct",
       "scope": "data_description_or_selected_cpu_ops",
       "validation": "local_validation_required"
@@ -3113,7 +3113,7 @@
       "rust_path": "lutinrs_three::ExternalTextureKind",
       "category": "texture data/sampling",
       "source_path": "src/textures.rs",
-      "source_line": 55,
+      "source_line": 59,
       "declared_as": "enum",
       "scope": "data_description_or_selected_cpu_ops",
       "validation": "local_validation_required"
@@ -3143,7 +3143,7 @@
       "rust_path": "lutinrs_three::PixelFormat",
       "category": "texture data/sampling",
       "source_path": "src/textures.rs",
-      "source_line": 18,
+      "source_line": 22,
       "declared_as": "enum",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3153,7 +3153,7 @@
       "rust_path": "lutinrs_three::Source",
       "category": "texture data/sampling",
       "source_path": "src/textures.rs",
-      "source_line": 64,
+      "source_line": 68,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3163,7 +3163,7 @@
       "rust_path": "lutinrs_three::SourceData",
       "category": "texture data/sampling",
       "source_path": "src/textures.rs",
-      "source_line": 57,
+      "source_line": 61,
       "declared_as": "enum",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3173,7 +3173,7 @@
       "rust_path": "lutinrs_three::TexelData",
       "category": "texture data/sampling",
       "source_path": "src/textures.rs",
-      "source_line": 21,
+      "source_line": 25,
       "declared_as": "enum",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3183,7 +3183,7 @@
       "rust_path": "lutinrs_three::Texture",
       "category": "texture data/sampling",
       "source_path": "src/textures.rs",
-      "source_line": 87,
+      "source_line": 91,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3213,7 +3213,7 @@
       "rust_path": "lutinrs_three::TextureImage",
       "category": "texture data/sampling",
       "source_path": "src/textures.rs",
-      "source_line": 28,
+      "source_line": 32,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3223,7 +3223,7 @@
       "rust_path": "lutinrs_three::TextureMapping",
       "category": "texture data/sampling",
       "source_path": "src/textures.rs",
-      "source_line": 16,
+      "source_line": 20,
       "declared_as": "enum",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3233,7 +3233,7 @@
       "rust_path": "lutinrs_three::TextureMipChain",
       "category": "texture data/sampling",
       "source_path": "src/textures.rs",
-      "source_line": 373,
+      "source_line": 408,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3243,7 +3243,7 @@
       "rust_path": "lutinrs_three::TextureMipKind",
       "category": "texture data/sampling",
       "source_path": "src/textures.rs",
-      "source_line": 371,
+      "source_line": 406,
       "declared_as": "enum",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3253,7 +3253,7 @@
       "rust_path": "lutinrs_three::TextureSource",
       "category": "texture data/sampling",
       "source_path": "src/textures.rs",
-      "source_line": 296,
+      "source_line": 331,
       "declared_as": "type",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3643,7 +3643,7 @@
       "rust_path": "lutinrs_three::TexturePatch",
       "category": "texture data/sampling",
       "source_path": "src/textures.rs",
-      "source_line": 100,
+      "source_line": 104,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

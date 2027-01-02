@@ -12,6 +12,10 @@ impl Error for TextureError{}
 pub enum Wrapping{#[default] ClampToEdge,Repeat,MirroredRepeat}
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 pub enum TextureFilter{Nearest,#[default] Linear,NearestMipmapNearest,NearestMipmapLinear,LinearMipmapNearest,LinearMipmapLinear}
+impl TextureFilter{
+    pub fn is_mipmapped(self)->bool{!matches!(self,Self::Nearest|Self::Linear)}
+}
+
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 pub enum TextureMapping{#[default] Uv,CubeReflection,CubeRefraction,EquirectangularReflection,EquirectangularRefraction,CubeUvReflection}
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
@@ -199,6 +203,37 @@ impl Texture{
     pub fn sample(&self,uv:Vector2,filter:TextureFilter)->Result<[f32;4],TextureError>{
         let uv=self.transform_uv_unwrapped(uv)?;
         match &self.source.data{SourceData::Image(img)=>self.sample_image(img,uv,0,filter),_=>Err(TextureError::UnsupportedFeature("non-2D texture sampling"))}
+    }
+    /// Estimate isotropic texture footprint from **unwrapped authored UV**
+    /// derivatives per screen pixel. Apply only the linear UV transform,
+    /// not offset, wrapping or repeated-seam discontinuities. Return
+    /// log2 of the longest texel-space gradient; negative means magnified.
+    pub fn lod_from_gradients(&self,dx:Vector2,dy:Vector2)->Result<f32,TextureError>{
+        let SourceData::Image(img)=&self.source.data else{return Err(TextureError::UnsupportedFeature("2D gradient sampling"));};
+        self.gradient_lod(img.width,img.height,dx,dy)
+    }
+    fn gradient_lod(&self,width:u32,height:u32,dx:Vector2,dy:Vector2)->Result<f32,TextureError>{
+        if width==0||height==0||!dx.is_finite()||!dy.is_finite(){return Err(TextureError::InvalidData);}
+        let e=self.uv_matrix()?.elements.map(f64::from);
+        let footprint=|d:Vector2|{
+            let x=f64::from(d.x);let y=f64::from(d.y);
+            let u=(e[0]*x+e[3]*y)*f64::from(width);
+            let v=(e[1]*x+e[4]*y)*f64::from(height);
+            // flipY changes only the sign of v; the isotropic length
+            // is unaffected. Do not differentiate wrap/clamp.
+            u.hypot(v)
+        };
+        let rho=footprint(dx).max(footprint(dy));
+        if !rho.is_finite(){return Err(TextureError::InvalidData);}
+        Ok(rho.max(f64::from(f32::MIN_POSITIVE)).log2()as f32)
+    }
+    /// Base-level gradient sampling for explicitly nonmip min filters.
+    /// For actual mip minification use TextureMipChain::sample_grad.
+    pub fn sample_grad(&self,uv:Vector2,dx:Vector2,dy:Vector2)->Result<[f32;4],TextureError>{
+        let lod=self.lod_from_gradients(dx,dy)?;
+        let filter=if lod<=0.0{self.mag_filter}else{self.min_filter};
+        if filter.is_mipmapped(){return Err(TextureError::UnsupportedFeature("gradient minification requires mip levels"));}
+        self.sample(uv,filter)
     }
     pub fn sample_layer(&self,uv:Vector2,layer:u32,filter:TextureFilter)->Result<[f32;4],TextureError>{
         let uv=self.transform_uv_unwrapped(uv)?;
@@ -402,6 +437,19 @@ impl TextureMipChain{
         if self.kind!=TextureMipKind::Image{return Err(TextureError::UnsupportedFeature("not a 2D mip chain"));}
         let uv=self.sampler.transform_uv_unwrapped(uv)?;
         self.filtered(lod,filter,|img,k|self.sampler.sample_image(img,uv,0,k))
+    }
+    /// Select the authored min/mag filter from a real screen footprint.
+    /// The existing chain supplies nearest-level or trilinear sampling;
+    /// anisotropic footprints still select one isotropic LOD.
+    pub fn sample_grad(&self,uv:Vector2,dx:Vector2,dy:Vector2)->Result<[f32;4],TextureError>{
+        if self.kind!=TextureMipKind::Image{return Err(TextureError::UnsupportedFeature("not a 2D mip chain"));}
+        let base=self.levels.first().ok_or(TextureError::InvalidData)?;
+        let lod=self.sampler.gradient_lod(base.width,base.height,dx,dy)?;
+        let filter=if lod<=0.0{
+            if self.sampler.mag_filter.is_mipmapped(){return Err(TextureError::InvalidData);}
+            self.sampler.mag_filter
+        }else{self.sampler.min_filter};
+        self.sample(uv,lod,filter)
     }
     pub fn sample_layer(&self,uv:Vector2,layer:u32,lod:f32,filter:TextureFilter)->Result<[f32;4],TextureError>{
         if self.kind!=TextureMipKind::Array{return Err(TextureError::UnsupportedFeature("not an array mip chain"));}
