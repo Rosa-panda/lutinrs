@@ -121,7 +121,7 @@ enum Op {
     Compose4(usize, usize), Compose4Scalars(usize, usize, usize, usize), Xyz(usize), Extract(usize, u8),
     Swizzle(usize, [u8; 4]), Splat(usize), Negate(usize),
     Sample { texture: u8, sampler: u8, uv: usize, lod: Option<usize> },
-    Fetch2d { texture: u8, x: u32, y: u32, mip: u32 },
+    Fetch2d { texture: u8, x: ArrayLayer, y: ArrayLayer, mip: u32 },
     ArraySample { texture: u8, sampler: u8, uv: usize, layer: ArrayLayer, lod: Option<usize> },
     DepthSample { texture: u8, sampler: u8, uv: usize, reference: usize },
     Uniform(u8), MatrixTransform { matrix: u8, value: usize },
@@ -434,7 +434,27 @@ impl Graph {
             u32::try_from(scaled).map_err(|_| GpuError::SizeOverflow)
         };
         let required = [minimum(x)?, minimum(y)?, mip + 1];
-        let output = self.push(Op::Fetch2d { texture: texture.binding, x, y, mip })?;
+        let output = self.push(Op::Fetch2d { texture: texture.binding, x: ArrayLayer::Fixed(x), y: ArrayLayer::Fixed(y), mip })?;
+        let entry = &mut self.fetch_requirements[usize::from(texture.binding)];
+        for (current, required) in entry.iter_mut().zip(required) { *current = (*current).max(required); }
+        Ok(output)
+    }
+
+    /// Read an unfiltered texel from the declared prefix of a view mip.
+    /// Dynamic x/y indices are clamped/floored independently; nonfinite selects zero.
+    pub fn fetch_texel2d_dynamic(&mut self, texture: Texture2d, x: Expr<Float>, y: Expr<Float>, width: u32, height: u32, mip: u32) -> Result<Expr<Float4>, GpuError> {
+        if texture.graph != self.id || mip >= 32 || !(1..=32768).contains(&width) || !(1..=32768).contains(&height)
+            || self.bindings[usize::from(texture.binding)] != Some(BindingKind::ColorTexture2d) {
+            return Err(GpuError::InvalidDescriptor("foreign or incompatible dynamic texel fetch texture/mip/extent"));
+        }
+        let minimum = |count: u32| -> Result<u32, GpuError> {
+            if count == 1 { return Ok(1); }
+            u32::try_from(u64::from(count) << mip).map_err(|_| GpuError::SizeOverflow)
+        };
+        let required = [minimum(width)?, minimum(height)?, mip + 1];
+        let output = self.push(Op::Fetch2d { texture: texture.binding,
+            x: ArrayLayer::Bounded { index: self.get(x)?, count: width },
+            y: ArrayLayer::Bounded { index: self.get(y)?, count: height }, mip })?;
         let entry = &mut self.fetch_requirements[usize::from(texture.binding)];
         for (current, required) in entry.iter_mut().zip(required) { *current = (*current).max(required); }
         Ok(output)
@@ -898,17 +918,16 @@ impl Graph {
                     if let Some(lod) = lod { let _ = write!(source, ", level(n{lod})"); }
                     source.push(')');
                 }
-                Op::Fetch2d { texture, x, y, mip } => { let _ = write!(source, "t{texture}.read(uint2({x}u, {y}u), {mip}u)"); }
+                Op::Fetch2d { texture, x, y, mip } => {
+                    let _ = write!(source, "t{texture}.read(uint2(");
+                    metal_bounded_uint(source, x);
+                    source.push_str(", ");
+                    metal_bounded_uint(source, y);
+                    let _ = write!(source, "), {mip}u)");
+                }
                 Op::ArraySample { texture, sampler, uv, layer, lod } => {
                     let _ = write!(source, "t{texture}.sample(s{sampler}, n{uv}, ");
-                    match layer {
-                        ArrayLayer::Fixed(layer) => { let _ = write!(source, "{layer}u"); }
-                        ArrayLayer::Bounded { index, count } => {
-                            // Classify the original float bitwise so finite-math optimization
-                            // cannot fold away the non-finite guard before integer conversion.
-                            let _ = write!(source, "uint(clamp((as_type<uint>(n{index}) & 0x7f800000u) == 0x7f800000u ? 0.0f : n{index}, 0.0f, {}.0f))", count - 1);
-                        }
-                    }
+                    metal_bounded_uint(source, layer);
                     if let Some(lod) = lod { let _ = write!(source, ", level(n{lod})"); }
                     source.push(')');
                 }
@@ -1141,7 +1160,7 @@ impl Graph {
         let pair_output = if matches!(output, StageOutput::FragmentPair(..)) { Some(alloc()) } else { None };
         let point_ids = if matches!(output, StageOutput::Vertex { point_size_one: true, .. }) { Some((alloc(), alloc(), alloc())) } else { None };
         let cutout_ids = if matches!(output, StageOutput::FragmentCutout(..)) { Some((alloc(), alloc(), alloc(), alloc(), alloc())) } else { None };
-        let dynamic_array = self.nodes.iter().any(|node| matches!(node.op, Op::ArraySample { layer: ArrayLayer::Bounded { .. }, .. }));
+        let dynamic_array = self.nodes.iter().any(|node| matches!(node.op, Op::ArraySample { layer: ArrayLayer::Bounded { .. }, .. } | Op::Fetch2d { x: ArrayLayer::Bounded { .. }, .. }));
         let selection = self.nodes.iter().any(|node| matches!(node.op, Op::Select(..)));
         let boolean = if dynamic_array || selection { Some(cutout_ids.map_or_else(&mut alloc, |ids| ids.0)) } else { cutout_ids.map(|ids| ids.0) };
         let array_boolean = if dynamic_array { boolean } else { None };
@@ -1407,15 +1426,30 @@ impl Graph {
                     }
                 }
                 Op::Fetch2d { texture, x, y, mip } => {
-                    let x_id = alloc();
-                    let y_id = alloc();
+                    let mut coordinates = [0; 2];
+                    let mut dynamic = false;
+                    for (axis, component) in [x, y].into_iter().enumerate() {
+                        coordinates[axis] = match component {
+                            ArrayLayer::Fixed(component) => {
+                                let value = alloc();
+                                inst(&mut globals, 43, &[UINT, value, component]);
+                                value
+                            }
+                            ArrayLayer::Bounded { index, count } => {
+                                dynamic = true;
+                                let integral = spirv_bounded_float(&mut body, &mut globals, &mut alloc, array_boolean.expect("bounded index boolean allocated"), EXT, id(index), count);
+                                let value = alloc();
+                                inst(&mut body, 109, &[UINT, value, integral]); // OpConvertFToU
+                                value
+                            }
+                        };
+                    }
                     let mip_id = alloc();
                     let coordinate = alloc();
                     let image = alloc();
-                    inst(&mut globals, 43, &[UINT, x_id, x]);
-                    inst(&mut globals, 43, &[UINT, y_id, y]);
                     inst(&mut globals, 43, &[UINT, mip_id, mip]);
-                    inst(&mut globals, 44, &[fetch_coordinate_type.expect("fetch coordinate type allocated"), coordinate, x_id, y_id]);
+                    let operands = [fetch_coordinate_type.expect("fetch coordinate type allocated"), coordinate, coordinates[0], coordinates[1]];
+                    if dynamic { inst(&mut body, 80, &operands); } else { inst(&mut globals, 44, &operands); }
                     inst(&mut body, 61, &[image_type, image, resource_vars[usize::from(texture)]]);
                     inst(&mut body, 95, &[ty, value, image, coordinate, 2, mip_id]); // OpImageFetch, Lod
                 }
@@ -1427,24 +1461,7 @@ impl Graph {
                             layer_id
                         }
                         ArrayLayer::Bounded { index, count } => {
-                            let boolean = array_boolean.expect("dynamic array boolean allocated");
-                            let zero = alloc();
-                            let maximum = alloc();
-                            inst(&mut globals, 43, &[1, zero, 0]);
-                            inst(&mut globals, 43, &[1, maximum, ((count - 1) as f32).to_bits()]);
-                            let nan = alloc();
-                            let infinite = alloc();
-                            let nonfinite = alloc();
-                            let safe = alloc();
-                            let clamped = alloc();
-                            let integral = alloc();
-                            inst(&mut body, 156, &[boolean, nan, id(index)]); // OpIsNan
-                            inst(&mut body, 157, &[boolean, infinite, id(index)]); // OpIsInf
-                            inst(&mut body, 166, &[boolean, nonfinite, nan, infinite]); // OpLogicalOr
-                            inst(&mut body, 169, &[1, safe, nonfinite, zero, id(index)]); // OpSelect
-                            inst(&mut body, 12, &[1, clamped, EXT, 43, safe, zero, maximum]);
-                            inst(&mut body, 12, &[1, integral, EXT, 8, clamped]);
-                            integral
+                            spirv_bounded_float(&mut body, &mut globals, &mut alloc, array_boolean.expect("dynamic array boolean allocated"), EXT, id(index), count)
                         }
                     };
                     let coordinate = alloc();
@@ -1536,6 +1553,36 @@ impl Graph {
         inst(&mut words, 56, &[]);
         words
     }
+}
+
+fn metal_bounded_uint(source: &mut String, layer: ArrayLayer) {
+    match layer {
+        ArrayLayer::Fixed(layer) => { let _ = write!(source, "{layer}u"); }
+        ArrayLayer::Bounded { index, count } => {
+            // Bit classification before conversion remains explicit under finite-math optimization.
+            let _ = write!(source, "uint(clamp((as_type<uint>(n{index}) & 0x7f800000u) == 0x7f800000u ? 0.0f : n{index}, 0.0f, {}.0f))", count - 1);
+        }
+    }
+}
+
+fn spirv_bounded_float(body: &mut Vec<u32>, globals: &mut Vec<u32>, mut alloc: impl FnMut() -> u32, boolean: u32, ext: u32, index: u32, count: u32) -> u32 {
+    let zero = alloc();
+    let maximum = alloc();
+    inst(globals, 43, &[1, zero, 0]);
+    inst(globals, 43, &[1, maximum, ((count - 1) as f32).to_bits()]);
+    let nan = alloc();
+    let infinite = alloc();
+    let nonfinite = alloc();
+    let safe = alloc();
+    let clamped = alloc();
+    let integral = alloc();
+    inst(body, 156, &[boolean, nan, index]); // OpIsNan
+    inst(body, 157, &[boolean, infinite, index]); // OpIsInf
+    inst(body, 166, &[boolean, nonfinite, nan, infinite]); // OpLogicalOr
+    inst(body, 169, &[1, safe, nonfinite, zero, index]); // OpSelect
+    inst(body, 12, &[1, clamped, ext, 43, safe, zero, maximum]);
+    inst(body, 12, &[1, integral, ext, 8, clamped]);
+    integral
 }
 
 fn selection_types(nodes: &[Node], globals: &mut Vec<u32>, boolean: u32, mut alloc: impl FnMut() -> u32) -> [u32; 4] {

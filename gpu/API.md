@@ -120,3 +120,5 @@ Two-target multisample draws use one multisampled attachment and one distinct si
 `Graph::select(ScalarComparison, a, b, when_true, when_false)` selects between evaluated float scalar/vector values with a scalar comparison, including in `compute_map`. It is not lazy branch control flow.
 
 `fetch_texel2d(texture, x, y, mip)` reads a fixed unfiltered integer texel without a sampler, using view-relative coordinates/mip. Both shader stages merge required view dimensions and mip count; the draw rejects insufficient views before native submission.
+
+`fetch_texel2d_dynamic` also accepts graph x/y with a declared rectangular prefix per mip, clamps/floors both, maps nonfinite to zero and checks the entire declared rectangle against the view before native binding.
