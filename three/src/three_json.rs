@@ -85,8 +85,19 @@ impl Writer{
         if !colors.is_empty(){data.set_attribute("color",BufferAttribute::<f32>::new(colors.iter().flat_map(|v|v.to_array()).collect(),3,false)?)?;}
         data.set_index(indices)?;data.validate()?;Ok(data)
     }
+    fn linear_data(points:&[Vector3],colors:&[Color],alpha:&[f32],uvs:&[crate::Vector2],indices:Option<Vec<u32>>)->Result<BufferGeometryData,ThreeJsonError>{
+        if !colors.is_empty()&&colors.len()!=points.len()||!alpha.is_empty()&&alpha.len()!=points.len()||!uvs.is_empty()&&uvs.len()!=points.len(){return Err(ThreeJsonError::Invalid);}
+        let mut data=Self::primitive_data(points,if alpha.is_empty(){colors}else{&[]},indices)?;
+        if !alpha.is_empty(){
+            let mut rgba=Vec::with_capacity(points.len()*4);
+            for (i,&a) in alpha.iter().enumerate(){let [r,g,b]=colors.get(i).copied().unwrap_or(Color::WHITE).to_array();if !(0.0..=1.0).contains(&a){return Err(ThreeJsonError::Invalid);}rgba.extend([r,g,b,a]);}
+            data.set_attribute("color",BufferAttribute::<f32>::new(rgba,4,false)?)?;
+        }
+        if !uvs.is_empty(){data.set_attribute("uv",BufferAttribute::<f32>::new(uvs.iter().flat_map(|v|v.to_array()).collect(),2,false)?)?;}
+        data.validate()?;Ok(data)
+    }
     fn line(&mut self,id:&str,line:&crate::LineObject,kind:&str)->Result<String,ThreeJsonError>{
-        line.geometry.validate()?;
+        line.geometry.validate()?;line.validate_colors().map_err(|_|ThreeJsonError::Invalid)?;line.validate_uvs().map_err(|_|ThreeJsonError::Invalid)?;
         let index=if kind=="LineSegments"{line.geometry.indices.clone()}else{
             let mut order=Vec::new();for pair in line.geometry.indices.chunks_exact(2){
                 if let Some(&previous)=order.last(){if previous!=pair[0]{return Err(ThreeJsonError::UnsupportedFeature("noncontiguous strip topology"));}}
@@ -95,7 +106,7 @@ impl Writer{
             if kind=="LineLoop"{if order.first()!=order.last(){return Err(ThreeJsonError::Invalid);}let _=order.pop();}
             order
         };
-        let g=Self::primitive_data(&line.geometry.positions,&[],Some(index))?;let geometry=self.geometry(&g)?;let material=self.material(&line.material)?;
+        let g=Self::linear_data(&line.geometry.positions,&line.colors,&line.vertex_alpha,&line.uvs,Some(index))?;let geometry=self.geometry(&g)?;let material=self.material(&line.material)?;
         self.finish_object(id,kind,&line.object,&format!(",\"geometry\":{},\"material\":{}",quote(&geometry),quote(&material)),&[])
     }
     fn node(&mut self,node:&Node,depth:usize)->Result<String,ThreeJsonError>{
@@ -185,6 +196,32 @@ impl Writer{
                     let extra=format!(",\"autoUpdate\":{},\"transition\":{},\"levels\":[{}]",lod.auto_update,lod.transition,records.join(","));
                     self.finish_object(&id,"LOD",&lod.object,&extra,&children)
                 }
+                crate::AdditionalObject::TypedInstanced(batch)=>{
+                    if batch.instances.len()>100_000||batch.materials.is_empty()||batch.materials.len()>4096{return Err(ThreeJsonError::TooLarge);}
+                    if batch.geometry.groups.iter().any(|g|g.material_index>=batch.materials.len()){return Err(ThreeJsonError::Invalid);}
+                    let grouped;let data=if batch.materials.len()>1&&batch.geometry.groups.is_empty(){
+                        let mut g=(*batch.geometry).clone();let count=g.index.as_ref().map_or(g.vertex_count()?,Vec::len);g.add_group(0,count,0)?;grouped=g;&grouped
+                    }else{batch.geometry.as_ref()};
+                    let geometry=self.geometry(data)?;
+                    let targets=data.morph_target_count();let names=&batch.morph_target_names;
+                    if names.len()!=targets||names.iter().any(|n|n.is_empty()||n.len()>4096)||names.iter().collect::<std::collections::BTreeSet<_>>().len()!=targets{return Err(ThreeJsonError::Invalid);}
+                    let dictionary=names.iter().enumerate().map(|(i,n)|format!("{}:{i}",quote(n))).collect::<Vec<_>>().join(",");
+                    let mut material_ids=BTreeMap::<[u32;3],String>::new();let mut children=Vec::new();
+                    for (i,instance) in batch.instances.iter().enumerate(){
+                        let tint=batch.get_color_at(i).map_err(|_|ThreeJsonError::Invalid)?;let key=tint.to_array().map(f32::to_bits);
+                        let material=if let Some(v)=material_ids.get(&key){v.clone()}else{
+                            let mut ids=Vec::with_capacity(batch.materials.len());
+                            for source in &batch.materials{let mut m=source.clone();m.color=Color::linear(m.color.r*tint.r,m.color.g*tint.g,m.color.b*tint.b);ids.push(quote(&self.material(&m)?));}
+                            let value=if ids.len()==1&&data.groups.is_empty(){ids.pop().ok_or(ThreeJsonError::Invalid)?}else{format!("[{}]",ids.join(","))};
+                            material_ids.insert(key,value.clone());value
+                        };
+                        let mut extra=format!(",\"geometry\":{},\"material\":{material}",quote(&geometry));
+                        if targets>0{let weights=batch.get_morph_at(i).map_err(|_|ThreeJsonError::Invalid)?;extra.push_str(&format!(",\"morphTargetInfluences\":{},\"morphTargetDictionary\":{{{dictionary}}}",nums(&weights)?));}
+                        let mut o=instance.clone();o.layers=batch.layers;o.cast_shadow|=batch.cast_shadow;o.receive_shadow|=batch.receive_shadow;
+                        let child=self.id()?;children.push(self.finish_object(&child,"Mesh",&o,&extra,&[])?);
+                    }
+                    self.finish_object(&id,"Group",&batch.object,"",&children)
+                },
                 crate::AdditionalObject::TypedMesh(m)=>{
                     let mut data=m.geometry.clone();
                     if m.materials.len()>1&&data.groups.is_empty(){
@@ -225,8 +262,8 @@ impl Writer{
                 crate::AdditionalObject::LineLoop(l)=>self.line(&id,l,"LineLoop"),
                 crate::AdditionalObject::LineSegments(l)=>self.line(&id,l,"LineSegments"),
                 crate::AdditionalObject::Points(p)=>{
-                    p.geometry.validate().map_err(|_|ThreeJsonError::Invalid)?;
-                    let data=Self::primitive_data(&p.geometry.positions,&p.geometry.colors,None)?;
+                    p.geometry.validate().map_err(|_|ThreeJsonError::Invalid)?;p.validate_vertex_alpha().map_err(|_|ThreeJsonError::Invalid)?;p.validate_uvs().map_err(|_|ThreeJsonError::Invalid)?;
+                    let data=Self::linear_data(&p.geometry.positions,&p.geometry.colors,&p.vertex_alpha,&p.uvs,None)?;
                     let geometry=self.geometry(&data)?;let material=self.material(&p.material)?;
                     self.finish_object(&id,"Points",&p.object,&format!(",\"geometry\":{},\"material\":{}",quote(&geometry),quote(&material)),&[])
                 }

@@ -416,6 +416,21 @@ fn collect_octree(node:&crate::Node,parent:crate::Matrix4,depth:usize,tree:&mut 
             Node::Instanced(m)=>for instance in &m.instances{append(tree,&m.geometry,world.multiplied(instance.local_matrix()?))?;},
             Node::Additional(a)=>match a.as_ref(){
                 AdditionalObject::MultiMesh(m)=>for p in &m.primitives{append(tree,&p.geometry,world)?;},
+                AdditionalObject::TypedInstanced(m)=>{
+                    if m.instances.len()>100_000{return Err(MathError::InvalidParameter);}
+                    let g=&m.geometry;g.validate().map_err(|_|MathError::InvalidParameter)?;
+                    let p=g.get_attribute("position").ok_or(MathError::InvalidParameter)?;
+                    let count=g.index.as_ref().map_or(p.count(),Vec::len);
+                    if p.count()>1_000_000||count%3!=0||(count/3).checked_mul(m.instances.len()).and_then(|n|n.checked_add(tree.triangle_count())).is_none_or(|n|n>1_000_000){return Err(MathError::InvalidParameter);}
+                    // Static authored base positions match other Octree paths.
+                    let mut positions=Vec::with_capacity(p.count());
+                    for i in 0..p.count(){let v=Vector3::new(p.get_component(i,0).map_err(|_|MathError::InvalidParameter)?as f32,p.get_component(i,1).map_err(|_|MathError::InvalidParameter)?as f32,p.get_component(i,2).map_err(|_|MathError::InvalidParameter)?as f32);if !v.is_finite(){return Err(MathError::NonFinite);}positions.push(v);}
+                    for instance in &m.instances{
+                        let transform=world.multiplied(instance.local_matrix()?);
+                        let point=|i:usize|->Result<Vector3,MathError>{let i=g.index.as_ref().map_or(i,|v|v[i]as usize);transform.transform_point(*positions.get(i).ok_or(MathError::InvalidParameter)?)};
+                        for i in (0..count).step_by(3){tree.add_triangle(Triangle::new(point(i)?,point(i+1)?,point(i+2)?))?;}
+                    }
+                },
                 AdditionalObject::TypedMesh(m)=>{
                     let g=&m.geometry;g.validate().map_err(|_|MathError::InvalidParameter)?;
                     // Match source: static authored base positions rather than

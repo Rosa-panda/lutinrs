@@ -690,16 +690,6 @@ impl ObjectLoader{
             }
             *budget=budget.checked_add(count).filter(|&n|n<=16_777_216).ok_or(LoaderError::Limit)?;Ok(())
         }
-        fn indexed_positions(data:&crate::BufferGeometryData,budget:&mut usize)->Result<(Vec<Vector3>,Vec<u32>),LoaderError>{
-            charge(data,budget)?;
-            if !data.groups.is_empty()||!data.morph_attributes.is_empty(){return Err(LoaderError::Unsupported{line:0});}
-            let a=data.attributes.get("position").ok_or(LoaderError::Malformed{line:0})?;
-            let mut points=Vec::with_capacity(a.count());
-            for i in 0..a.count(){points.push(Vector3::from_buffer_attribute(a,i).map_err(|_|LoaderError::Malformed{line:0})?);}
-            let all=data.index.clone().unwrap_or_else(||(0..points.len()as u32).collect());
-            let start=data.draw_range.start;let end=start.checked_add(data.draw_range.count.unwrap_or(all.len().saturating_sub(start))).ok_or(LoaderError::Limit)?;
-            let index=all.get(start..end).ok_or(LoaderError::Malformed{line:0})?.to_vec();Ok((points,index))
-        }
         // Collect UUID world positions for light target references. This reads
         // only the authored local JSON hierarchy; no external lookup.
         fn targets(j:&crate::json::Json,parent:crate::Matrix4,depth:usize,map:&mut BTreeMap<String,Vector3>)->Result<(),LoaderError>{
@@ -770,21 +760,15 @@ impl ObjectLoader{
                     let g=geometry.get(required_json(j,"geometry")?.string()?).ok_or(LoaderError::Malformed{line:0})?;
                     let(materials,multi)=material_list(j,mats)?;if multi{return Err(LoaderError::Unsupported{line:0});}
                     let mat=materials.into_iter().next().ok_or(LoaderError::Malformed{line:0})?;
-                    let(points,index)=indexed_positions(g,budget)?;
+                    charge(g,budget)?;
+                    if !g.groups.is_empty()||!g.morph_attributes.is_empty(){return Err(LoaderError::Unsupported{line:0});}
                     if kind=="Points"{
-                        if g.attributes.keys().any(|key|!matches!(key.as_str(),"position"|"color")){return Err(LoaderError::Unsupported{line:0});}
-                        let colors=if let Some(c)=g.attributes.get("color"){
-                            if c.item_size()!=3{return Err(LoaderError::Unsupported{line:0});}
-                            index.iter().map(|&i|crate::Color::from_buffer_attribute(c,i as usize).map_err(|_|LoaderError::Malformed{line:0})).collect::<Result<Vec<_>,_>>()?
-                        }else{Vec::new()};
-                        Some(crate::Points::new(crate::PointsGeometry{positions:index.iter().map(|&i|points[i as usize]).collect(),colors},mat).map_err(|_|LoaderError::Malformed{line:0})?.into())
+                        let points=crate::TypedPoints::new(g.clone(),mat).map_err(|_|LoaderError::Malformed{line:0})?;
+                        Some(points.to_points().map_err(|_|LoaderError::Malformed{line:0})?.into())
                     }else{
-                        if g.attributes.keys().any(|key|key!="position"){return Err(LoaderError::Unsupported{line:0});}
-                        match kind{
-                            "LineSegments"=>Some(crate::LineSegments::new(crate::LineGeometry{positions:points,indices:index},mat).map_err(|_|LoaderError::Malformed{line:0})?.into()),
-                            "Line"=>Some(crate::Line::new(index.iter().map(|&i|points[i as usize]).collect(),mat).map_err(|_|LoaderError::Malformed{line:0})?.into()),
-                            _=>Some(crate::LineLoop::new(index.iter().map(|&i|points[i as usize]).collect(),mat).map_err(|_|LoaderError::Malformed{line:0})?.into()),
-                        }
+                        let topology=match kind{"LineSegments"=>crate::LineTopology::Segments,"LineLoop"=>crate::LineTopology::Loop,_=>crate::LineTopology::Strip};
+                        let line=crate::TypedLine::new(g.clone(),mat,topology).map_err(|_|LoaderError::Malformed{line:0})?;
+                        Some(line.to_node().map_err(|_|LoaderError::Malformed{line:0})?)
                     }
                 }
                 "Sprite"=>{

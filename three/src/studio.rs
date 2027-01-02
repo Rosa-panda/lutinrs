@@ -652,9 +652,10 @@ fn lod_level(lod:&crate::Lod,world:Affine,eye:Option<(Vector3,f32)>)->Result<Opt
 }
 /// Derived CPU mesh view, retaining all sampled UV channels and alpha.
 /// Material groups remap only referenced vertices; source typed data is unchanged.
-fn collect_typed_mesh(mesh:&crate::TypedMesh,world:Affine,triangles:&mut Vec<Triangle>,override_material:Option<&MeshStandardMaterial>)->Result<(),StudioError>{
-    let baked;
-    let data=if mesh.geometry.morph_attributes.is_empty(){&mesh.geometry}else{baked=mesh.baked_geometry().map_err(|_|StudioError::InvalidScene)?;&baked};
+struct PreparedTypedPrimitive{
+    geometry:BufferGeometry,uvs:[Vec<crate::Vector2>;4],alpha:Vec<f32>,tangent:Vec<crate::Vector4>,material_index:usize,
+}
+fn prepare_typed_primitives(data:&crate::BufferGeometryData)->Result<Vec<PreparedTypedPrimitive>,StudioError>{
     data.validate().map_err(|_|StudioError::InvalidScene)?;
     let count=data.vertex_count().map_err(|_|StudioError::InvalidScene)?;
     if count>1_000_000{return Err(StudioError::TooLarge);}
@@ -673,12 +674,11 @@ fn collect_typed_mesh(mesh:&crate::TypedMesh,world:Affine,triangles:&mut Vec<Tri
         Ok(out)
     }
     let uv_names=["uv","uv1","uv2","uv3"];
-    let mut budget=0usize;
+    let mut budget=0usize;let mut prepared=Vec::new();
     for group in groups{
         let lo=start.max(group.start);let hi=end.min(group.start.checked_add(group.count).ok_or(StudioError::TooLarge)?);
         if hi<=lo{continue;}if lo%3!=0||hi%3!=0{return Err(StudioError::InvalidScene);}
         budget=budget.checked_add(hi-lo).filter(|&n|n<=3*MAX_TRIANGLES).ok_or(StudioError::TooLarge)?;
-        let material=override_material.or_else(||mesh.materials.get(group.material_index)).ok_or(StudioError::InvalidScene)?;
         let mut remap=std::collections::HashMap::<u32,u32>::new();
         let mut g=BufferGeometry::default();
         let mut uvs:[Vec<crate::Vector2>;4]=std::array::from_fn(|_|Vec::new());
@@ -700,8 +700,49 @@ fn collect_typed_mesh(mesh:&crate::TypedMesh,world:Affine,triangles:&mut Vec<Tri
                 if let Some(uv)=data.attributes.get(name){let [u,v]=read(Some(uv),row,[0.0;2])?;uvs[channel].push(crate::Vector2::new(u,v));}
             }
         }
-        let channels=std::array::from_fn(|n|if uvs[n].is_empty(){None}else{Some(uvs[n].as_slice())});
-        collect_mesh_channels(&g,material,world,triangles,mesh.cast_shadow,mesh.receive_shadow,channels,if alpha.is_empty(){None}else{Some(alpha.as_slice())},if tangent.is_empty(){None}else{Some(tangent.as_slice())})?;
+        prepared.push(PreparedTypedPrimitive{geometry:g,uvs,alpha,tangent,material_index:group.material_index});
+    }
+    Ok(prepared)
+}
+fn collect_prepared_typed(primitives:&[PreparedTypedPrimitive],materials:&[MeshStandardMaterial],override_material:Option<&MeshStandardMaterial>,tint:Color,world:Affine,triangles:&mut Vec<Triangle>,cast_shadow:bool,receive_shadow:bool)->Result<(),StudioError>{
+    for p in primitives{
+        let base=override_material.or_else(||materials.get(p.material_index)).ok_or(StudioError::InvalidScene)?;
+        let tinted;let material=if tint==Color::WHITE{base}else{
+            tinted={let mut m=base.clone();m.color=Color::linear(m.color.r*tint.r,m.color.g*tint.g,m.color.b*tint.b);m};&tinted
+        };
+        let channels=std::array::from_fn(|n|if p.uvs[n].is_empty(){None}else{Some(p.uvs[n].as_slice())});
+        collect_mesh_channels(&p.geometry,material,world,triangles,cast_shadow,receive_shadow,channels,if p.alpha.is_empty(){None}else{Some(p.alpha.as_slice())},if p.tangent.is_empty(){None}else{Some(p.tangent.as_slice())})?;
+    }
+    Ok(())
+}
+fn collect_typed_mesh(mesh:&crate::TypedMesh,world:Affine,triangles:&mut Vec<Triangle>,override_material:Option<&MeshStandardMaterial>)->Result<(),StudioError>{
+    let baked;
+    let data=if mesh.geometry.morph_attributes.is_empty(){&mesh.geometry}else{baked=mesh.baked_geometry().map_err(|_|StudioError::InvalidScene)?;&baked};
+    let primitives=prepare_typed_primitives(data)?;
+    collect_prepared_typed(&primitives,&mesh.materials,override_material,Color::WHITE,world,triangles,mesh.cast_shadow,mesh.receive_shadow)
+}
+fn collect_typed_instanced(mesh:&crate::TypedInstancedMesh,world:Affine,triangles:&mut Vec<Triangle>,override_material:Option<&MeshStandardMaterial>)->Result<(),StudioError>{
+    if mesh.instances.len()>100_000||mesh.materials.is_empty()||mesh.materials.len()>4096{return Err(StudioError::TooLarge);}
+    let targets=mesh.geometry.morph_target_count();let mut rest=None;let mut morph_work=0usize;
+    let mut pose_cost=mesh.geometry.index.as_ref().map_or(0,Vec::len);
+    for a in mesh.geometry.attributes.values().chain(mesh.geometry.morph_attributes.values().flatten()){
+        pose_cost=pose_cost.checked_add(a.count().checked_mul(a.item_size()).ok_or(StudioError::TooLarge)?).ok_or(StudioError::TooLarge)?;
+    }
+    for (id,instance) in mesh.instances.iter().enumerate(){
+        if !instance.visible{continue;}
+        let tint=mesh.get_color_at(id).map_err(|_|StudioError::InvalidScene)?;
+        let transform=world.child(instance)?;let cast=mesh.cast_shadow||instance.cast_shadow;let receive=mesh.receive_shadow||instance.receive_shadow;
+        let weights=mesh.morph_weights.get(&id);
+        if weights.is_some_and(|w|w.len()!=targets||w.iter().any(|v|!v.is_finite())){return Err(StudioError::InvalidScene);}
+        if let Some(weights)=weights.filter(|w|w.iter().any(|v|*v!=0.0)){
+            morph_work=morph_work.checked_add(pose_cost).filter(|&n|n<=32_000_000).ok_or(StudioError::TooLarge)?;
+            let baked=mesh.geometry.bake_morphs(weights).map_err(|_|StudioError::InvalidScene)?;
+            let primitives=prepare_typed_primitives(&baked)?;
+            collect_prepared_typed(&primitives,&mesh.materials,override_material,tint,transform,triangles,cast,receive)?;
+        }else{
+            if rest.is_none(){rest=Some(prepare_typed_primitives(&mesh.geometry)?);}
+            collect_prepared_typed(rest.as_ref().ok_or(StudioError::InvalidScene)?,&mesh.materials,override_material,tint,transform,triangles,cast,receive)?;
+        }
     }
     Ok(())
 }
@@ -752,6 +793,7 @@ fn collect(
             }
         }
         Node::Additional(extra) => match extra.as_ref() {
+            crate::AdditionalObject::TypedInstanced(m)=>{if m.layers.test(camera_layers){collect_typed_instanced(m,world,triangles,override_material)?;}},
             crate::AdditionalObject::TypedMesh(m)=>{if m.layers.test(camera_layers){
                 collect_typed_mesh(m,world,triangles,override_material)?;
             }},
@@ -2712,6 +2754,7 @@ pub fn inspect_studio(scene: &Scene) -> Result<StudioReport, StudioError> {
                 }
             }
             Node::Additional(extra)=>match extra.as_ref(){
+                crate::AdditionalObject::TypedInstanced(m)=>{let group=m.to_group().map_err(|_|StudioError::UnsupportedFeature("typed instance topology expansion"))?;for child in &group.children{visit(child,world,depth+1,out)?;}},
                 crate::AdditionalObject::TypedMesh(m)=>{let group=m.to_group().map_err(|_|StudioError::UnsupportedFeature("typed mesh legacy topology"))?;for child in &group.children{visit(child,world,depth+1,out)?;}}
                 crate::AdditionalObject::MultiMesh(m)=>{for p in &m.primitives{mesh(&p.geometry,p.geometry.topology_report()?,world,out)?;}}
                 crate::AdditionalObject::Lod(lod)=>{if let Some(child)=lod.selected(){visit(child,world,depth+1,out)?;}}

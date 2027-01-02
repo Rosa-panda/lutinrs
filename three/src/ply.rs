@@ -712,6 +712,16 @@ impl PlySceneCollector<'_>{
                 self.append(Self::legacy(&m.geometry)?,world.multiplied(instance.local_matrix().map_err(|_|PLYError::InvalidValue)?),false,m.instance_colors.get(&i).copied())?;
             },
             Node::Additional(a)=>match a.as_ref(){
+                AdditionalObject::TypedInstanced(m)=>{
+                    if m.instances.len()>100_000{return Err(PLYError::Limit);}
+                    for(i,instance)in m.instances.iter().enumerate(){
+                        if self.options.only_visible&&!instance.visible{continue;}
+                        if self.parts.len()>=1024{return Err(PLYError::Limit);}
+                        let weights=m.get_morph_at(i).map_err(|_|PLYError::InvalidValue)?;
+                        let g=if m.geometry.morph_attributes.is_empty(){(*m.geometry).clone()}else{crate::compute_morphed_attributes(&m.geometry,&weights).map_err(typed_error)?};
+                        self.append(g,world.multiplied(instance.local_matrix().map_err(|_|PLYError::InvalidValue)?),false,Some(m.get_color_at(i).map_err(|_|PLYError::InvalidValue)?))?;
+                    }
+                },
                 AdditionalObject::TypedMesh(m)=>{let g=if m.geometry.morph_attributes.is_empty(){m.geometry.clone()}else{crate::compute_morphed_attributes(&m.geometry,&m.morph_weights).map_err(typed_error)?};self.append(g,world,false,None)?;},
                 AdditionalObject::MultiMesh(m)=>for p in &m.primitives{self.append(Self::legacy(&p.geometry)?,world,false,None)?;},
                 AdditionalObject::Batched(b)=>for instance in b.instances.iter().flatten(){
@@ -722,7 +732,12 @@ impl PlySceneCollector<'_>{
                 AdditionalObject::Points(p)=>{
                     p.geometry.validate().map_err(|_|PLYError::InvalidValue)?;let mut g=crate::BufferGeometryData::new();
                     g.set_attribute("position",crate::BufferAttribute::new(p.geometry.positions.iter().flat_map(|p|p.to_array().map(f64::from)).collect(),3,false).map_err(typed_error)?).map_err(typed_error)?;
-                    if !p.geometry.colors.is_empty(){g.set_attribute("color",crate::BufferAttribute::new(p.geometry.colors.iter().flat_map(|c|c.to_array().map(f64::from)).collect(),3,false).map_err(typed_error)?).map_err(typed_error)?;}
+                    p.validate_vertex_alpha().map_err(|_|PLYError::InvalidValue)?;p.validate_uvs().map_err(|_|PLYError::InvalidValue)?;
+                    if !p.vertex_alpha.is_empty(){
+                        let rgba=p.vertex_alpha.iter().enumerate().flat_map(|(i,&a)|{let [r,g,b]=p.geometry.colors.get(i).copied().unwrap_or(Color::WHITE).to_array();[r,g,b,a].map(f64::from)}).collect();
+                        g.set_attribute("color",crate::BufferAttribute::new(rgba,4,false).map_err(typed_error)?).map_err(typed_error)?;
+                    }else if !p.geometry.colors.is_empty(){g.set_attribute("color",crate::BufferAttribute::new(p.geometry.colors.iter().flat_map(|c|c.to_array().map(f64::from)).collect(),3,false).map_err(typed_error)?).map_err(typed_error)?;}
+                    if !p.uvs.is_empty(){g.set_attribute("uv",crate::BufferAttribute::new(p.uvs.iter().flat_map(|uv|uv.to_array().map(f64::from)).collect(),2,false).map_err(typed_error)?).map_err(typed_error)?;}
                     self.append(g,world,true,None)?;
                 },
                 AdditionalObject::Lod(_)=>return Err(PLYError::Unsupported),

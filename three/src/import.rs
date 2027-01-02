@@ -974,20 +974,27 @@ impl<'a> Reader<'a> {
             let a=v.array()?;if a.len()>256{return Err(ImportError::TooLarge);}
             a.iter().map(|v|{let s=v.string()?;if s.is_empty()||s.len()>4096{return Err(ImportError::InvalidAttribute);}Ok(s.to_owned())}).collect()
         }).transpose()?;
+        let mut typed=false;for p in primitives{typed|=self.needs_typed(p)?;}
+        if children.is_empty()&&(typed||primitives.len()>1)&&weights.is_none()&&names.is_none()&&primitives.iter().all(|p|p.get("targets").is_none()){
+            match self.shared_typed_batch_geometry(primitives){
+                Ok((geometry,materials))=>{
+                    self.account(matrices.len(),std::mem::size_of::<Object3D>())?;
+                    let mut batch=crate::TypedInstancedMesh::new(std::sync::Arc::new(geometry),materials,matrices.len()).map_err(|_|ImportError::InvalidAttribute)?;
+                    batch.object=obj;for(i,m)in matrices.into_iter().enumerate(){batch.set_matrix_at(i,m).map_err(|_|ImportError::InvalidAttribute)?;}return Ok(batch.into());
+                },
+                Err(ImportError::UnsupportedFeature(reason)) if matches!(reason.as_str(),"compact typed instance non-triangle-list primitive"|"compact typed instance different color accessors"|"compact typed instance distinct vertex layouts")=>{},
+                Err(e)=>return Err(e),
+            }
+        }
         let mut group=Group::new();
         for primitive in primitives{
             if !matches!(uint(primitive,"mode",4)?,4|5|6){return Err(ImportError::UnsupportedFeature("instanced nontriangle primitive".into()));}
             if self.needs_typed(primitive)?{
-                // Current typed geometry has no direct Node instancing variant.
-                // Keep all authored channels and explicitly bounded expansion;
-                // refuse huge expansion instead of silently dropping attributes.
+                // Retain each distinct typed primitive as a native shared
+                // batch rather than cloning its vertex attributes per instance.
                 let (geometry,material)=self.typed_geometry(primitive)?;
-                let mut scalars=geometry.index.as_ref().map_or(0,Vec::len);
-                for a in geometry.attributes.values().chain(geometry.morph_attributes.values().flatten()){
-                    scalars=scalars.checked_add(a.count().checked_mul(a.item_size()).ok_or(ImportError::TooLarge)?).ok_or(ImportError::TooLarge)?;
-                }
-                self.account(matrices.len(),scalars.checked_mul(8).ok_or(ImportError::TooLarge)?)?;
-                self.account(matrices.len(),std::mem::size_of::<Object3D>()+std::mem::size_of::<MeshStandardMaterial>())?;
+                self.account(matrices.len(),std::mem::size_of::<Object3D>())?;
+                if let Some(w)=&weights{self.account(matrices.len(),w.len().checked_mul(4).ok_or(ImportError::TooLarge)?)?;}
                 let mut batch=crate::TypedInstancedMesh::new(std::sync::Arc::new(geometry),vec![material],matrices.len()).map_err(|_|ImportError::InvalidAttribute)?;
                 if let Some(names)=&names{
                     if names.len()!=batch.geometry.morph_target_count()||names.iter().collect::<std::collections::BTreeSet<_>>().len()!=names.len(){return Err(ImportError::InvalidAttribute);}
@@ -997,9 +1004,8 @@ impl<'a> Reader<'a> {
                     batch.set_matrix_at(i,m).map_err(|_|ImportError::InvalidAttribute)?;
                     if let Some(weights)=&weights{batch.set_morph_at(i,weights).map_err(|_|ImportError::InvalidAttribute)?;}
                 }
-                let mut expanded=batch.to_group().map_err(|_|ImportError::TooLarge)?;
-                expanded.name=name(mesh)?;
-                group.add(expanded);
+                if primitives.len()==1&&children.is_empty(){batch.object=obj;return Ok(batch.into());}
+                batch.name=name(mesh)?;group.add(batch);
             }else{
                 if weights.as_ref().is_some_and(|v|!v.is_empty())||names.as_ref().is_some_and(|v|!v.is_empty()){return Err(ImportError::InvalidAttribute);}
                 let (geometry,material)=self.geometry(primitive)?;

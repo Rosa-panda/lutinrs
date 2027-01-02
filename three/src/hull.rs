@@ -172,6 +172,14 @@ fn collect(node:&Node,parent:Matrix4,depth:usize,out:&mut Vec<Vector3>)->Result<
             append(&m.geometry.positions,world.multiplied(instance.local_matrix().map_err(|_|ConvexError::Precision)?),out)?;
         },
         Node::Additional(a)=>match &**a{
+            AdditionalObject::TypedInstanced(m)=>{
+                if m.instances.len()>100_000{return Err(ConvexError::Limit);}
+                m.geometry.validate()?;let attr=m.geometry.get_attribute("position").ok_or(ConvexError::InvalidParameter)?;
+                if attr.count().checked_mul(m.instances.len()).and_then(|n|n.checked_add(out.len())).is_none_or(|n|n>MAX_POINTS){return Err(ConvexError::Limit);}
+                let mut positions=Vec::with_capacity(attr.count());
+                for i in 0..attr.count(){positions.push(vec3([attr.get_component(i,0)?,attr.get_component(i,1)?,attr.get_component(i,2)?])?);}
+                for instance in &m.instances{append(&positions,world.multiplied(instance.local_matrix().map_err(|_|ConvexError::Precision)?),out)?;}
+            },
             AdditionalObject::TypedMesh(m)=>{
                 m.geometry.validate()?;let attr=m.geometry.get_attribute("position").ok_or(ConvexError::InvalidParameter)?;
                 if out.len().checked_add(attr.count()).filter(|&n|n<=MAX_POINTS).is_none(){return Err(ConvexError::Limit);}

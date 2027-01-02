@@ -484,10 +484,10 @@ impl ClippingGroup{
 impl From<ClippingGroup> for Node{fn from(v:ClippingGroup)->Node{Node::Additional(Box::new(AdditionalObject::Clipping(v)))}}
 
 #[derive(Clone,Debug,PartialEq)]
-pub enum AdditionalObject{TypedMesh(TypedMesh),MultiMesh(MultiMesh),Line(LineObject),LineSegments(LineObject),LineLoop(LineObject),Points(Points),Sprite(Sprite),Lod(Lod),Batched(BatchedMesh),Clipping(ClippingGroup)}
+pub enum AdditionalObject{TypedMesh(TypedMesh),TypedInstanced(TypedInstancedMesh),MultiMesh(MultiMesh),Line(LineObject),LineSegments(LineObject),LineLoop(LineObject),Points(Points),Sprite(Sprite),Lod(Lod),Batched(BatchedMesh),Clipping(ClippingGroup)}
 impl AdditionalObject{
-    pub fn object(&self)->&Object3D{match self{Self::TypedMesh(v)=>&v.object,Self::MultiMesh(v)=>&v.object,Self::Line(v)|Self::LineSegments(v)|Self::LineLoop(v)=>&v.object,Self::Points(v)=>&v.object,Self::Sprite(v)=>&v.object,Self::Lod(v)=>&v.object,Self::Batched(v)=>&v.object,Self::Clipping(v)=>&v.object}}
-    pub fn object_mut(&mut self)->&mut Object3D{match self{Self::TypedMesh(v)=>&mut v.object,Self::MultiMesh(v)=>&mut v.object,Self::Line(v)|Self::LineSegments(v)|Self::LineLoop(v)=>&mut v.object,Self::Points(v)=>&mut v.object,Self::Sprite(v)=>&mut v.object,Self::Lod(v)=>&mut v.object,Self::Batched(v)=>&mut v.object,Self::Clipping(v)=>&mut v.object}}
+    pub fn object(&self)->&Object3D{match self{Self::TypedMesh(v)=>&v.object,Self::TypedInstanced(v)=>&v.object,Self::MultiMesh(v)=>&v.object,Self::Line(v)|Self::LineSegments(v)|Self::LineLoop(v)=>&v.object,Self::Points(v)=>&v.object,Self::Sprite(v)=>&v.object,Self::Lod(v)=>&v.object,Self::Batched(v)=>&v.object,Self::Clipping(v)=>&v.object}}
+    pub fn object_mut(&mut self)->&mut Object3D{match self{Self::TypedMesh(v)=>&mut v.object,Self::TypedInstanced(v)=>&mut v.object,Self::MultiMesh(v)=>&mut v.object,Self::Line(v)|Self::LineSegments(v)|Self::LineLoop(v)=>&mut v.object,Self::Points(v)=>&mut v.object,Self::Sprite(v)=>&mut v.object,Self::Lod(v)=>&mut v.object,Self::Batched(v)=>&mut v.object,Self::Clipping(v)=>&mut v.object}}
 }
 
 /// One logical mesh node with multiple independently indexed triangle
@@ -753,3 +753,4 @@ impl TypedInstancedMesh{
 }
 impl Deref for TypedInstancedMesh{type Target=Object3D;fn deref(&self)->&Object3D{&self.object}}
 impl DerefMut for TypedInstancedMesh{fn deref_mut(&mut self)->&mut Object3D{&mut self.object}}
+impl From<TypedInstancedMesh> for Node{fn from(v:TypedInstancedMesh)->Node{Node::Additional(Box::new(AdditionalObject::TypedInstanced(v)))}}

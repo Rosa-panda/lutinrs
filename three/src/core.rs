@@ -221,22 +221,7 @@ impl Raycaster{
         if self.visible_only&&!mesh.visible||!self.layers.test(mesh.layers){return Ok(Vec::new());}
         let world=parent.multiplied(mesh.object.local_matrix()?);
         let mut q=Query{caster:self,hits:Vec::new(),triangles:0,mesh_checks:0,geometry_work:0,recursive:false};
-        let mut rest=None;let targets=mesh.geometry.morph_target_count();let path=NodePath(vec![0]);
-        for (id,instance) in mesh.instances.iter().enumerate(){
-            if self.visible_only&&!instance.visible{continue;}
-            let transform=world.multiplied(instance.local_matrix()?);
-            let weights=mesh.morph_weights.get(&id);
-            if weights.is_some_and(|w|w.len()!=targets||w.iter().any(|v|!v.is_finite())){return Err(RaycastError::UnsupportedFeature("invalid instance morph weights"));}
-            if let Some(weights)=weights.filter(|w|w.iter().any(|v|*v!=0.0)){
-                q.charge_typed_geometry(&mesh.geometry)?;
-                let baked=mesh.geometry.bake_morphs(weights).map_err(|_|RaycastError::UnsupportedFeature("invalid instance morph pose"))?;
-                let prepared=q.prepare_typed_geometry(&baked)?;
-                q.intersect_typed_prepared(&prepared,&mesh.materials,transform,&mesh.name,&path,Some(id))?;
-            }else{
-                if rest.is_none(){rest=Some(q.prepare_typed_geometry(&mesh.geometry)?);}
-                q.intersect_typed_prepared(rest.as_ref().ok_or(RaycastError::InvalidRay)?,&mesh.materials,transform,&mesh.name,&path,Some(id))?;
-            }
-        }
+        q.typed_instanced_mesh(mesh,world,&NodePath(vec![0]))?;
         Ok(q.into_sorted_hits())
     }
 }
@@ -266,6 +251,7 @@ impl Query<'_>{
                 crate::AdditionalObject::TypedMesh(m) if self.caster.layers.test(o.layers)=>{
                     self.typed_mesh(m,world,path)?;
                 }
+                crate::AdditionalObject::TypedInstanced(m) if self.caster.layers.test(o.layers)=>self.typed_instanced_mesh(m,world,path)?,
                 crate::AdditionalObject::MultiMesh(m) if self.caster.layers.test(o.layers)=>{
                     for (i,p) in m.primitives.iter().enumerate(){let start=self.hits.len();self.mesh(&p.geometry,&p.material,world,&m.name,path,None)?;for hit in &mut self.hits[start..]{hit.primitive_id=Some(i);}}
                 }
@@ -345,6 +331,26 @@ impl Query<'_>{
         let mut mat=sprite.material.clone();mat.double_sided=true;
         let start=self.hits.len();self.mesh(&g,&mat,Matrix4::new(),&sprite.name,path,None)?;
         if self.hits.len()>start+1{self.hits[start..].sort_by(|a,b|a.distance.total_cmp(&b.distance));self.hits.truncate(start+1);}
+        Ok(())
+    }
+    fn typed_instanced_mesh(&mut self,mesh:&crate::TypedInstancedMesh,world:Matrix4,path:&NodePath)->Result<(),RaycastError>{
+        if mesh.instances.len()>100_000||mesh.materials.is_empty()||mesh.materials.len()>4096{return Err(RaycastError::TooLarge);}
+        let mut rest=None;let targets=mesh.geometry.morph_target_count();
+        for (id,instance) in mesh.instances.iter().enumerate(){
+            if self.caster.visible_only&&!instance.visible{continue;}
+            let transform=world.multiplied(instance.local_matrix()?);
+            let weights=mesh.morph_weights.get(&id);
+            if weights.is_some_and(|w|w.len()!=targets||w.iter().any(|v|!v.is_finite())){return Err(RaycastError::UnsupportedFeature("invalid instance morph weights"));}
+            if let Some(weights)=weights.filter(|w|w.iter().any(|v|*v!=0.0)){
+                self.charge_typed_geometry(&mesh.geometry)?;
+                let baked=mesh.geometry.bake_morphs(weights).map_err(|_|RaycastError::UnsupportedFeature("invalid instance morph pose"))?;
+                let prepared=self.prepare_typed_geometry(&baked)?;
+                self.intersect_typed_prepared(&prepared,&mesh.materials,transform,&mesh.name,path,Some(id))?;
+            }else{
+                if rest.is_none(){rest=Some(self.prepare_typed_geometry(&mesh.geometry)?);}
+                self.intersect_typed_prepared(rest.as_ref().ok_or(RaycastError::InvalidRay)?,&mesh.materials,transform,&mesh.name,path,Some(id))?;
+            }
+        }
         Ok(())
     }
     fn typed_mesh(&mut self,m:&crate::TypedMesh,world:Matrix4,path:&NodePath)->Result<(),RaycastError>{
@@ -495,6 +501,33 @@ fn node_bounds(node:&Node,parent:Matrix4,precise:bool,visible:bool,depth:usize,b
         },
         Node::Additional(a)=>match a.as_ref(){
             crate::AdditionalObject::MultiMesh(m)=>for p in &m.primitives{position_bounds(&p.geometry.positions,world,precise,budget,out)?;},
+            crate::AdditionalObject::TypedInstanced(m)=>{
+                if m.instances.len()>100_000{return Err(MathError::InvalidParameter);}
+                m.geometry.validate().map_err(|_|MathError::InvalidParameter)?;
+                let n=m.geometry.vertex_count().map_err(|_|MathError::InvalidParameter)?;let targets=m.geometry.morph_target_count();
+                let mut rest_box=None;
+                for(id,instance)in m.instances.iter().enumerate(){
+                    if visible&&!instance.visible{continue;}
+                    let transform=world.multiplied(instance.local_matrix()?);
+                    let weights=m.morph_weights.get(&id);
+                    if weights.is_some_and(|w|w.len()!=targets||w.iter().any(|v|!v.is_finite())){return Err(MathError::InvalidParameter);}
+                    let posed=weights.filter(|w|w.iter().any(|v|*v!=0.0));
+                    if !precise&&posed.is_none(){
+                        let b=if let Some(b)=rest_box{b}else{
+                            *budget=budget.checked_add(n).filter(|&n|n<=8_000_000).ok_or(MathError::InvalidParameter)?;
+                            let b=m.geometry.compute_bounding_box().map_err(|_|MathError::InvalidParameter)?;rest_box=Some(b);b
+                        };
+                        out.union(b.transformed(transform)?);continue;
+                    }
+                    let cost=n.checked_mul(if posed.is_some(){targets+1}else{1}).ok_or(MathError::InvalidParameter)?;
+                    *budget=budget.checked_add(cost).filter(|&n|n<=8_000_000).ok_or(MathError::InvalidParameter)?;
+                    let baked;let data=if let Some(weights)=posed{baked=m.geometry.bake_morphs(weights).map_err(|_|MathError::InvalidParameter)?;&baked}else{m.geometry.as_ref()};
+                    if precise{
+                        let a=data.get_attribute("position").ok_or(MathError::InvalidParameter)?;
+                        for i in 0..n{let p=Vector3::from_buffer_attribute(a,i)?;out.expand_by_point(transform.transform_point(p)?);}
+                    }else{out.union(data.compute_bounding_box().map_err(|_|MathError::InvalidParameter)?.transformed(transform)?);}
+                }
+            },
             crate::AdditionalObject::TypedMesh(m)=>{
                 let n=m.geometry.vertex_count().map_err(|_|MathError::InvalidParameter)?;let targets=m.geometry.morph_target_count();
                 let cost=n.checked_mul(targets+1).ok_or(MathError::InvalidParameter)?;*budget=budget.checked_add(cost).filter(|&n|n<=8_000_000).ok_or(MathError::InvalidParameter)?;

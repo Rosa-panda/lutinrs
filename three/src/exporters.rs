@@ -37,6 +37,7 @@ impl GLTFExporter{
         if options.only_visible{scene.traverse(|n,_|{if !n.object().visible{needs_copy=true;}match n{
             Node::Instanced(m) if m.instances.iter().any(|o|!o.visible)=>needs_copy=true,
             Node::Additional(a) if matches!(a.as_ref(),crate::AdditionalObject::Batched(m) if m.instances.iter().flatten().any(|i|!i.object.visible))=>needs_copy=true,
+            Node::Additional(a) if matches!(a.as_ref(),crate::AdditionalObject::TypedInstanced(m) if m.instances.iter().any(|i|!i.visible))=>needs_copy=true,
             _=>{}
         }});}
         if !needs_copy{return if options.binary{Ok(GltfOutput::Binary(crate::export_glb_with_options(scene,container)?))}else{Ok(GltfOutput::Json(crate::export_gltf_json_with_options(scene,&options.buffer_uri,container)?))};}
@@ -59,6 +60,17 @@ impl GLTFExporter{
                 Node::Additional(a)=>match a.as_mut(){
                     crate::AdditionalObject::MultiMesh(m)=>for p in &m.primitives{textures(&p.material,opt.max_texture_size)?;},
                     crate::AdditionalObject::TypedMesh(m)=>for p in &m.materials{textures(p,opt.max_texture_size)?;},
+                    crate::AdditionalObject::TypedInstanced(m)=>{
+                        for p in &m.materials{textures(p,opt.max_texture_size)?;}
+                        if opt.only_visible{
+                            let mut colors=std::mem::take(&mut m.instance_colors);let mut weights=std::mem::take(&mut m.morph_weights);
+                            for (old,instance) in std::mem::take(&mut m.instances).into_iter().enumerate(){if instance.visible{
+                                let id=m.instances.len();m.instances.push(instance);
+                                if let Some(c)=colors.remove(&old){m.instance_colors.insert(id,c);}if let Some(w)=weights.remove(&old){m.morph_weights.insert(id,w);}
+                            }}
+                        }
+                        for instance in &mut m.instances{normalize(instance,opt.trs)?;}
+                    },
                     crate::AdditionalObject::Batched(m)=>{textures(&m.material,opt.max_texture_size)?;for x in &mut m.instances{if let Some(v)=x{if opt.only_visible&&!v.object.visible{*x=None;continue;}normalize(&mut v.object,opt.trs)?;}}}
                     crate::AdditionalObject::Lod(_)=>return Err(AssetExportError::Unsupported("LOD export semantics")),
                     crate::AdditionalObject::Line(l)|crate::AdditionalObject::LineLoop(l)|crate::AdditionalObject::LineSegments(l)=>textures(&l.material,opt.max_texture_size)?,

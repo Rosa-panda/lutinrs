@@ -746,39 +746,69 @@ impl Writer {
     /// clone; standard extension carries TRS only, not per-instance authoring
     /// metadata, colors, visibility or morph weights.
     fn typed_instanced_node(&mut self,m:&crate::TypedInstancedMesh)->Result<usize,ExportError>{
+        let index=self.reserve_node(0)?;
+        let extra=self.compact_typed_instances(m)?.ok_or(ExportError::UnsupportedFeature("typed compact instance pose/metadata"))?;
+        self.store_node(index,&m.object,&extra)?;Ok(index)
+    }
+    fn compact_typed_instances(&mut self,m:&crate::TypedInstancedMesh)->Result<Option<String>,ExportError>{
         let count=m.instances.len();
-        if count==0||count>100_000||m.materials.is_empty()||m.materials.len()>4096{return Err(ExportError::TooLarge);}
+        if count==0{return Ok(None);}if count>100_000||m.materials.is_empty()||m.materials.len()>4096{return Err(ExportError::TooLarge);}
         if !m.geometry.morph_attributes.is_empty()||!m.morph_weights.is_empty()||!m.instance_colors.is_empty(){
-            return Err(ExportError::UnsupportedFeature("typed compact instancing with morph targets or instance colors"));
+            return Ok(None);
         }
         let mut translations=Vec::with_capacity(count);let mut rotations=Vec::with_capacity(count);let mut scales=Vec::with_capacity(count);
         for o in &m.instances{
             if !o.name.is_empty()||!o.visible||o.render_order!=0||o.up!=crate::Vector3::Y||!o.user_data.is_empty()||
                 (o.layers!=crate::Layers::default()&&o.layers!=m.layers)||o.cast_shadow&&!m.cast_shadow||o.receive_shadow&&!m.receive_shadow{
-                return Err(ExportError::UnsupportedFeature("typed compact instance metadata"));
+                return Ok(None);
             }
             let matrix=o.local_matrix().map_err(|_|ExportError::InvalidTransform)?;
             let (p,q,scale)=if o.matrix_auto_update{
                 (if o.pivot.is_some(){o.effective_position().map_err(|_|ExportError::InvalidTransform)?}else{o.position},Quaternion::from_euler(o.rotation),o.scale)
             }else{
-                let (p,q,scale)=matrix.decompose().map_err(|_|ExportError::InvalidTransform)?;
+                let Ok((p,q,scale))=matrix.decompose()else{return Ok(None);};
                 let reconstructed=crate::Matrix4::from_trs(p,q,scale);let e=matrix.elements;
                 if e[3]!=0.0||e[7]!=0.0||e[11]!=0.0||e[15]!=1.0||
                     e.iter().zip(reconstructed.elements).any(|(&a,b)|(a-b).abs()>1e-6*a.abs().max(b.abs()).max(1.0)){
-                    return Err(ExportError::UnsupportedFeature("typed compact instance non-TRS matrix"));
+                    return Ok(None);
                 }(p,q,scale)
             };
             if !p.is_finite()||!scale.is_finite()||q.to_array().iter().any(|v|!v.is_finite()){return Err(ExportError::InvalidTransform);}
             translations.push(p.to_array());rotations.push(q.to_array());scales.push(scale.to_array());
         }
-        let index=self.reserve_node(0)?;
         let mesh=self.typed_mesh_data(&m.name,&m.geometry,&m.materials,&[],&[])?;
         let t=self.floats(translations.into_iter(),count,"VEC3",None)?;
         let r=self.floats(rotations.into_iter(),count,"VEC4",None)?;
         let s=self.floats(scales.into_iter(),count,"VEC3",None)?;
         self.gpu_instances_used=true;
         let extra=format!(",\"mesh\":{mesh},\"extensions\":{{\"EXT_mesh_gpu_instancing\":{{\"attributes\":{{\"TRANSLATION\":{t},\"ROTATION\":{r},\"SCALE\":{s}}}}}}}");
-        self.store_node(index,&m.object,&extra)?;Ok(index)
+        Ok(Some(extra))
+    }
+    /// Ordinary node expansion (when compact EXT is disabled or cannot
+    /// represent authored per-instance state), with one mesh per shared
+    /// material tint. Node-level morph weights avoid duplicating geometry
+    /// for different poses. No TypedMesh or Group attribute clones.
+    fn typed_instance_children(&mut self,m:&crate::TypedInstancedMesh,depth:usize)->Result<String,ExportError>{
+        if m.instances.len()>100_000||m.materials.is_empty()||m.materials.len()>4096{return Err(ExportError::TooLarge);}
+        if m.instances.is_empty(){return Ok(String::new());}
+        let targets=m.geometry.morph_target_count();let base_weights=vec![0.0;targets];
+        let mut meshes=std::collections::BTreeMap::<[u32;3],usize>::new();let mut children=Vec::with_capacity(m.instances.len());
+        for(id,instance)in m.instances.iter().enumerate(){
+            let tint=m.get_color_at(id).map_err(|_|ExportError::InvalidMaterial)?;let key=tint.to_array().map(f32::to_bits);
+            let mesh=if let Some(&mesh)=meshes.get(&key){mesh}else{
+                let mut materials=m.materials.clone();
+                for mat in &mut materials{mat.color=Color::linear(mat.color.r*tint.r,mat.color.g*tint.g,mat.color.b*tint.b);}
+                let mesh=self.typed_mesh_data(&m.name,&m.geometry,&materials,&base_weights,&m.morph_target_names)?;
+                meshes.insert(key,mesh);mesh
+            };
+            let mut child=instance.clone();child.layers=m.layers;child.cast_shadow|=m.cast_shadow;child.receive_shadow|=m.receive_shadow;
+            let weights=m.get_morph_at(id).map_err(|_|ExportError::InvalidAttribute)?;
+            let mut extra=format!(",\"mesh\":{mesh}");
+            if !weights.is_empty(){extra.push_str(&format!(",\"weights\":{}",nums(&weights)));}
+            let index=self.reserve_node(depth+1)?;
+            self.store_node(index,&child,&extra)?;children.push(index);
+        }
+        Ok(format!(",\"children\":{}",ids(&children)))
     }
     fn node(&mut self, n: &Node, depth: usize) -> Result<usize, ExportError> {
         let i = self.reserve_node(depth)?;
@@ -807,6 +837,10 @@ impl Writer {
                 }
             }
             Node::Additional(a) => match a.as_ref() {
+                crate::AdditionalObject::TypedInstanced(m)=>{
+                    let compact=if self.gpu_instances{self.compact_typed_instances(m)?}else{None};
+                    if let Some(extra)=compact{extra}else{self.typed_instance_children(m,depth)?}
+                },
                 crate::AdditionalObject::TypedMesh(m)=>format!(",\"mesh\":{}",self.typed_mesh(&m.name,m)?),
                 crate::AdditionalObject::MultiMesh(m)=>format!(",\"mesh\":{}",self.multi_mesh(&m.name,m)?),
                 crate::AdditionalObject::Batched(batch) => {
