@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+mod cameras;
 mod geometry;
 mod glb;
 mod import;
@@ -20,6 +21,7 @@ mod sdf;
 mod shape;
 mod studio;
 
+pub use cameras::{ArrayCamera, Camera, CameraNode, CubeCamera, OrthographicCamera, PerspectiveCamera, StereoCamera, ViewOffset};
 pub use geometry::{Bounds, BufferGeometry, GeometryError, GeometryReport};
 pub use glb::{export_glb, ExportError};
 pub use import::{import_glb, ImportError};

@@ -1,7 +1,7 @@
 //! Bounded GLB 2.0 reader for the crate's static triangle subset.
 use crate::{
     json::{self, Json},
-    BufferGeometry, Color, Euler, GeometryError, Group, Light, LightKind, Mesh, MeshStandardMaterial, Node, Object3D,
+    BufferGeometry, Color, Euler, GeometryError, Group, Light, LightKind, Mesh, MeshStandardMaterial, Node, Object3D, OrthographicCamera, PerspectiveCamera,
     Quaternion, Scene, Vector2, Vector3,
 };
 use std::{error::Error, fmt};
@@ -117,7 +117,7 @@ fn euler(rotation: [f32; 4]) -> Result<Euler, ImportError> {
 }
 fn object(j: &Json) -> Result<Object3D, ImportError> {
     j.object()?;
-    require_absent(j, &["matrix", "camera", "skin", "weights"])?;
+    require_absent(j, &["matrix", "skin", "weights"])?;
     Ok(Object3D {
         name: name(j)?,
         position: v3(vector(j, "translation", [0.0; 3])?),
@@ -514,6 +514,30 @@ impl<'a> Reader<'a> {
             }
             return Ok(Node::Light(light));
         }
+        if let Some(index) = node.get("camera") {
+            if !children.is_empty() || node.get("mesh").is_some() {
+                return Err(ImportError::UnsupportedFeature("camera with children or mesh".into()));
+            }
+            let c = array(doc, "cameras")?.get(index.uint()?).ok_or(ImportError::InvalidReference)?;
+            return match required(c, "type")?.string()? {
+                "perspective" => {
+                    let p = required(c, "perspective")?;
+                    let yfov = number(required(p, "yfov")?)?;
+                    let near = number(required(p, "znear")?)?;
+                    let far = p.get("zfar").ok_or_else(|| ImportError::UnsupportedFeature("infinite camera far plane".into())).and_then(number)?;
+                    let mut camera = PerspectiveCamera::try_new(yfov.to_degrees(), float(p,"aspectRatio",1.0)?, near, far).map_err(|_|ImportError::InvalidAttribute)?;
+                    camera.camera.object=obj;Ok(camera.into())
+                }
+                "orthographic" => {
+                    let p=required(c,"orthographic")?;
+                    let x=number(required(p,"xmag")?)?;let y=number(required(p,"ymag")?)?;
+                    let near=number(required(p,"znear")?)?;let far=number(required(p,"zfar")?)?;
+                    let mut camera=OrthographicCamera::try_new(-x,x,y,-y,near,far).map_err(|_|ImportError::InvalidAttribute)?;
+                    camera.camera.object=obj;Ok(camera.into())
+                }
+                kind=>Err(ImportError::UnsupportedFeature(kind.to_owned())),
+            };
+        }
         let mut group = Group::new();
         if let Some(m) = node.get("mesh") {
             let mesh = array(doc, "meshes")?
@@ -583,7 +607,6 @@ pub fn import_glb(bytes: &[u8]) -> Result<Scene, ImportError> {
             "skins",
             "textures",
             "images",
-            "cameras",
         ],
     )?;
     if let Some(extensions) = doc.get("extensions") {

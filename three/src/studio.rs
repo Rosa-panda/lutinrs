@@ -257,7 +257,7 @@ fn collect(
             }
         }
         Node::Mesh(m) => collect_mesh(&m.geometry, &m.material, world, triangles)?,
-        Node::Light(_) => {},
+        Node::Light(_) | Node::Camera(_) => {},
         Node::Instanced(m) => {
             if m.instances.len() > 100_000
                 || m.instances
@@ -344,7 +344,7 @@ fn collect_lights(scene: &Scene) -> Result<Vec<WorldLight>, StudioError> {
                     direction,
                 });
             }
-            Node::Mesh(_) | Node::Instanced(_) => {}
+            Node::Mesh(_) | Node::Instanced(_) | Node::Camera(_) => {}
         }
         Ok(())
     }
@@ -1073,7 +1073,7 @@ pub fn inspect_studio(scene: &Scene) -> Result<StudioReport, StudioError> {
                 }
             }
             Node::Mesh(m) => mesh(&m.geometry, m.geometry.topology_report()?, world, out)?,
-            Node::Light(_) => {},
+            Node::Light(_) | Node::Camera(_) => {},
             Node::Instanced(m) => {
                 let report = m.geometry.topology_report()?;
                 for i in &m.instances {

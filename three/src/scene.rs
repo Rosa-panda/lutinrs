@@ -212,6 +212,7 @@ pub enum Node {
     Group(Group),
     Instanced(InstancedMesh),
     Light(crate::Light),
+    Camera(Box<crate::CameraNode>),
 }
 impl From<Mesh> for Node {
     fn from(node: Mesh) -> Self {
@@ -240,6 +241,7 @@ impl Node {
             Self::Group(n) => &n.object,
             Self::Instanced(n) => &n.object,
             Self::Light(n) => &n.object,
+            Self::Camera(n) => &n.camera().object,
         }
     }
     pub fn object_mut(&mut self) -> &mut Object3D {
@@ -248,6 +250,7 @@ impl Node {
             Self::Group(n) => &mut n.object,
             Self::Instanced(n) => &mut n.object,
             Self::Light(n) => &mut n.object,
+            Self::Camera(n) => &mut n.camera_mut().object,
         }
     }
     pub fn as_mesh_mut(&mut self) -> Option<&mut Mesh> {
@@ -267,6 +270,13 @@ impl Node {
     pub fn as_instanced_mut(&mut self) -> Option<&mut InstancedMesh> {
         if let Self::Instanced(n) = self {
             Some(n)
+        } else {
+            None
+        }
+    }
+    pub fn as_camera_mut(&mut self) -> Option<&mut crate::CameraNode> {
+        if let Self::Camera(camera) = self {
+            Some(camera)
         } else {
             None
         }

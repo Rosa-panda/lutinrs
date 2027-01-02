@@ -1,6 +1,6 @@
 //! glTF 2.0 binary export of the crate's static triangle scene subset.
 use crate::{
-    BufferGeometry, Euler, GeometryError, Light, LightKind, MeshStandardMaterial, Node, Object3D, Quaternion, Scene,
+    BufferGeometry, CameraNode, Euler, GeometryError, Light, LightKind, MeshStandardMaterial, Node, Object3D, Quaternion, Scene,
 };
 use std::{collections::HashMap, error::Error, fmt};
 
@@ -15,6 +15,8 @@ pub enum ExportError {
     InvalidMaterial,
     InvalidAttribute,
     InvalidLight,
+    InvalidCamera,
+    UnsupportedFeature(&'static str),
     TooLarge,
 }
 impl From<GeometryError> for ExportError {
@@ -82,6 +84,7 @@ struct Writer {
     emissive_strength: bool,
     clearcoat: bool,
     lights: Vec<String>,
+    cameras: Vec<String>,
 }
 impl Writer {
     fn check_bytes(&self, add: usize) -> Result<(), ExportError> {
@@ -367,6 +370,32 @@ impl Writer {
         );
         Ok((object, extra))
     }
+    fn camera(&mut self, camera: &CameraNode) -> Result<usize, ExportError> {
+        let json = match camera {
+            CameraNode::Perspective(c) => {
+                if c.view.is_some() || c.film_offset != 0.0 {
+                    return Err(ExportError::UnsupportedFeature("off-axis glTF camera"));
+                }
+                let mut checked = c.clone();
+                checked.update_projection_matrix().map_err(|_| ExportError::InvalidCamera)?;
+                format!("{{\"name\":{},\"type\":\"perspective\",\"perspective\":{{\"yfov\":{},\"aspectRatio\":{},\"znear\":{},\"zfar\":{}}}}}",
+                    quote(&c.name), c.effective_fov().to_radians(), c.aspect, c.near, c.far)
+            }
+            CameraNode::Orthographic(c) => {
+                if c.view.is_some() || (c.left+c.right).abs()>1e-6 || (c.top+c.bottom).abs()>1e-6 {
+                    return Err(ExportError::UnsupportedFeature("off-axis glTF camera"));
+                }
+                let mut checked = c.clone();
+                checked.update_projection_matrix().map_err(|_| ExportError::InvalidCamera)?;
+                format!("{{\"name\":{},\"type\":\"orthographic\",\"orthographic\":{{\"xmag\":{},\"ymag\":{},\"znear\":{},\"zfar\":{}}}}}",
+                    quote(&c.name),(c.right-c.left)/(2.0*c.zoom),(c.top-c.bottom)/(2.0*c.zoom),c.near,c.far)
+            }
+        };
+        let index=self.cameras.len();
+        self.account_json(json.len())?;
+        self.cameras.push(json);
+        Ok(index)
+    }
     fn node(&mut self, n: &Node, depth: usize) -> Result<usize, ExportError> {
         let i = self.reserve_node(depth)?;
         if let Node::Light(light) = n {
@@ -376,6 +405,7 @@ impl Writer {
         }
         let extra = match n {
             Node::Light(_) => unreachable!("handled above"),
+            Node::Camera(camera) => format!(",\"camera\":{}", self.camera(camera)?),
             Node::Mesh(m) => format!(
                 ",\"mesh\":{}",
                 self.mesh(&m.name, &m.geometry, &m.material)?
@@ -436,6 +466,7 @@ pub fn export_glb(scene: &Scene) -> Result<Vec<u8>, ExportError> {
     for (key, array) in [
         ("nodes", &w.nodes),
         ("meshes", &w.meshes),
+        ("cameras", &w.cameras),
         ("bufferViews", &w.views),
         ("accessors", &w.accessors),
     ] {
