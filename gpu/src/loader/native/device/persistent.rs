@@ -309,16 +309,17 @@ impl ShapedImage {
         let index = self.descriptor.subresource_index(mip, layer)?;
         let previous = self.layouts[index].get();
         let (stage, access) = match previous {
-            UNDEFINED if next == TRANSFER_DST => (1, 0),
+            UNDEFINED if matches!(next,TRANSFER_DST|DEPTH_ATTACHMENT) => (1,0),
             TRANSFER_DST => (TRANSFER_STAGE, TRANSFER_WRITE),
             TRANSFER_SRC => (TRANSFER_STAGE, TRANSFER_READ),
+            DEPTH_ATTACHMENT=>(DEPTH_STAGE,DEPTH_ACCESS),
             SHADER_READ => (SHADER_STAGE, SHADER_READ_ACCESS),
             _ => return Err(GpuError::InvalidDescriptor("uninitialized or unknown shaped image subresource")),
         };
         let extent = self.descriptor.extent().mip(mip)?;
         let image = self.image.as_ref().ok_or(GpuError::InvalidNativeHandle("shaped image"))?.handle;
         let barrier = ImageBarrier { s_type: 45, next: ptr::null(), src_access: access,
-            dst_access: match next { TRANSFER_SRC => TRANSFER_READ, SHADER_READ => SHADER_READ_ACCESS, _ => TRANSFER_WRITE },
+            dst_access: match next { TRANSFER_SRC => TRANSFER_READ, SHADER_READ => SHADER_READ_ACCESS, DEPTH_ATTACHMENT=>DEPTH_ACCESS, _ => TRANSFER_WRITE },
             old_layout: previous, new_layout: next, src_family: u32::MAX, dst_family: u32::MAX, image,
             range: ImageRange { aspect_mask: if self.descriptor.format().has_depth(){2}else{1}, base_mip: mip, mip_count: 1, base_layer: layer, layer_count: 1 } };
         let region = BufferImageCopy { buffer_offset: 0, row_length: 0, image_height: 0,
@@ -373,6 +374,33 @@ impl PersistentDevice {
         });
         for (index, _, _, _) in transitions { image.layouts[index].set(if completed.is_ok() { TRANSFER_DST } else { UNKNOWN }); }
         completed
+    }
+
+    pub(crate) fn clear_shaped_depth_layers(&self,targets:&[crate::native_device::PreparedShapedDepthClear<'_,ShapedImage>])->Result<(),GpuError>{
+        self.0.active()?;let library=&self.0.library;let barrier=direct_command!(library,c"vkCmdPipelineBarrier","vkCmdPipelineBarrier",PipelineBarrier);
+        let mut prepared=Vec::with_capacity(targets.len());
+        for &(image,descriptor,mip,layer,depth) in targets{
+            if !Rc::ptr_eq(&self.0,&image.context){return Err(GpuError::InvalidDescriptor("foreign depth image"));}
+            let e=descriptor.extent().mip(mip)?;let extent=crate::Extent2d::new(e.width(),e.height())?;let format=descriptor.format().depth_texture_format().ok_or(GpuError::InvalidDescriptor("not a depth-only image"))?;
+            let native=image.image.as_ref().ok_or(GpuError::InvalidNativeHandle("depth image"))?.handle;
+            let info=ViewInfo{s_type:15,next:ptr::null(),flags:0,image:native,view_type:1,format:offscreen::native_format(format),components:[0;4],range:ViewRange{aspect_mask:2,base_mip_level:mip,level_count:1,base_array_layer:layer,layer_count:1}};
+            let resource=create!(library,self.0.reference(),info,ViewInfo,c"vkCreateImageView","vkCreateImageView",c"vkDestroyImageView","vkDestroyImageView");
+            let view=Rc::new(ShapedView{resource:Some(resource),_parent:Rc::clone(image)});
+            let attachment=TextureDescriptor::new(extent,format,1,1,crate::TextureUsage::RENDER_ATTACHMENT)?;
+            let pass=Rc::new(offscreen::triangle::depth_clear_pass(library,self.0.reference(),attachment)?);
+            let view_handle=view.resource.as_ref().ok_or(GpuError::InvalidNativeHandle("depth image view"))?.handle;
+            let framebuffer=Rc::new(offscreen::triangle::graph_framebuffer(library,self.0.reference(),pass.handle,&[view_handle],extent)?);
+            let (index,stage,transition,_)=image.transfer_state(mip,layer,DEPTH_ATTACHMENT)?;
+            prepared.push((framebuffer,pass,view,image,index,stage,transition,extent,depth));
+        }
+        let session=CommandSession::begin(&self.0)?;
+        for (framebuffer,pass,_,_,_,stage,transition,extent,depth) in &prepared{
+            // SAFETY: distinct validated owned depth view and legal attachment layout.
+            unsafe{barrier(session.command,*stage,DEPTH_STAGE,0,0,ptr::null(),0,ptr::null(),1,(transition as *const ImageBarrier).cast())};
+            offscreen::triangle::record_depth_clear(library,session.command,pass.handle,framebuffer.handle,*extent,*depth,0)?;
+        }
+        let completed=session.finish(&self.0,||{for (framebuffer,pass,view,image,..) in &prepared{std::mem::forget(Rc::clone(framebuffer));std::mem::forget(Rc::clone(pass));std::mem::forget(Rc::clone(view));std::mem::forget(Rc::clone(image));}std::mem::forget(Rc::clone(&self.0));});
+        for (_,_,_,image,index,..) in prepared{image.layouts[index].set(if completed.is_ok(){DEPTH_ATTACHMENT}else{UNKNOWN});}completed
     }
 
     pub(crate) fn copy_texture_shaped_batch(&self,copies:&[crate::native_device::PreparedTextureImageCopy<'_,Rc<PersistentTexture>,Rc<ShapedImage>>])->Result<(),GpuError>{

@@ -555,3 +555,5 @@ RGBA8 SNORM also supports native typed storage-image map/zip and explicit format
 - Depth cube/depth cube-array view-relative dimension and mip-count queries now expose native width/height (and cube count, not face count, for cube arrays), checked constant mip bounds on the view. Existing native query instructions and Metal depth texture properties, no manual tests.
 
 - Shaped `copy_image_regions` admits exact depth16/depth32 full-mip/layer/face copies directly between depth arrays/cubes (including disjoint layers in one owned image), reusing bounded native batches. Depth requires full subresources, no partial copy, stencil, CPU bytes or overlap; Vulkan depth aspect and Metal native blit. No manual validation.
+
+- Shaped depth16/32 array/cube descriptors now opt into actual depth attachment usage; `clear_depth_image_layers` initializes up to 64 distinct selected mip/layers with native depth-only attachment clear passes in one submission, rather than intermediate 2D textures. Vulkan depth view/framebuffer/layout and Metal depth attachment level/slice. No stencil/host bytes or general direct shaped geometry draw yet. Source-only validation pending.

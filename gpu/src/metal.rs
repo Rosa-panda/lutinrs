@@ -611,7 +611,7 @@ mod native {
             send!(desc.ptr(), c"setStorageMode:", (), usize => STORAGE_PRIVATE);
             // No channel layout change is exposed. Apple does not require (and
             // advises against) PixelFormatView usage for linear/sRGB pairs.
-            let usage = if descriptor.usage().contains(ImageUsage::SAMPLED) { 1 } else { 0 };
+            let usage=(if descriptor.usage().contains(ImageUsage::SAMPLED){1}else{0}) | (if descriptor.usage().contains(ImageUsage::DEPTH_STENCIL_ATTACHMENT){4}else{0});
             send!(desc.ptr(), c"setUsage:", (), usize => usage);
             Owned::new(send!(self.0.device.ptr(), c"newTextureWithDescriptor:", Object, Object => desc.ptr()),
                 "newTextureWithDescriptor shaped image").map(|object| self.own(object))
@@ -673,6 +673,19 @@ mod native {
             }
             send!(blit.as_ptr(), c"endEncoding", ());
             self.complete(command, &[image, &staging])
+        }
+
+        pub(crate) fn clear_shaped_depth_layers(&self,targets:&[crate::native_device::PreparedShapedDepthClear<'_,PersistentResource>])->Result<(),GpuError>{
+            for &(image,_,_,_,_) in targets{self.same(image)?;}
+            let owners:Vec<_>=targets.iter().map(|target|target.0).collect();
+            let _pool=Pool::new()?;let class=class(c"MTLRenderPassDescriptor","MTLRenderPassDescriptor")?;let command=object(send!(self.0.queue.ptr(),c"commandBuffer",Object),"commandBuffer")?;
+            for &(image,_,mip,layer,depth) in targets{
+                let pass=object(send!(class,c"renderPassDescriptor",Object),"renderPassDescriptor")?;let attachment=object(send!(pass.as_ptr(),c"depthAttachment",Object),"depthAttachment")?;
+                send!(attachment.as_ptr(),c"setTexture:",(),Object=>image.ptr());send!(attachment.as_ptr(),c"setLevel:",(),usize=>mip as usize);send!(attachment.as_ptr(),c"setSlice:",(),usize=>layer as usize);
+                send!(attachment.as_ptr(),c"setLoadAction:",(),usize=>LOAD_CLEAR);send!(attachment.as_ptr(),c"setStoreAction:",(),usize=>STORE);send!(attachment.as_ptr(),c"setClearDepth:",(),f64=>f64::from(depth));
+                let encoder=object(send!(command.as_ptr(),c"renderCommandEncoderWithDescriptor:",Object,Object=>pass.as_ptr()),"depth image clear encoder")?;send!(encoder.as_ptr(),c"endEncoding",());
+            }
+            self.complete(command,&owners)
         }
 
         pub(crate) fn copy_texture_shaped_batch(&self,copies:&[crate::native_device::PreparedTextureImageCopy<'_,Rc<PersistentResource>,Rc<PersistentResource>>])->Result<(),GpuError>{

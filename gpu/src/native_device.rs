@@ -331,6 +331,10 @@ pub struct ColorRead<'a> { pub region: ColorRegion, pub output: &'a mut [u8] }
 pub struct ImageRead<'a> { pub region: crate::image::ImageRegion, pub output: &'a mut [u8] }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImageCopyRegion { pub source: crate::image::ImageRegion, pub destination: crate::image::ImageRegion }
+#[derive(Clone,Copy)]
+pub struct DepthImageClear<'a>{pub image:&'a NativeImage,pub mip:u32,pub layer:u32,pub depth:f32}
+#[cfg(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows"))]
+pub(crate) type PreparedShapedDepthClear<'a,I>=(&'a Rc<I>,crate::image::ImageDescriptor,u32,u32,f32);
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum TextureImageCopyDirection {TextureToImage,ImageToTexture}
@@ -1611,6 +1615,26 @@ impl NativeDevice {
     pub fn copy_image_region(&self, source: &NativeImage, source_region: crate::image::ImageRegion,
         destination: &NativeImage, destination_region: crate::image::ImageRegion) -> Result<(), GpuError> {
         self.copy_image_regions(source, destination, &[ImageCopyRegion { source: source_region, destination: destination_region }])
+    }
+
+    /// Initialize selected depth array/cube layers directly with native clear-only attachment passes.
+    pub fn clear_depth_image_layers(&self,clears:&[DepthImageClear<'_>])->Result<(),GpuError>{
+        if clears.is_empty()||clears.len()>64{return Err(GpuError::InvalidDescriptor("depth image clear requires 1..64 targets"));}
+        let mut accepted:Vec<(&NativeImage,usize)>=Vec::with_capacity(clears.len());
+        for c in clears{
+            self.require_backend(c.image.backend)?;let d=c.image.descriptor;
+            if d.format().depth_texture_format().is_none()||!d.usage().contains(crate::image::ImageUsage::DEPTH_STENCIL_ATTACHMENT)||!c.depth.is_finite()||!(0.0..=1.0).contains(&c.depth){return Err(GpuError::InvalidDescriptor("depth image clear requires depth-only attachment and normalized value"));}
+            let index=d.subresource_index(c.mip,c.layer)?;
+            if accepted.iter().any(|(image,prior)|Rc::ptr_eq(&image.initialized,&c.image.initialized)&&index==*prior){return Err(GpuError::InvalidDescriptor("depth image clear repeats a subresource"));}
+            accepted.push((c.image,index));
+        }
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        let result=self.metal.clear_shaped_depth_layers(&clears.iter().map(|c|(&c.image.metal,c.image.descriptor,c.mip,c.layer,c.depth)).collect::<Vec<_>>());
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        let result=self.vulkan.clear_shaped_depth_layers(&clears.iter().map(|c|(&c.image.vulkan,c.image.descriptor,c.mip,c.layer,c.depth)).collect::<Vec<_>>());
+        #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
+        let result=Err(GpuError::NotImplemented(self.backend));
+        for (image,index) in accepted{image.initialized[index].set(result.is_ok());}result
     }
 
     /// Copy a rendered depth-only 2D mip into a selected shadow-map array layer.

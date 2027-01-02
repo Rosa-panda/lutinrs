@@ -304,7 +304,7 @@ impl ImageDescriptor {
     /// Admitted native shaped-image baseline: ordinary single-sample, uncompressed color resources.
     pub fn validate_native_baseline(self) -> Result<(), GpuError> {
         if self.format.depth_texture_format().is_some(){
-            if self.samples!=1||!matches!(self.shape,ImageShape::D2{..}|ImageShape::Cube{..})||self.usage.contains(ImageUsage::STORAGE)||self.usage.contains(ImageUsage::COLOR_ATTACHMENT)||self.usage.contains(ImageUsage::DEPTH_STENCIL_ATTACHMENT)||self.subresource_count()?>32768{return Err(invalid("depth array/cube baseline requires single-sample sampled/transfer images"));}
+            if self.samples!=1||!matches!(self.shape,ImageShape::D2{..}|ImageShape::Cube{..})||self.usage.contains(ImageUsage::STORAGE)||self.usage.contains(ImageUsage::COLOR_ATTACHMENT)||self.subresource_count()?>32768{return Err(invalid("depth array/cube baseline requires single-sample depth images"));}
             return Ok(());
         }
         if self.samples != 1 || self.format.has_depth() || self.format.has_stencil()
