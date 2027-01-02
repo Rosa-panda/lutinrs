@@ -55,9 +55,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let identity: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
     let matrix_bytes: Vec<u8> = identity.into_iter().flat_map(f32::to_ne_bytes).collect();
     device.write_buffer(&matrix, 0, &matrix_bytes)?;
-    let tint = device.create_buffer(BufferDescriptor::new(16, BufferUsage::UNIFORM | BufferUsage::COPY_DESTINATION)?)?;
+    let tint = device.create_buffer(BufferDescriptor::new(272, BufferUsage::UNIFORM | BufferUsage::COPY_DESTINATION)?)?;
     let tint_bytes: Vec<u8> = [1.0f32; 4].into_iter().flat_map(f32::to_ne_bytes).collect();
-    device.write_buffer(&tint, 0, &tint_bytes)?;
+    device.write_buffer(&tint, 256, &tint_bytes)?;
     let target = device.create_texture(TextureDescriptor::new(
         Extent2d::new(8, 8)?, TextureFormat::Rgba8Unorm, 1, 1,
         TextureUsage::RENDER_ATTACHMENT | TextureUsage::COPY_SOURCE,
@@ -67,7 +67,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         GraphBinding { binding: 0, resource: GraphBindingResource::Texture(&view) },
         GraphBinding { binding: 1, resource: GraphBindingResource::Sampler(&sampler) },
         GraphBinding { binding: 2, resource: GraphBindingResource::Uniform(&matrix) },
-        GraphBinding { binding: 3, resource: GraphBindingResource::Uniform(&tint) },
+        GraphBinding { binding: 3, resource: GraphBindingResource::UniformAt { buffer: &tint, offset: 256 } },
     ];
     device.draw_graph(&pipeline, &target, 0, DrawRequest {
         vertex_buffers: &buffers, bindings: &bindings, index: None,

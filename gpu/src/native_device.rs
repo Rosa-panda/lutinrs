@@ -125,7 +125,10 @@ pub struct VertexBufferBinding<'a> { pub buffer: &'a NativeBuffer, pub offset: u
 pub struct IndexBufferBinding<'a> { pub buffer: &'a NativeBuffer, pub offset: u64, pub format: IndexFormat }
 
 #[derive(Clone, Copy)]
-pub enum GraphBindingResource<'a> { Uniform(&'a NativeBuffer), Texture(&'a NativeTextureView), ShapedTexture(&'a NativeImageView), Sampler(&'a NativeSampler) }
+pub enum GraphBindingResource<'a> { Uniform(&'a NativeBuffer), UniformAt { buffer: &'a NativeBuffer, offset: u64 }, Texture(&'a NativeTextureView), ShapedTexture(&'a NativeImageView), Sampler(&'a NativeSampler) }
+
+/// Conservative common uniform offset alignment; Vulkan required limits cap it at 256 bytes.
+pub const GRAPH_UNIFORM_OFFSET_ALIGNMENT: u64 = 256;
 
 #[derive(Clone, Copy)]
 pub struct GraphBinding<'a> { pub binding: u8, pub resource: GraphBindingResource<'a> }
@@ -615,6 +618,14 @@ impl NativeDevice {
                     if !buffer.descriptor.usage().contains(BufferUsage::UNIFORM) { return Err(GpuError::InvalidDescriptor("graph uniform buffer usage")); }
                     buffer.descriptor.validate_range(0, size)?;
                 }
+                (BindingKind::Uniform(_) | BindingKind::UniformMat3 | BindingKind::UniformMat4, GraphBindingResource::UniformAt { buffer, offset }) => {
+                    self.require_backend(buffer.backend)?;
+                    let size = expected.shader.minimum_uniform_bytes().ok_or(GpuError::InvalidDescriptor("uniform size unavailable"))?;
+                    if !buffer.descriptor.usage().contains(BufferUsage::UNIFORM) || !offset.is_multiple_of(GRAPH_UNIFORM_OFFSET_ALIGNMENT) {
+                        return Err(GpuError::InvalidDescriptor("graph uniform buffer usage or alignment mismatch"));
+                    }
+                    buffer.descriptor.validate_range(offset, size)?;
+                }
                 (BindingKind::ColorTexture2d | BindingKind::DepthTexture2d, GraphBindingResource::Texture(view)) => {
                     self.require_backend(view.backend)?;
                     let depth = expected.shader.kind == BindingKind::DepthTexture2d;
@@ -777,7 +788,8 @@ impl NativeDevice {
                 use crate::render_plan::{PreparedBinding, PreparedResource};
                 let plan = pipeline.plan.binding(binding.binding).ok_or(GpuError::InvalidDescriptor("unknown graph binding"))?;
                 let resource = match binding.resource {
-                    GraphBindingResource::Uniform(buffer) => PreparedResource::Uniform(&buffer.metal),
+                    GraphBindingResource::Uniform(buffer) => PreparedResource::Uniform { buffer: &buffer.metal, offset: 0 },
+                    GraphBindingResource::UniformAt { buffer, offset } => PreparedResource::Uniform { buffer: &buffer.metal, offset },
                     GraphBindingResource::Texture(view) => PreparedResource::Texture { texture: &view.texture.metal, view: &view.metal, descriptor: view.descriptor },
                     GraphBindingResource::Sampler(sampler) => PreparedResource::Sampler { sampler: &sampler.metal, descriptor: sampler.descriptor },
                     GraphBindingResource::ShapedTexture(view) => PreparedResource::ShapedTexture { image: &view.image.metal, view: &view._metal, descriptor: view.descriptor },
@@ -799,7 +811,8 @@ impl NativeDevice {
                 use crate::render_plan::{PreparedBinding, PreparedResource};
                 let plan = pipeline.plan.binding(binding.binding).ok_or(GpuError::InvalidDescriptor("unknown graph binding"))?;
                 let resource = match binding.resource {
-                    GraphBindingResource::Uniform(buffer) => PreparedResource::Uniform(&buffer.vulkan),
+                    GraphBindingResource::Uniform(buffer) => PreparedResource::Uniform { buffer: &buffer.vulkan, offset: 0 },
+                    GraphBindingResource::UniformAt { buffer, offset } => PreparedResource::Uniform { buffer: &buffer.vulkan, offset },
                     GraphBindingResource::Texture(view) => PreparedResource::Texture { texture: &view.texture.vulkan, view: &view.vulkan, descriptor: view.descriptor },
                     GraphBindingResource::Sampler(sampler) => PreparedResource::Sampler { sampler: &sampler.vulkan, descriptor: sampler.descriptor },
                     GraphBindingResource::ShapedTexture(view) => PreparedResource::ShapedTexture { image: &view.image.vulkan, view: &view._vulkan, descriptor: view.descriptor },

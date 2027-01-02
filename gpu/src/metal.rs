@@ -980,7 +980,7 @@ mod native {
             if let Some((buffer, _, _)) = draw.index { self.same(buffer)?; owners.push(buffer); }
             for binding in &draw.bindings {
                 match &binding.resource {
-                    PreparedResource::Uniform(buffer) => { self.same(buffer)?; owners.push(*buffer); }
+                    PreparedResource::Uniform { buffer, .. } => { self.same(buffer)?; owners.push(*buffer); }
                     PreparedResource::Sampler { sampler, descriptor } => { descriptor.validate()?; self.same(sampler)?; owners.push(*sampler); }
                     PreparedResource::ShapedTexture { image, view, descriptor } => {
                         self.same(image)?; self.same(view)?;
@@ -1069,9 +1069,10 @@ mod native {
                 let vertex = binding.plan.visibility.contains(ShaderStages::VERTEX);
                 let fragment = binding.plan.visibility.contains(ShaderStages::FRAGMENT);
                 match &binding.resource {
-                    PreparedResource::Uniform(buffer) => {
-                        if vertex { send!(encoder.as_ptr(), c"setVertexBuffer:offset:atIndex:", (), Object => buffer.ptr(), usize => 0, usize => index); }
-                        if fragment { send!(encoder.as_ptr(), c"setFragmentBuffer:offset:atIndex:", (), Object => buffer.ptr(), usize => 0, usize => index); }
+                    PreparedResource::Uniform { buffer, offset } => {
+                        let offset = usize::try_from(*offset).map_err(|_| GpuError::SizeOverflow)?;
+                        if vertex { send!(encoder.as_ptr(), c"setVertexBuffer:offset:atIndex:", (), Object => buffer.ptr(), usize => offset, usize => index); }
+                        if fragment { send!(encoder.as_ptr(), c"setFragmentBuffer:offset:atIndex:", (), Object => buffer.ptr(), usize => offset, usize => index); }
                     }
                     PreparedResource::Texture { view, .. } | PreparedResource::ShapedTexture { view, .. } => {
                         if vertex { send!(encoder.as_ptr(), c"setVertexTexture:atIndex:", (), Object => view.ptr(), usize => index); }

@@ -1287,7 +1287,7 @@ impl PersistentDevice {
             for binding in &draw.bindings {
                 use crate::render_plan::PreparedResource;
                 match &binding.resource {
-                    PreparedResource::Uniform(buffer) => std::mem::forget(Rc::clone(buffer)),
+                    PreparedResource::Uniform { buffer, .. } => std::mem::forget(Rc::clone(buffer)),
                     PreparedResource::Sampler { sampler, .. } => std::mem::forget(Rc::clone(sampler)),
                     PreparedResource::Texture { texture, view, .. } => {
                         std::mem::forget(Rc::clone(texture)); std::mem::forget(Rc::clone(view));
@@ -1382,12 +1382,12 @@ impl PersistentDevice {
         let get_format = direct_command!(library, c"vkGetPhysicalDeviceFormatProperties", "vkGetPhysicalDeviceFormatProperties", GetFormatProperties);
         for binding in &draw.bindings {
             match &binding.resource {
-                PreparedResource::Uniform(buffer) => {
+                PreparedResource::Uniform { buffer, offset } => {
                     let range = binding.plan.shader.minimum_uniform_bytes().ok_or(GpuError::InvalidDescriptor("graph uniform range"))?;
-                    self.check(buffer, 0, range as usize)?;
+                    self.check(buffer, *offset, range as usize)?;
                     let handle = buffer.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("uniform buffer"))?.handle;
                     indices.push(WriteIndex::Buffer(buffer_infos.len()));
-                    buffer_infos.push(DescriptorBuffer { buffer: handle, offset: 0, range });
+                    buffer_infos.push(DescriptorBuffer { buffer: handle, offset: *offset, range });
                     counts[2] += 1;
                 }
                 PreparedResource::Sampler { sampler, .. } => {

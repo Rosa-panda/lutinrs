@@ -48,7 +48,7 @@ The concrete facade is `lutinrs_gpu::native_device::NativeDevice`. Public owners
 | Draw | `draw_graph`, `draw_graph_batch`, `draw_depth_graph` |
 | Compute | `dispatch_compute_map` (bounded vec4 element map only) |
 
-Use `native_device::{BufferPlacement, ColorRegion, DrawRequest, DrawSpan, DepthTarget, GraphBinding, GraphBindingResource, VertexBufferBinding, IndexBufferBinding}` for binding, draw and copy arguments. The owners expose descriptors, and graph pipelines expose the checked `RenderPlan`. Root exports include `BufferDescriptor`, `BufferUsage`, `Extent2d`, `TextureDescriptor`, `TextureFormat`, `TextureUsage`, `TextureCopyLayout`, `Backend` and `GpuError`.
+Use `native_device::{BufferPlacement, ColorRegion, DrawRequest, DrawSpan, DepthTarget, GraphBinding, GraphBindingResource, VertexBufferBinding, IndexBufferBinding}` for binding, draw and copy arguments. `GraphBindingResource::UniformAt` selects an aligned fixed uniform subrange (ordinary `Uniform` is offset zero). The owners expose descriptors, and graph pipelines expose the checked `RenderPlan`. Root exports include `BufferDescriptor`, `BufferUsage`, `Extent2d`, `TextureDescriptor`, `TextureFormat`, `TextureUsage`, `TextureCopyLayout`, `Backend` and `GpuError`.
 
 ## Typed shader creation
 
