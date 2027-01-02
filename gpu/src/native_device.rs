@@ -1,0 +1,184 @@
+//! Concrete persistent native resource foundation.
+//! Currently Metal owns device/queue, shared buffers, private 2D textures,
+//! views, samplers and MSL libraries. Vulkan's fixed probes are independent;
+//! persistent Vulkan resources and general command submission are pending.
+use crate::{Backend, BufferDescriptor, BufferUsage, GpuError, TextureDescriptor};
+use crate::api::{SamplerDescriptor, ShaderSource, TextureViewDescriptor};
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+use std::rc::Rc;
+
+#[derive(Clone)]
+pub struct NativeDevice {
+    backend: Backend,
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    metal: crate::metal::PersistentDevice,
+}
+
+#[derive(Clone)]
+pub struct NativeBuffer {
+    backend: Backend,
+    descriptor: BufferDescriptor,
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    metal: Rc<crate::metal::PersistentResource>,
+}
+
+#[derive(Clone)]
+pub struct NativeTexture {
+    backend: Backend,
+    descriptor: TextureDescriptor,
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    metal: Rc<crate::metal::PersistentResource>,
+}
+
+#[derive(Clone)]
+pub struct NativeTextureView {
+    backend: Backend,
+    descriptor: TextureViewDescriptor,
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    _metal: Rc<crate::metal::PersistentResource>,
+    // Drop the native view before releasing its parent texture owner.
+    texture: NativeTexture,
+}
+
+#[derive(Clone)]
+pub struct NativeSampler {
+    backend: Backend,
+    descriptor: SamplerDescriptor,
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    _metal: Rc<crate::metal::PersistentResource>,
+}
+
+#[derive(Clone)]
+pub struct NativeShader {
+    backend: Backend,
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    _metal: Rc<crate::metal::PersistentResource>,
+}
+
+impl NativeBuffer {
+    pub const fn backend(&self) -> Backend { self.backend }
+    pub const fn descriptor(&self) -> BufferDescriptor { self.descriptor }
+}
+
+impl NativeTexture {
+    pub const fn backend(&self) -> Backend { self.backend }
+    pub const fn descriptor(&self) -> TextureDescriptor { self.descriptor }
+}
+impl NativeTextureView {
+    pub const fn backend(&self) -> Backend { self.backend }
+    pub const fn descriptor(&self) -> TextureViewDescriptor { self.descriptor }
+    pub const fn texture_descriptor(&self) -> TextureDescriptor { self.texture.descriptor }
+}
+impl NativeSampler {
+    pub const fn backend(&self) -> Backend { self.backend }
+    pub const fn descriptor(&self) -> SamplerDescriptor { self.descriptor }
+}
+impl NativeShader {
+    pub const fn backend(&self) -> Backend { self.backend }
+}
+
+impl NativeDevice {
+    /// Open a persistent graphics device and queue. This currently succeeds
+    /// only on an available Metal backend in Apple builds. No mock device is
+    /// returned when a native backend or persistent adapter is unavailable.
+    pub fn open(backend: Backend) -> Result<Self, GpuError> {
+        match backend {
+            Backend::Metal => {
+                #[cfg(any(target_os = "macos", target_os = "ios"))]
+                { Ok(Self { backend, metal: crate::metal::PersistentDevice::open()? }) }
+                #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+                { Err(GpuError::UnsupportedPlatform(backend)) }
+            }
+            Backend::Vulkan => Err(if cfg!(any(target_os = "android", target_os = "linux", target_os = "windows")) {
+                GpuError::NotImplemented(backend)
+            } else { GpuError::UnsupportedPlatform(backend) }),
+        }
+    }
+
+    pub const fn backend(&self) -> Backend { self.backend }
+
+    fn require_backend(&self, actual: Backend) -> Result<(), GpuError> {
+        if self.backend != actual { return Err(GpuError::InvalidDescriptor("native resource backend mismatch")); }
+        Ok(())
+    }
+
+    /// Allocate CPU-visible storage, initialized to zero before returning a safe
+    /// owner. Native GPU-only storage/persistent command submission remains pending.
+    pub fn create_buffer(&self, descriptor: BufferDescriptor) -> Result<NativeBuffer, GpuError> {
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            let metal = self.metal.create_buffer(descriptor)?;
+            self.metal.initialize_buffer(&metal, descriptor.size())?;
+            Ok(NativeBuffer { backend: self.backend, descriptor, metal })
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        { let _ = descriptor; Err(GpuError::NotImplemented(self.backend)) }
+    }
+
+    pub fn write_buffer(&self, buffer: &NativeBuffer, offset: u64, bytes: &[u8]) -> Result<(), GpuError> {
+        self.require_backend(buffer.backend)?;
+        if !buffer.descriptor.usage().contains(BufferUsage::COPY_DESTINATION) {
+            return Err(GpuError::InvalidDescriptor("native buffer lacks copy destination usage"));
+        }
+        buffer.descriptor.validate_range(offset, u64::try_from(bytes.len()).map_err(|_| GpuError::SizeOverflow)?)?;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        { self.metal.write_buffer(&buffer.metal, offset, bytes) }
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        { Err(GpuError::NotImplemented(self.backend)) }
+    }
+
+    pub fn read_buffer(&self, buffer: &NativeBuffer, offset: u64, bytes: &mut [u8]) -> Result<(), GpuError> {
+        self.require_backend(buffer.backend)?;
+        if !buffer.descriptor.usage().contains(BufferUsage::COPY_SOURCE) {
+            return Err(GpuError::InvalidDescriptor("native buffer lacks copy source usage"));
+        }
+        buffer.descriptor.validate_range(offset, u64::try_from(bytes.len()).map_err(|_| GpuError::SizeOverflow)?)?;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        { self.metal.read_buffer(&buffer.metal, offset, bytes) }
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        { Err(GpuError::NotImplemented(self.backend)) }
+    }
+
+    /// Create an actual native private-storage 2D texture. Its initial contents
+    /// are not defined; future native encoder commands must initialize it.
+    pub fn create_texture(&self, descriptor: TextureDescriptor) -> Result<NativeTexture, GpuError> {
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        { Ok(NativeTexture { backend: self.backend, descriptor, metal: self.metal.create_texture(descriptor)? }) }
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        { let _ = descriptor; Err(GpuError::NotImplemented(self.backend)) }
+    }
+
+    pub fn create_texture_view(&self, texture: &NativeTexture, descriptor: TextureViewDescriptor) -> Result<NativeTextureView, GpuError> {
+        self.require_backend(texture.backend)?;
+        descriptor.validate(texture.descriptor)?;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            let metal = self.metal.create_view(&texture.metal, texture.descriptor, descriptor)?;
+            Ok(NativeTextureView { backend: self.backend, descriptor, texture: texture.clone(), _metal: metal })
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        { Err(GpuError::NotImplemented(self.backend)) }
+    }
+
+    pub fn create_sampler(&self, descriptor: SamplerDescriptor) -> Result<NativeSampler, GpuError> {
+        descriptor.validate()?;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        { Ok(NativeSampler { backend: self.backend, descriptor, _metal: self.metal.create_sampler(descriptor)? }) }
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        { Err(GpuError::NotImplemented(self.backend)) }
+    }
+
+    pub fn create_shader(&self, source: ShaderSource<'_>) -> Result<NativeShader, GpuError> {
+        self.require_backend(source.backend())?;
+        source.validate_structure()?;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            if let ShaderSource::Metal(source) = source {
+                return Ok(NativeShader { backend: self.backend, _metal: self.metal.create_shader(source)? });
+            }
+            Err(GpuError::InvalidDescriptor("Metal device requires MSL source"))
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        { Err(GpuError::NotImplemented(self.backend)) }
+    }
+}

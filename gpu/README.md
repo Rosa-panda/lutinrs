@@ -156,3 +156,11 @@ count uniform. Vulkan checks invocation index against count and actual runtime
 array lengths; the Metal adapter must apply the provided descriptor-range
 validation before dispatch, and the generated kernel guards the count. Native
 general compute pipeline/dispatch execution is still pending.
+
+`native_device::NativeDevice` now provides concrete persistent Metal device/queue
+and opaque owners for zero-initialized shared buffers, checked read/write,
+private 2D textures, scoped views, sampler states and MSL libraries. Resource
+owners retain their creating device; cross-device use is rejected. Initial
+owners are thread-local and clone through internal Rc, never through raw
+Objective-C pointers. Persistent Vulkan resources and general native encoder,
+binding, pipeline, submission and presentation wiring remain pending.

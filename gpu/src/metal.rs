@@ -243,7 +243,189 @@ mod native {
         if !matches { return Err(GpuError::OffscreenReadbackMismatch); }
         Ok(rgba)
     }
+    // General, reusable Metal resource owners. No public method returns an
+    // Objective-C pointer. Rc intentionally keeps initial adapters thread-local;
+    // future command owners will retain these same resources until completion.
+    use std::rc::Rc;
+    use crate::{BufferDescriptor, TextureDescriptor, TextureFormat, TextureUsage};
+    use crate::api::{AddressMode, FilterMode, SamplerDescriptor, CompareFunction, TextureViewDescriptor};
+
+    struct Context {
+        _queue: Owned,
+        device: Owned,
+    }
+
+    #[derive(Clone)]
+    pub(crate) struct PersistentDevice(Rc<Context>);
+
+    pub(crate) struct PersistentResource {
+        object: Owned,
+        context: Rc<Context>,
+    }
+
+    impl PersistentResource {
+        fn ptr(&self) -> Object { self.object.ptr() }
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Range { location: usize, length: usize }
+
+    fn format(format: TextureFormat) -> usize {
+        match format {
+            TextureFormat::Rgba8Unorm => 70,
+            TextureFormat::Rgba8Srgb => 71,
+            TextureFormat::Bgra8Unorm => 80,
+            TextureFormat::Bgra8Srgb => 81,
+            TextureFormat::Rgba16Float => 115,
+            TextureFormat::Depth32Float => 252,
+        }
+    }
+
+    fn address(mode: AddressMode) -> usize {
+        match mode { AddressMode::ClampToEdge => 0, AddressMode::Repeat => 2, AddressMode::MirrorRepeat => 3 }
+    }
+
+    fn compare(mode: CompareFunction) -> usize {
+        match mode {
+            CompareFunction::Never => 0, CompareFunction::Less => 1, CompareFunction::Equal => 2,
+            CompareFunction::LessEqual => 3, CompareFunction::Greater => 4, CompareFunction::NotEqual => 5,
+            CompareFunction::GreaterEqual => 6, CompareFunction::Always => 7,
+        }
+    }
+
+    impl PersistentDevice {
+        pub(crate) fn open() -> Result<Self, GpuError> {
+            let _pool = Pool::new()?;
+            let device = device()?;
+            let queue = queue(&device)?;
+            Ok(Self(Rc::new(Context { _queue: queue, device })))
+        }
+
+        fn own(&self, object: Owned) -> Rc<PersistentResource> {
+            Rc::new(PersistentResource { object, context: Rc::clone(&self.0) })
+        }
+
+        fn same(&self, resource: &PersistentResource) -> Result<(), GpuError> {
+            if !Rc::ptr_eq(&self.0, &resource.context) {
+                return Err(GpuError::InvalidDescriptor("resource belongs to another Metal device owner"));
+            }
+            Ok(())
+        }
+
+        pub(crate) fn create_buffer(&self, descriptor: BufferDescriptor) -> Result<Rc<PersistentResource>, GpuError> {
+            let _pool = Pool::new()?;
+            let size = usize::try_from(descriptor.size()).map_err(|_| GpuError::SizeOverflow)?;
+            if size > isize::MAX as usize { return Err(GpuError::SizeOverflow); }
+            // The native device may reject allocation even for a valid descriptor.
+            new_buffer(&self.0.device, size).map(|object| self.own(object))
+        }
+
+        pub(crate) fn write_buffer(&self, buffer: &PersistentResource, offset: u64, bytes: &[u8]) -> Result<(), GpuError> {
+            self.same(buffer)?;
+            let offset = usize::try_from(offset).map_err(|_| GpuError::SizeOverflow)?;
+            let _pool = Pool::new()?;
+            let contents = object(send!(buffer.ptr(), c"contents", Object), "MTLBuffer contents")?.cast::<u8>();
+            // SAFETY: public owner checked buffer descriptor's complete range;
+            // the shared buffer is owned and no persistent GPU submission exists yet.
+            unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), contents.as_ptr().add(offset), bytes.len()) };
+            Ok(())
+        }
+
+        pub(crate) fn read_buffer(&self, buffer: &PersistentResource, offset: u64, output: &mut [u8]) -> Result<(), GpuError> {
+            self.same(buffer)?;
+            let offset = usize::try_from(offset).map_err(|_| GpuError::SizeOverflow)?;
+            let _pool = Pool::new()?;
+            let contents = object(send!(buffer.ptr(), c"contents", Object), "MTLBuffer contents")?.cast::<u8>();
+            // SAFETY: buffers are initialized on creation; range was checked by
+            // the public owner and no persistent GPU work may access them yet.
+            unsafe { ptr::copy_nonoverlapping(contents.as_ptr().add(offset), output.as_mut_ptr(), output.len()) };
+            Ok(())
+        }
+
+        pub(crate) fn initialize_buffer(&self, buffer: &PersistentResource, size: u64) -> Result<(), GpuError> {
+            self.same(buffer)?;
+            let size = usize::try_from(size).map_err(|_| GpuError::SizeOverflow)?;
+            let _pool = Pool::new()?;
+            let contents = object(send!(buffer.ptr(), c"contents", Object), "MTLBuffer contents")?.cast::<u8>();
+            // SAFETY: newly-created CPU-visible owned allocation of this size.
+            unsafe { ptr::write_bytes(contents.as_ptr(), 0, size) };
+            Ok(())
+        }
+
+        pub(crate) fn create_texture(&self, descriptor: TextureDescriptor) -> Result<Rc<PersistentResource>, GpuError> {
+            let _pool = Pool::new()?;
+            let supported = send!(self.0.device.ptr(), c"supportsTextureSampleCount:", i8, usize => descriptor.samples() as usize);
+            if supported == 0 { return Err(GpuError::InvalidDescriptor("Metal sample count not supported")); }
+            let class = class(c"MTLTextureDescriptor", "MTLTextureDescriptor")?;
+            let raw = object(send!(class, c"alloc", Object), "MTLTextureDescriptor alloc")?;
+            let desc = Owned::new(send!(raw.as_ptr(), c"init", Object), "MTLTextureDescriptor init")?;
+            let extent = descriptor.extent();
+            send!(desc.ptr(), c"setTextureType:", (), usize => if descriptor.samples() == 1 { 2 } else { 4 });
+            send!(desc.ptr(), c"setPixelFormat:", (), usize => format(descriptor.format()));
+            send!(desc.ptr(), c"setWidth:", (), usize => extent.width() as usize);
+            send!(desc.ptr(), c"setHeight:", (), usize => extent.height() as usize);
+            send!(desc.ptr(), c"setDepth:", (), usize => 1);
+            send!(desc.ptr(), c"setArrayLength:", (), usize => 1);
+            send!(desc.ptr(), c"setMipmapLevelCount:", (), usize => descriptor.mip_levels() as usize);
+            send!(desc.ptr(), c"setSampleCount:", (), usize => descriptor.samples() as usize);
+            send!(desc.ptr(), c"setStorageMode:", (), usize => STORAGE_PRIVATE);
+            let mut usage = 0usize;
+            if descriptor.usage().contains(TextureUsage::SAMPLED) { usage |= 1; }
+            if descriptor.usage().contains(TextureUsage::RENDER_ATTACHMENT) { usage |= RENDER_TARGET; }
+            send!(desc.ptr(), c"setUsage:", (), usize => usage);
+            Owned::new(send!(self.0.device.ptr(), c"newTextureWithDescriptor:", Object, Object => desc.ptr()),
+                "newTextureWithDescriptor:").map(|object| self.own(object))
+        }
+
+        pub(crate) fn create_view(&self, texture: &Rc<PersistentResource>, source: TextureDescriptor, view: TextureViewDescriptor) -> Result<Rc<PersistentResource>, GpuError> {
+            self.same(texture)?;
+            view.validate(source)?;
+            if view.base_mip == 0 && view.mip_count == source.mip_levels() { return Ok(Rc::clone(texture)); }
+            let _pool = Pool::new()?;
+            let levels = Range { location: view.base_mip as usize, length: view.mip_count as usize };
+            let slices = Range { location: 0, length: 1 };
+            let texture_type = if source.samples() == 1 { 2 } else { 4 };
+            Owned::new(send!(texture.ptr(), c"newTextureViewWithPixelFormat:textureType:levels:slices:", Object,
+                usize => format(source.format()), usize => texture_type, Range => levels, Range => slices),
+                "newTextureViewWithPixelFormat:textureType:levels:slices:").map(|object| self.own(object))
+        }
+
+        pub(crate) fn create_sampler(&self, descriptor: SamplerDescriptor) -> Result<Rc<PersistentResource>, GpuError> {
+            descriptor.validate()?;
+            let _pool = Pool::new()?;
+            let class = class(c"MTLSamplerDescriptor", "MTLSamplerDescriptor")?;
+            let raw = object(send!(class, c"alloc", Object), "MTLSamplerDescriptor alloc")?;
+            let desc = Owned::new(send!(raw.as_ptr(), c"init", Object), "MTLSamplerDescriptor init")?;
+            send!(desc.ptr(), c"setSAddressMode:", (), usize => address(descriptor.address_u));
+            send!(desc.ptr(), c"setTAddressMode:", (), usize => address(descriptor.address_v));
+            send!(desc.ptr(), c"setRAddressMode:", (), usize => 0);
+            send!(desc.ptr(), c"setMinFilter:", (), usize => if descriptor.min_filter == FilterMode::Linear { 1 } else { 0 });
+            send!(desc.ptr(), c"setMagFilter:", (), usize => if descriptor.mag_filter == FilterMode::Linear { 1 } else { 0 });
+            send!(desc.ptr(), c"setMipFilter:", (), usize => if descriptor.mip_filter == FilterMode::Linear { 2 } else { 1 });
+            send!(desc.ptr(), c"setLodMinClamp:", (), f32 => descriptor.min_lod);
+            send!(desc.ptr(), c"setLodMaxClamp:", (), f32 => descriptor.max_lod);
+            send!(desc.ptr(), c"setMaxAnisotropy:", (), usize => descriptor.anisotropy as usize);
+            if let Some(mode) = descriptor.compare { send!(desc.ptr(), c"setCompareFunction:", (), usize => compare(mode)); }
+            Owned::new(send!(self.0.device.ptr(), c"newSamplerStateWithDescriptor:", Object, Object => desc.ptr()),
+                "newSamplerStateWithDescriptor:").map(|object| self.own(object))
+        }
+
+        pub(crate) fn create_shader(&self, source: &str) -> Result<Rc<PersistentResource>, GpuError> {
+            let _pool = Pool::new()?;
+            let source = CString::new(source).map_err(|_| GpuError::InvalidDescriptor("MSL source contains NUL"))?;
+            let source = string(&source)?;
+            let mut error: Object = ptr::null_mut();
+            Owned::new(send!(self.0.device.ptr(), c"newLibraryWithSource:options:error:", Object,
+                Object => source, Object => ptr::null_mut(), *mut Object => &mut error),
+                "newLibraryWithSource:options:error:").map(|object| self.own(object))
+        }
+    }
+
 }
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub(crate) use native::{PersistentDevice, PersistentResource};
 
 pub(crate) fn loader() -> Result<LoaderInfo, GpuError> {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
