@@ -2106,6 +2106,27 @@ impl PersistentDevice {
     }
 
     pub(crate) fn check_active(&self)->Result<(),GpuError>{self.0.active()}
+    fn validate_descriptor_counts(&self,bindings:&[DescriptorBinding],fragment_colors:u32)->Result<(),GpuError>{
+        let limits=self.native_limits()?;
+        let caps=[limits.max_per_stage_samplers,limits.max_per_stage_sampled_images,limits.max_per_stage_storage_images,limits.max_per_stage_uniform_buffers,limits.max_per_stage_storage_buffers];
+        let set_caps=[limits.max_descriptor_set_samplers,limits.max_descriptor_set_sampled_images,limits.max_descriptor_set_storage_images,limits.max_descriptor_set_uniform_buffers,limits.max_descriptor_set_storage_buffers];
+        let mut all=[0u32;5];let mut stages=[[0u32;5];3];
+        for binding in bindings{
+            let slot=match binding.ty{0=>0,2=>1,3=>2,6=>3,7=>4,_=>return Err(GpuError::InvalidDescriptor("descriptor type outside graph baseline"))};
+            all[slot]=all[slot].checked_add(binding.count).ok_or(GpuError::SizeOverflow)?;
+            for (index,flag) in [1,0x10,0x20].into_iter().enumerate(){if binding.stages&flag!=0{stages[index][slot]=stages[index][slot].checked_add(binding.count).ok_or(GpuError::SizeOverflow)?;}}
+        }
+        if all.iter().zip(set_caps).any(|(count,cap)|*count>cap)||stages.iter().enumerate().any(|(index,counts)|{let resources=counts[1..].iter().sum::<u32>()+if index==1{fragment_colors}else{0};counts.iter().zip(caps).any(|(count,cap)|*count>cap)||resources>limits.max_per_stage_resources}){
+            return Err(GpuError::InvalidDescriptor("native Vulkan descriptor limits exceeded"));
+        }
+        Ok(())
+    }
+    fn validate_native_buffer_descriptor_range(&self,offset:u64,range:u64,storage:bool)->Result<(),GpuError>{
+        let limits=self.native_limits()?;
+        let (maximum,alignment)=if storage{(limits.max_storage_buffer_range,limits.min_storage_buffer_offset_alignment)}else{(limits.max_uniform_buffer_range,limits.min_uniform_buffer_offset_alignment)};
+        if range==0||range>u64::from(maximum)||alignment==0||!offset.is_multiple_of(alignment){return Err(GpuError::InvalidDescriptor("native Vulkan descriptor range/alignment exceeded"));}
+        Ok(())
+    }
     pub(crate) fn native_limits(&self)->Result<crate::native_device::VulkanDeviceLimits,GpuError>{
         self.0.active()?;
         if let Some(limits)=self.0.reported_limits.get(){return Ok(limits);}
@@ -2178,6 +2199,7 @@ impl PersistentDevice {
             binding: 0, ty, count: 1, stages: 0x20, immutable_samplers: ptr::null(),
         }).collect();
         for (index, binding) in bindings.iter_mut().enumerate() { binding.binding = index as u32; }
+        self.validate_descriptor_counts(&bindings,0)?;
         let set_info = SetLayoutInfo { s_type: 32, next: ptr::null(), flags: 0, count: bindings.len() as u32, bindings: bindings.as_ptr() };
         let set_layout = self.own_raw(create!(library, device, set_info, SetLayoutInfo,
             c"vkCreateDescriptorSetLayout", "vkCreateDescriptorSetLayout", c"vkDestroyDescriptorSetLayout", "vkDestroyDescriptorSetLayout"));
@@ -2347,6 +2369,9 @@ impl PersistentDevice {
         let mut prepared=Vec::with_capacity(passes.len());
         for pass in passes {
             let pipeline=pass.pipeline;
+            let limits=self.native_limits()?;
+            if pass.groups.into_iter().zip(limits.max_compute_workgroups).any(|(requested,maximum)|requested==0||requested>maximum)||limits.max_compute_workgroup_size[0]<8||limits.max_compute_workgroup_size[1]<8||limits.max_compute_invocations<64{return Err(GpuError::InvalidDescriptor("native Vulkan image compute workgroup limit exceeded"));}
+            self.validate_native_buffer_descriptor_range(0,32,false)?;
             let (source,_,source_mip)=pass.source;
             let (destination,_,destination_mip)=pass.destination;
             let second=pass.second.map(|(texture,_,level)|(texture,level));
@@ -2408,6 +2433,9 @@ impl PersistentDevice {
                 return Err(GpuError::InvalidDescriptor("buffer compute sequence pipeline or group mismatch"));
             }
             let ranges=pass.strides.map(|stride|u64::from(pass.elements)*stride);
+            let limits=self.native_limits()?;
+            if pass.groups[0]>limits.max_compute_workgroups[0]||pass.threads>limits.max_compute_workgroup_size[0]||pass.threads>limits.max_compute_invocations{return Err(GpuError::InvalidDescriptor("native Vulkan buffer compute workgroup limit exceeded"));}
+            for (range,offset) in ranges.into_iter().zip(pass.offsets){if range!=0{self.validate_native_buffer_descriptor_range(offset,range,true)?;}}
             let checked_size=|range|usize::try_from(range).map_err(|_|GpuError::SizeOverflow);
             self.check(pass.source,pass.offsets[0],checked_size(ranges[0])?)?;
             if let Some(second)=pass.second {self.check(second,pass.offsets[2],checked_size(ranges[2])?)?;}
@@ -2508,6 +2536,16 @@ impl PersistentDevice {
     pub(crate) fn create_graph_pipeline(&self, descriptor: crate::render_plan::GraphRenderDescriptor<'_>,
         plan: &crate::render_plan::RenderPlan) -> Result<Rc<PersistentRenderPipeline>, GpuError> {
         self.0.active()?;
+        let limits=self.native_limits()?;
+        if plan.vertex_buffers.len()>limits.max_vertex_bindings as usize
+            ||plan.vertex_buffers.iter().map(|layout|layout.attributes.len()).sum::<usize>()>limits.max_vertex_attributes as usize
+            ||plan.vertex_buffers.iter().any(|layout|layout.stride>limits.max_vertex_stride||layout.attributes.iter().any(|attr|attr.offset>limits.max_vertex_attribute_offset))
+            ||plan.colors().count()>limits.max_color_attachments.min(limits.max_fragment_color_outputs) as usize
+            ||plan.colors().next().is_some()&&limits.framebuffer_color_sample_counts&plan.samples()==0
+            ||plan.depth().is_some()&&limits.framebuffer_depth_sample_counts&plan.samples()==0
+            ||plan.depth().is_some_and(|depth|depth.format.has_stencil())&&limits.framebuffer_stencil_sample_counts&plan.samples()==0{
+            return Err(GpuError::InvalidDescriptor("native Vulkan render pipeline device limits exceeded"));
+        }
         let depth_options=plan.depth_raster_options();let support=self.0.depth_raster_support;
         if depth_options.clamp_depth&&!support.clamp_depth||depth_options.bounds.is_some()&&!support.bounds||depth_options.bias_clamp!=0.&&!support.bias_clamp{return Err(GpuError::NotImplemented(crate::Backend::Vulkan));}
         if plan.logic_operation().is_some()&&!self.0.logic_op{return Err(GpuError::NotImplemented(crate::Backend::Vulkan));}
@@ -3131,6 +3169,7 @@ impl PersistentDevice {
             DescriptorBinding { binding: u32::from(binding.shader.binding), ty: descriptor_type(binding.shader.kind),
                 count: 1, stages, immutable_samplers: ptr::null() }
         }).collect();
+        self.validate_descriptor_counts(&bindings,plan.colors().count() as u32)?;
         let info = SetLayoutInfo { s_type: 32, next: ptr::null(), flags: 0,
             count: bindings.len() as u32, bindings: bindings.as_ptr() };
         let resource = create!(&self.0.library, self.0.reference(), info, SetLayoutInfo,
@@ -3162,6 +3201,7 @@ impl PersistentDevice {
             match &binding.resource {
                 PreparedResource::Uniform { buffer, offset } => {
                     let range = binding.plan.shader.minimum_uniform_bytes().ok_or(GpuError::InvalidDescriptor("graph uniform range"))?;
+                    self.validate_native_buffer_descriptor_range(*offset,range,false)?;
                     self.check(buffer, *offset, range as usize)?;
                     let handle = buffer.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("uniform buffer"))?.handle;
                     indices.push(WriteIndex::Buffer(buffer_infos.len()));
