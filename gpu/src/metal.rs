@@ -903,7 +903,7 @@ mod native {
         }
 
         pub(crate) fn draw_graph(&self, pipeline: &Rc<PersistentGraphPipeline>, plan: &crate::render_plan::RenderPlan,
-            draw: crate::render_plan::PreparedDraw<'_, PersistentResource, PersistentResource, PersistentResource, PersistentResource>) -> Result<(), GpuError> {
+            draw: crate::render_plan::PreparedDraw<'_, PersistentResource, PersistentResource, PersistentResource, PersistentResource, PersistentResource, PersistentResource>) -> Result<(), GpuError> {
             use crate::api::{CullMode, FrontFace, IndexFormat, PrimitiveTopology, ShaderStages};
             use crate::render_plan::PreparedResource;
             #[repr(C)]
@@ -938,6 +938,11 @@ mod native {
                 match &binding.resource {
                     PreparedResource::Uniform(buffer) => { self.same(buffer)?; owners.push(*buffer); }
                     PreparedResource::Sampler { sampler, descriptor } => { descriptor.validate()?; self.same(sampler)?; owners.push(*sampler); }
+                    PreparedResource::ShapedTexture { image, view, descriptor } => {
+                        self.same(image)?; self.same(view)?;
+                        if descriptor.aspect != crate::image::ImageAspect::Color { return Err(GpuError::InvalidDescriptor("invalid shaped sample aspect")); }
+                        owners.push(*image); owners.push(*view);
+                    }
                     PreparedResource::Texture { texture, view, descriptor } => {
                         self.same(texture)?;
                         self.same(view)?;
@@ -1010,7 +1015,7 @@ mod native {
                         if vertex { send!(encoder.as_ptr(), c"setVertexBuffer:offset:atIndex:", (), Object => buffer.ptr(), usize => 0, usize => index); }
                         if fragment { send!(encoder.as_ptr(), c"setFragmentBuffer:offset:atIndex:", (), Object => buffer.ptr(), usize => 0, usize => index); }
                     }
-                    PreparedResource::Texture { view, .. } => {
+                    PreparedResource::Texture { view, .. } | PreparedResource::ShapedTexture { view, .. } => {
                         if vertex { send!(encoder.as_ptr(), c"setVertexTexture:atIndex:", (), Object => view.ptr(), usize => index); }
                         if fragment { send!(encoder.as_ptr(), c"setFragmentTexture:atIndex:", (), Object => view.ptr(), usize => index); }
                     }

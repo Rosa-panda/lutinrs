@@ -181,12 +181,13 @@ impl ShapedImage {
             UNDEFINED if next == TRANSFER_DST => (1, 0),
             TRANSFER_DST => (TRANSFER_STAGE, TRANSFER_WRITE),
             TRANSFER_SRC => (TRANSFER_STAGE, TRANSFER_READ),
+            SHADER_READ => (SHADER_STAGE, SHADER_READ_ACCESS),
             _ => return Err(GpuError::InvalidDescriptor("uninitialized or unknown shaped image subresource")),
         };
         let extent = self.descriptor.extent().mip(mip)?;
         let image = self.image.as_ref().ok_or(GpuError::InvalidNativeHandle("shaped image"))?.handle;
         let barrier = ImageBarrier { s_type: 45, next: ptr::null(), src_access: access,
-            dst_access: if next == TRANSFER_SRC { TRANSFER_READ } else { TRANSFER_WRITE },
+            dst_access: match next { TRANSFER_SRC => TRANSFER_READ, SHADER_READ => SHADER_READ_ACCESS, _ => TRANSFER_WRITE },
             old_layout: previous, new_layout: next, src_family: u32::MAX, dst_family: u32::MAX, image,
             range: ImageRange { aspect_mask: 1, base_mip: mip, mip_count: 1, base_layer: layer, layer_count: 1 } };
         let region = BufferImageCopy { buffer_offset: 0, row_length: 0, image_height: 0,
@@ -1145,7 +1146,7 @@ impl PersistentDevice {
     }
 
     pub(crate) fn draw_graph(&self, pipeline: &Rc<PersistentRenderPipeline>, plan: &crate::render_plan::RenderPlan,
-        draw: crate::render_plan::PreparedDraw<'_, PersistentTexture, PersistentBuffer, PersistentResource, PersistentResource>) -> Result<(), GpuError> {
+        draw: crate::render_plan::PreparedDraw<'_, PersistentTexture, PersistentBuffer, PersistentResource, PersistentResource, ShapedImage, ShapedView>) -> Result<(), GpuError> {
         self.texture_owner(draw.target)?;
         if plan.preserve_color() && draw.target.layouts.get()[draw.target.mip_index(draw.mip)?] == UNDEFINED {
             return Err(GpuError::InvalidDescriptor("cannot load uninitialized Vulkan color attachment"));
@@ -1207,6 +1208,12 @@ impl PersistentDevice {
                     (&sampled.barrier as *const ImageBarrier).cast()) };
             }
         }
+        if let Some(descriptors) = &descriptors {
+            for sampled in &descriptors.shaped {
+                unsafe { barrier(session.command, sampled.source_stage, SHADER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
+                    (&sampled.barrier as *const ImageBarrier).cast()) };
+            }
+        }
         // SAFETY: tracked layout transition into the render-pass color attachment.
         unsafe { barrier(session.command, source_stage, COLOR_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
             (&image_barrier as *const ImageBarrier).cast()) };
@@ -1246,6 +1253,9 @@ impl PersistentDevice {
                     PreparedResource::Texture { texture, view, .. } => {
                         std::mem::forget(Rc::clone(texture)); std::mem::forget(Rc::clone(view));
                     }
+                    PreparedResource::ShapedTexture { image, view, .. } => {
+                        std::mem::forget(Rc::clone(image)); std::mem::forget(Rc::clone(view));
+                    }
                 }
             }
             std::mem::forget(Rc::clone(&self.0));
@@ -1259,6 +1269,7 @@ impl PersistentDevice {
         }
         if let Some(descriptors) = descriptors {
             for sampled in descriptors.sampled { sampled.texture.set_layout(sampled.index, if completed.is_ok() { SHADER_READ } else { UNKNOWN }); }
+            for sampled in descriptors.shaped { sampled.image.layouts[sampled.index].set(if completed.is_ok() { SHADER_READ } else { UNKNOWN }); }
         }
         completed
     }
@@ -1274,17 +1285,20 @@ struct SampledTransition<'a> {
     barrier: ImageBarrier,
 }
 
+struct ShapedSampledTransition<'a> { image: &'a Rc<ShapedImage>, index: usize, source_stage: u32, barrier: ImageBarrier }
+
 struct GraphDescriptors<'a> {
     pool: Rc<PersistentResource>,
     set: Resource,
     sampled: Vec<SampledTransition<'a>>,
+    shaped: Vec<ShapedSampledTransition<'a>>,
 }
 
 fn descriptor_type(kind: crate::shader::BindingKind) -> i32 {
     use crate::shader::BindingKind;
     match kind {
         BindingKind::Uniform(_) | BindingKind::UniformMat4 => 6,
-        BindingKind::ColorTexture2d | BindingKind::DepthTexture2d => 2,
+        BindingKind::ColorTexture2d | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::DepthTexture2d => 2,
         BindingKind::Sampler | BindingKind::ComparisonSampler => 0,
     }
 }
@@ -1308,7 +1322,7 @@ impl PersistentDevice {
     }
 
     fn prepare_graph_descriptors<'a>(&self, pipeline: &PersistentRenderPipeline,
-        draw: &crate::render_plan::PreparedDraw<'a, PersistentTexture, PersistentBuffer, PersistentResource, PersistentResource>) -> Result<Option<GraphDescriptors<'a>>, GpuError> {
+        draw: &crate::render_plan::PreparedDraw<'a, PersistentTexture, PersistentBuffer, PersistentResource, PersistentResource, ShapedImage, ShapedView>) -> Result<Option<GraphDescriptors<'a>>, GpuError> {
         use crate::render_plan::PreparedResource;
         if draw.bindings.is_empty() { return Ok(None); }
         let set_layout = pipeline.set_layout.as_ref().ok_or(GpuError::InvalidDescriptor("graph pipeline has no native binding layout"))?.handle()?;
@@ -1316,6 +1330,7 @@ impl PersistentDevice {
         let library = &self.0.library;
         let mut counts = [0u32; 3]; // sampler, sampled image, uniform
         let mut sampled = Vec::<SampledTransition<'a>>::new();
+        let mut shaped = Vec::<ShapedSampledTransition<'a>>::new();
         let mut buffer_infos = Vec::new();
         let mut image_infos = Vec::new();
         enum WriteIndex { Buffer(usize), Image(usize) }
@@ -1339,6 +1354,30 @@ impl PersistentDevice {
                     indices.push(WriteIndex::Image(image_infos.len()));
                     image_infos.push(DescriptorImage { sampler: sampler.handle()?, view: NULL_RESOURCE, layout: 0 });
                     counts[0] += 1;
+                }
+                PreparedResource::ShapedTexture { image, view, descriptor } => {
+                    if !Rc::ptr_eq(&self.0, &image.context) || !Rc::ptr_eq(image, &view._parent) {
+                        return Err(GpuError::InvalidDescriptor("foreign shaped texture view"));
+                    }
+                    descriptor.validate(image.descriptor)?;
+                    let mut props = FormatProperties::default();
+                    unsafe { get_format(self.0.physical, offscreen::shaped_format(image.descriptor.format())?, &mut props) };
+                    if props.optimal & 1 == 0 || (needs_linear && props.optimal & 0x1000 == 0) {
+                        return Err(GpuError::InvalidDescriptor("native shaped sample/filter feature unavailable"));
+                    }
+                    for layer in descriptor.base_layer..descriptor.base_layer + descriptor.layer_count {
+                        for mip in descriptor.base_mip..descriptor.base_mip + descriptor.mip_count {
+                            let index = image.descriptor.subresource_index(mip, layer)?;
+                            if !shaped.iter().any(|entry| Rc::ptr_eq(entry.image, image) && entry.index == index) {
+                                let (_, source_stage, barrier, _) = image.transfer_state(mip, layer, SHADER_READ)?;
+                                shaped.push(ShapedSampledTransition { image, index, source_stage, barrier });
+                            }
+                        }
+                    }
+                    let handle = view.resource.as_ref().ok_or(GpuError::InvalidNativeHandle("shaped sampled view"))?.handle;
+                    indices.push(WriteIndex::Image(image_infos.len()));
+                    image_infos.push(DescriptorImage { sampler: NULL_RESOURCE, view: handle, layout: SHADER_READ });
+                    counts[1] += 1;
                 }
                 PreparedResource::Texture { texture, view, descriptor } => {
                     self.texture_owner(texture)?;
@@ -1391,6 +1430,6 @@ impl PersistentDevice {
         // SAFETY: all descriptor arrays remain alive; owners retained until
         // completion and sampled image layouts transition before the draw.
         unsafe { update(device.as_ptr(), writes.len() as u32, writes.as_ptr(), 0, ptr::null()) };
-        Ok(Some(GraphDescriptors { pool, set, sampled }))
+        Ok(Some(GraphDescriptors { pool, set, sampled, shaped }))
     }
 }

@@ -121,7 +121,7 @@ pub struct VertexBufferBinding<'a> { pub buffer: &'a NativeBuffer, pub offset: u
 pub struct IndexBufferBinding<'a> { pub buffer: &'a NativeBuffer, pub offset: u64, pub format: IndexFormat }
 
 #[derive(Clone, Copy)]
-pub enum GraphBindingResource<'a> { Uniform(&'a NativeBuffer), Texture(&'a NativeTextureView), Sampler(&'a NativeSampler) }
+pub enum GraphBindingResource<'a> { Uniform(&'a NativeBuffer), Texture(&'a NativeTextureView), ShapedTexture(&'a NativeImageView), Sampler(&'a NativeSampler) }
 
 #[derive(Clone, Copy)]
 pub struct GraphBinding<'a> { pub binding: u8, pub resource: GraphBindingResource<'a> }
@@ -572,6 +572,30 @@ impl NativeDevice {
                     let same = { let _ = (target, depth_target, resolve_target); false };
                     if same { return Err(GpuError::InvalidDescriptor("graph sampling from current render target is unsupported")); }
                 }
+                (BindingKind::ColorTexture3d | BindingKind::ColorTextureCube, GraphBindingResource::ShapedTexture(view)) => {
+                    use crate::image::{ViewDimension, ImageUsage, ImageAspect};
+                    self.require_backend(view.image.backend)?;
+                    let dimension = if expected.shader.kind == BindingKind::ColorTexture3d { ViewDimension::D3 } else { ViewDimension::Cube };
+                    if view.descriptor.dimension != dimension || view.descriptor.aspect != ImageAspect::Color
+                        || !view.image.descriptor.usage().contains(ImageUsage::SAMPLED) {
+                        return Err(GpuError::InvalidDescriptor("shaped graph view dimension/usage mismatch"));
+                    }
+                    view.descriptor.validate(view.image.descriptor)?;
+                    for layer in view.descriptor.base_layer..view.descriptor.base_layer + view.descriptor.layer_count {
+                        for mip in view.descriptor.base_mip..view.descriptor.base_mip + view.descriptor.mip_count {
+                            if !view.image.initialized[view.image.descriptor.subresource_index(mip, layer)?].get() {
+                                return Err(GpuError::InvalidDescriptor("sampling uninitialized shaped subresource"));
+                            }
+                        }
+                    }
+                    #[cfg(any(target_os = "macos", target_os = "ios"))]
+                    if matches!(view.image.descriptor.format(), crate::image::ImageFormat::R32Float | crate::image::ImageFormat::Rg32Float | crate::image::ImageFormat::Rgba32Float)
+                        && entries.iter().any(|entry| matches!(entry.resource, GraphBindingResource::Sampler(s) if
+                            s.descriptor.min_filter == crate::api::FilterMode::Linear || s.descriptor.mag_filter == crate::api::FilterMode::Linear
+                            || s.descriptor.mip_filter == crate::api::FilterMode::Linear)) {
+                        return Err(GpuError::NotImplemented(Backend::Metal));
+                    }
+                }
                 (BindingKind::Sampler | BindingKind::ComparisonSampler, GraphBindingResource::Sampler(sampler)) => {
                     self.require_backend(sampler.backend)?;
                     if sampler.descriptor.compare.is_some() != (expected.shader.kind == BindingKind::ComparisonSampler) {
@@ -657,6 +681,7 @@ impl NativeDevice {
                     GraphBindingResource::Uniform(buffer) => PreparedResource::Uniform(&buffer.metal),
                     GraphBindingResource::Texture(view) => PreparedResource::Texture { texture: &view.texture.metal, view: &view.metal, descriptor: view.descriptor },
                     GraphBindingResource::Sampler(sampler) => PreparedResource::Sampler { sampler: &sampler.metal, descriptor: sampler.descriptor },
+                    GraphBindingResource::ShapedTexture(view) => PreparedResource::ShapedTexture { image: &view.image.metal, view: &view._metal, descriptor: view.descriptor },
                 };
                 bindings.push(PreparedBinding { plan, resource });
             }
@@ -678,6 +703,7 @@ impl NativeDevice {
                     GraphBindingResource::Uniform(buffer) => PreparedResource::Uniform(&buffer.vulkan),
                     GraphBindingResource::Texture(view) => PreparedResource::Texture { texture: &view.texture.vulkan, view: &view.vulkan, descriptor: view.descriptor },
                     GraphBindingResource::Sampler(sampler) => PreparedResource::Sampler { sampler: &sampler.vulkan, descriptor: sampler.descriptor },
+                    GraphBindingResource::ShapedTexture(view) => PreparedResource::ShapedTexture { image: &view.image.vulkan, view: &view._vulkan, descriptor: view.descriptor },
                 };
                 bindings.push(PreparedBinding { plan, resource });
             }

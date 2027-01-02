@@ -237,23 +237,24 @@ pub fn scan_index_chunk(bytes: &[u8], format: IndexFormat, base_vertex: i32) -> 
 /// Fully checked draw inputs, keeping concrete native owners borrowed through
 /// synchronous submission. Backend adapters still check device identity.
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows"))]
-pub(crate) enum PreparedResource<'a, T, B, V, S> {
+pub(crate) enum PreparedResource<'a, T, B, V, S, I, IV> {
     Uniform(&'a Rc<B>),
     Texture { texture: &'a Rc<T>, view: &'a Rc<V>, descriptor: TextureViewDescriptor },
     Sampler { sampler: &'a Rc<S>, descriptor: crate::api::SamplerDescriptor },
+    ShapedTexture { image: &'a Rc<I>, view: &'a Rc<IV>, descriptor: crate::image::ImageViewDescriptor },
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows"))]
-pub(crate) struct PreparedBinding<'a, T, B, V, S> {
+pub(crate) struct PreparedBinding<'a, T, B, V, S, I, IV> {
     pub plan: RenderBindingPlan,
-    pub resource: PreparedResource<'a, T, B, V, S>,
+    pub resource: PreparedResource<'a, T, B, V, S, I, IV>,
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows"))]
 pub(crate) struct PreparedDepth<'a, T> { pub texture: &'a Rc<T>, pub mip: u32, pub clear: f32 }
 
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows"))]
-pub(crate) struct PreparedDraw<'a, T, B, V, S> {
+pub(crate) struct PreparedDraw<'a, T, B, V, S, I, IV> {
     pub target: &'a Rc<T>,
     pub mip: u32,
     pub extent: Extent2d,
@@ -267,5 +268,5 @@ pub(crate) struct PreparedDraw<'a, T, B, V, S> {
     pub range: DrawRange,
     pub instances: DrawRange,
     pub base_vertex: i32,
-    pub bindings: Vec<PreparedBinding<'a, T, B, V, S>>,
+    pub bindings: Vec<PreparedBinding<'a, T, B, V, S, I, IV>>,
 }
