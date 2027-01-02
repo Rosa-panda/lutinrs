@@ -175,3 +175,5 @@ unprojection, viewport/scissor coordinate orientation, and image-row orientation
 on both native backends. The #185 window/scene integration remains gated.
 
 `TextureFormat::Depth16Unorm` adds two-byte depth attachments and comparison sampling on native devices supporting D16. Metal uses the documented Apple2/Mac2 capability floor; depth bias on older Apple2 hardware is conservatively rejected as documented by Apple: [Depth16Unorm](https://developer.apple.com/documentation/metal/mtlpixelformat/depth16unorm).
+
+`TextureFormat::Depth24Stencil8` selects the four-byte depth/stencil format when native format support permits. The same conservative attachment-only, one-mip/single-sample restriction applies as D32S8. Metal requires its documented depth24-stencil8 support property; unsupported adapters fail explicitly.

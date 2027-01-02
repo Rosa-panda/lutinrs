@@ -44,6 +44,13 @@ mod native {
         }};
     }
 
+    fn metal_supports_depth24_stencil8(device: Object) -> bool {
+        // SAFETY: fixed static NUL-terminated documented property selector.
+        let selector = unsafe { sel_registerName(c"isDepth24Stencil8PixelFormatSupported".as_ptr()) };
+        send!(device, c"respondsToSelector:", i8, Sel => selector) != 0
+            && send!(device, c"isDepth24Stencil8PixelFormatSupported", i8) != 0
+    }
+
     fn metal_supports_family(device: Object, family: isize) -> bool {
         // SAFETY: fixed static NUL-terminated Objective-C selector.
         let selector = unsafe { sel_registerName(c"supportsFamily:".as_ptr()) };
@@ -332,6 +339,7 @@ mod native {
             TextureFormat::Rgb10a2Unorm => 90,
             TextureFormat::Rg11b10Float => 92,
             TextureFormat::Depth16Unorm => 250,
+            TextureFormat::Depth24Stencil8 => 255,
             TextureFormat::Depth32Float => 252,
             TextureFormat::Depth32FloatStencil8 => 260,
         }
@@ -431,6 +439,9 @@ mod native {
 
         pub(crate) fn create_texture(&self, descriptor: TextureDescriptor) -> Result<Rc<PersistentResource>, GpuError> {
             self.active()?;
+            if descriptor.format() == TextureFormat::Depth24Stencil8 && !metal_supports_depth24_stencil8(self.0.device.ptr()) {
+                return Err(GpuError::NotImplemented(Backend::Metal));
+            }
             if descriptor.format() == TextureFormat::Depth16Unorm && !metal_supports_family(self.0.device.ptr(), 1002) && !metal_supports_family(self.0.device.ptr(), 2002) {
                 return Err(GpuError::NotImplemented(Backend::Metal));
             }
@@ -956,6 +967,9 @@ mod native {
             plan: &crate::render_plan::RenderPlan) -> Result<Rc<PersistentGraphPipeline>, GpuError> {
             use crate::api::{VertexFormat, VertexStepMode, BlendFactor, BlendOperation};
             self.active()?;
+            if plan.depth().is_some_and(|depth| depth.format == TextureFormat::Depth24Stencil8) && !metal_supports_depth24_stencil8(self.0.device.ptr()) {
+                return Err(GpuError::NotImplemented(Backend::Metal));
+            }
             if plan.depth().is_some_and(|depth| depth.format == TextureFormat::Depth16Unorm)
                 && !metal_supports_family(self.0.device.ptr(), 1002) && !metal_supports_family(self.0.device.ptr(), 2002) {
                 return Err(GpuError::NotImplemented(Backend::Metal));

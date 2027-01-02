@@ -125,6 +125,7 @@ pub enum TextureFormat {
     Rgb10a2Unorm,
     Rg11b10Float,
     Depth16Unorm,
+    Depth24Stencil8,
     Depth32Float,
     Depth32FloatStencil8,
 }
@@ -141,9 +142,9 @@ impl TextureFormat {
     }
 
     pub const fn is_depth(self) -> bool {
-        matches!(self, Self::Depth16Unorm | Self::Depth32Float | Self::Depth32FloatStencil8)
+        matches!(self, Self::Depth16Unorm | Self::Depth24Stencil8 | Self::Depth32Float | Self::Depth32FloatStencil8)
     }
-    pub const fn has_stencil(self) -> bool { matches!(self, Self::Depth32FloatStencil8) }
+    pub const fn has_stencil(self) -> bool { matches!(self, Self::Depth24Stencil8 | Self::Depth32FloatStencil8) }
 }
 
 /// Validated backend-independent 2D texture descriptor.
