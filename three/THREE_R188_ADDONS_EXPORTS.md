@@ -299,3 +299,5 @@ Core/addons scope distinction: Addons entrypoint is separate from Three.Core/Thr
 - TTFLoader WOFF1 TrueType wrapper now reconstructs bounded sfnt and reuses native glyph decoding. WOFF2 and CFF remain unsupported.
 
 - TTFLoader accepts selected static glyf TTC v1/v2 face and offers metadata face count/name; CFF/CFF2/variable decode still unsupported.
+
+- TTFLoader static CFF1 Type2 ordinary outline subset now includes CID FDSelect 0/3 and common subroutines/paths, still not full opentype.js parity (CFF2, variable, exotic operators/FD matrix rejected).

@@ -1,4 +1,4 @@
-//! Static, unhinted TrueType design-outline reader. Reference OpenType 1.9.1
+//! Static, unhinted OpenType design-outline reader. Reference OpenType 1.9.1
 //! glyf/loca/cmap/head/hhea/hmtx/maxp and r188 TTFLoader interface. Unlike the
 //! JS converter, native Font retains one common original design-unit scale.
 use super::{Font,FontError,Outline,TypefaceGlyph};
@@ -27,8 +27,8 @@ fn woff1(bytes:&[u8])->R<Vec<u8>>{
     if bytes.len()<44{return Err(BAD);}
     if u32at(bytes,0)?!=0x774f4646{return Err(BAD);}
     let flavor=u32at(bytes,4)?;
-    if !matches!(flavor,0x00010000|0x74727565){
-        return Err(FontError::Unsupported("WOFF container does not contain TrueType outlines"));
+    if !matches!(flavor,0x00010000|0x74727565|0x4f54544f){
+        return Err(FontError::Unsupported("WOFF container does not contain supported OpenType outlines"));
     }
     if u32at(bytes,8)? as usize!=bytes.len()||u16at(bytes,14)?!=0{return Err(BAD);}
     let n=usize::from(u16at(bytes,12)?);
@@ -379,7 +379,7 @@ fn family_name(bytes:&[u8])->R<Option<String>>{
     Ok(best.map(|(_,s)|s))
 }
 
-/// TrueType glyf outlines in standalone sfnt, selected TTC face or WOFF1, no font assets, hinting, rasterization,
+/// Static TrueType glyf or CFF1 outlines in standalone sfnt, selected TTC/OTC face or WOFF1. No font assets, hinting, rasterization,
 /// shaping, external parser or runtime dependency. Optional reversed winding
 /// corresponds to the r188 converter's reversed switch.
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
@@ -393,8 +393,8 @@ impl TTFLoader{
         if matches!(u32at(bytes,0)?,0x00010000|0x74727565|0x4f54544f|0x774f4646){Ok(1)}
         else{Err(FontError::Unsupported("font container"))}
     }
-    /// Query authored face name without decoding its glyphs. A CFF face may
-    /// have a readable name but still be unsupported for outline decoding.
+    /// Query authored face name without decoding its glyphs. An unsupported
+    /// outline format may still have a readable name.
     pub fn face_family_name(bytes:&[u8],face:usize)->R<Option<String>>{
         let unpacked;
         let bytes=if bytes.starts_with(b"wOFF"){unpacked=woff1(bytes)?;unpacked.as_slice()}else{bytes};
@@ -426,8 +426,8 @@ impl TTFLoader{
             unpacked=woff1(bytes)?;unpacked.as_slice()
         }else{bytes};
         let offset=face_offset(bytes,face)?;
-        if u32at(bytes,offset)?==0x4f54544f{return Err(FontError::Unsupported("CFF or CFF2 glyph outlines"));}
         let t=tables_at(bytes,offset)?;
+        if u32at(bytes,offset)?==0x4f54544f{return cff::parse_cff(&t,selected,self.reversed);}
         if t.contains_key(b"fvar"){return Err(FontError::Unsupported("variable TrueType font"));}
         let head=table(&t,b"head")?;let maxp=table(&t,b"maxp")?;let hhea=table(&t,b"hhea")?;
         let hmtx=table(&t,b"hmtx")?;let loca=table(&t,b"loca")?;let glyf=table(&t,b"glyf")?;
@@ -464,3 +464,5 @@ impl TTFLoader{
             y_min,y_max,underline_thickness,glyphs})
     }
 }
+
+mod cff;
