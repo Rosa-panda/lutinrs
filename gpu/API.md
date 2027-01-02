@@ -442,3 +442,7 @@ Storage-image pipeline creation now deduplicates and checks the declared native 
 `NativeBufferComputePass` / `execute_buffer_compute_passes` execute up to 64 graph-generated ordinary vec4 map/zip passes in one native submission. The caller initializes input buffer contents; subsequent passes may read previous outputs. A distinct element count has an immutable private uniform for the whole submission, while repeated counts share it. Vulkan inserts per-pass compute/transfer/host visibility barriers; Metal serial compute encoders share the command buffer. Legacy single dispatches use the same native path.
 
 `persistent_resources --compute-sequence` chains count-3 and count-2 vec4 maps through an owned intermediate, checking both transformed output and the untouched final element. This is a local example; no runtime validation is claimed for this code revision.
+
+`Graph::sample_spatial_grad` accepts explicit Float3 derivatives for ordinary volume and cube sampled textures in a fragment graph. SPIR-V uses the matching spatial sampled-image type and Grad operand; Metal emits gradient3d/gradientcube. Vertex graphs reject gradient sampling as before. Cube derivatives are pre-projection 3D direction derivatives, not face-local UV. See Khronos SPIR-V and Apple's Metal Shading Language Specification; native examples remain local validation.
+
+`spatial_graph --gradient` exercises the 3D volume and cube-direction gradient paths with tiny synthetic owned textures and retains the ordinary array/line sampling checks.

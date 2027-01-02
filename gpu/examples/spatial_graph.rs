@@ -22,8 +22,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let center = fragment.constant::<Float3>(&[0.5, 0.5, 0.5])?;
     let direction = fragment.constant::<Float3>(&[1.0, 0.0, 0.0])?;
     let lod = fragment.constant::<Float>(&[0.0])?;
-    let a = fragment.sample_spatial_lod(volume, sampler, center, lod)?;
-    let b = fragment.sample_spatial_lod(cube, sampler, direction, lod)?;
+    let (a,b)=if std::env::args().any(|arg|arg=="--gradient") {
+        let dx=fragment.constant::<Float3>(&[0.0,0.125,0.0])?;
+        let dy=fragment.constant::<Float3>(&[0.0,0.0,0.125])?;
+        (fragment.sample_spatial_grad(volume,sampler,center,dx,dy)?,fragment.sample_spatial_grad(cube,sampler,direction,dx,dy)?)
+    } else { (fragment.sample_spatial_lod(volume,sampler,center,lod)?,fragment.sample_spatial_lod(cube,sampler,direction,lod)?) };
     let uv = fragment.constant::<Float2>(&[0.5, 0.5])?;
     let c = fragment.sample_array_lod(array, sampler, uv, 1, lod)?;
     let output = fragment.mul(a, b)?;

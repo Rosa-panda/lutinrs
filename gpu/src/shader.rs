@@ -128,7 +128,7 @@ enum Op {
     Swizzle(usize, [u8; 4]), Splat(usize), Negate(usize),
     Sample { texture: u8, sampler: u8, uv: usize, lod: Option<usize> },
     SampleOffset2d { texture: u8, sampler: u8, uv: usize, lod: Option<usize>, offset: [i8; 2] },
-    SampleGrad2d { texture: u8, sampler: u8, uv: usize, dx: usize, dy: usize },
+    SampleGrad { texture: u8, sampler: u8, uv: usize, dx: usize, dy: usize },
     SampleBias2d { texture: u8, sampler: u8, uv: usize, bias: usize },
     TextureExtent { texture: u8, levels: bool, mip: u32 },
     Fetch2d { texture: u8, x: ArrayLayer, y: ArrayLayer, mip: u32 },
@@ -791,6 +791,16 @@ impl Graph {
         self.sample_spatial_inner(texture, sampler, coordinate, None)
     }
 
+    /// Fragment-only explicit volume/cube texture gradients.
+    /// Direction derivatives use the three-dimensional coordinate before the
+    /// native sampler's cube projection, rather than face-local 2D derivatives.
+    pub fn sample_spatial_grad(&mut self,texture:SpatialTexture,sampler:Sampler,coordinate:Expr<Float3>,dx:Expr<Float3>,dy:Expr<Float3>) -> Result<Expr<Float4>,GpuError> {
+        if texture.graph!=self.id || sampler.graph!=self.id || !matches!(texture.kind,BindingKind::ColorTexture3d|BindingKind::ColorTextureCube) || self.bindings[usize::from(texture.binding)]!=Some(texture.kind) || self.bindings[usize::from(sampler.binding)]!=Some(BindingKind::Sampler) {
+            return Err(GpuError::InvalidDescriptor("foreign/incompatible spatial gradient texture or sampler"));
+        }
+        self.push(Op::SampleGrad { texture:texture.binding,sampler:sampler.binding,uv:self.get(coordinate)?,dx:self.get(dx)?,dy:self.get(dy)? })
+    }
+
     fn sample_spatial_inner(&mut self, texture: SpatialTexture, sampler: Sampler, coordinate: Expr<Float3>, lod: Option<Expr<Float>>) -> Result<Expr<Float4>, GpuError> {
         if texture.graph != self.id || sampler.graph != self.id
             || self.bindings[usize::from(texture.binding)] != Some(texture.kind)
@@ -1088,7 +1098,7 @@ impl Graph {
     /// Fragment-only explicit texture-space gradients (for custom UV transforms/LOD).
     pub fn sample_grad(&mut self, texture: Texture2d, sampler: Sampler, uv: Expr<Float2>, dx: Expr<Float2>, dy: Expr<Float2>) -> Result<Expr<Float4>, GpuError> {
         self.validate_sample2d(texture, sampler)?;
-        self.push(Op::SampleGrad2d { texture: texture.binding, sampler: sampler.binding, uv: self.get(uv)?, dx: self.get(dx)?, dy: self.get(dy)? })
+        self.push(Op::SampleGrad { texture: texture.binding, sampler: sampler.binding, uv: self.get(uv)?, dx: self.get(dx)?, dy: self.get(dy)? })
     }
 
     /// Fragment-only offset to the implicitly selected texture LOD.
@@ -1325,7 +1335,7 @@ impl Graph {
         if self.input_interpolation.iter().any(|mode| *mode != Interpolation::Perspective) {
             return Err(GpuError::InvalidDescriptor("vertex attributes cannot specify varying interpolation"));
         }
-        if self.nodes.iter().any(|node| matches!(node.op, Op::Sample { lod: None, .. } | Op::SampleOffset2d { lod: None, .. } | Op::SampleGrad2d { .. } | Op::SampleBias2d { .. } | Op::ArraySample { lod: None, .. } | Op::DepthSample { .. } | Op::DepthValue { level_zero: false, .. } | Op::DepthGatherAverage { .. })) {
+        if self.nodes.iter().any(|node| matches!(node.op, Op::Sample { lod: None, .. } | Op::SampleOffset2d { lod: None, .. } | Op::SampleGrad { .. } | Op::SampleBias2d { .. } | Op::ArraySample { lod: None, .. } | Op::DepthSample { .. } | Op::DepthValue { level_zero: false, .. } | Op::DepthGatherAverage { .. })) {
             return Err(GpuError::InvalidDescriptor("vertex shader sampling requires explicit level or bounded fetch"));
         }
         if self.nodes.iter().any(|node| matches!(node.op, Op::Derivative(..))) {
@@ -1529,8 +1539,9 @@ impl Graph {
                     if let Some(lod) = lod { let _ = write!(source, ", level(n{lod})"); }
                     let _ = write!(source, ", int2({x}, {y}))");
                 }
-                Op::SampleGrad2d { texture, sampler, uv, dx, dy } => {
-                    let _ = write!(source, "t{texture}.sample(s{sampler}, n{uv}, gradient2d(n{dx}, n{dy}))");
+                Op::SampleGrad { texture, sampler, uv, dx, dy } => {
+                    let gradient=match self.bindings[usize::from(texture)] { Some(BindingKind::ColorTexture3d)=>"gradient3d",Some(BindingKind::ColorTextureCube)=>"gradientcube",_=>"gradient2d" };
+                    let _ = write!(source, "t{texture}.sample(s{sampler}, n{uv}, {gradient}(n{dx}, n{dy}))");
                 }
                 Op::SampleBias2d { texture, sampler, uv, bias } => {
                     let _ = write!(source, "t{texture}.sample(s{sampler}, n{uv}, bias(n{bias}))");
@@ -2420,8 +2431,9 @@ impl Graph {
                     if let Some(lod) = lod { inst(&mut body, 88, &[ty, value, combined, id(uv), 0x0a, id(lod), offset]); }
                     else { inst(&mut body, 87, &[ty, value, combined, id(uv), 8, offset]); }
                 }
-                Op::SampleGrad2d { texture, sampler, uv, dx, dy } => {
+                Op::SampleGrad { texture, sampler, uv, dx, dy } => {
                     let image = alloc(); let sample = alloc(); let combined = alloc();
+                    let (image_type,sampled_type)=match self.bindings[usize::from(texture)] { Some(BindingKind::ColorTexture3d)=>(image3_type,sampled3_type),Some(BindingKind::ColorTextureCube)=>(image_cube_type,sampled_cube_type),_=>(image_type,sampled_type) };
                     inst(&mut body, 61, &[image_type, image, resource_vars[usize::from(texture)]]);
                     inst(&mut body, 61, &[sampler_type, sample, resource_vars[usize::from(sampler)]]);
                     inst(&mut body, 86, &[sampled_type, combined, image, sample]);
