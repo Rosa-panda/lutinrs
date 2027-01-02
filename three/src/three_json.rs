@@ -138,10 +138,23 @@ impl Writer{
                 }
             }
             Node::Light(l)=>{
+                l.validate_spot_projection().map_err(|_|ThreeJsonError::Invalid)?;
+                if l.spot_map.is_some()||l.ies_map.is_some()||l.spot_projection!=crate::SpotProjection::Cone{return Err(ThreeJsonError::UnsupportedFeature("projected/IES spot light native JSON texture resources"));}
                 let kind=match l.kind{crate::LightKind::Ambient=>"AmbientLight",crate::LightKind::Directional=>"DirectionalLight",crate::LightKind::Hemisphere=>"HemisphereLight",crate::LightKind::Point=>"PointLight",crate::LightKind::Spot=>"SpotLight",crate::LightKind::RectArea=>"RectAreaLight",_=>return Err(ThreeJsonError::UnsupportedFeature("native JSON custom light"))};
                 if [l.intensity,l.distance,l.decay,l.angle,l.penumbra,l.area_size.x,l.area_size.y].iter().any(|v|!v.is_finite()){return Err(ThreeJsonError::Invalid);}
                 let mut o=l.object.clone();o.cast_shadow=l.cast_shadow;
                 let mut extra=format!(",\"color\":{},\"intensity\":{},\"groundColor\":{},\"distance\":{},\"decay\":{},\"angle\":{},\"penumbra\":{},\"width\":{},\"height\":{}",color(l.color)?,l.intensity,color(l.ground_color)?,l.distance,l.decay,l.angle,l.penumbra,l.area_size.x,l.area_size.y);
+                if l.shadow_parameters!=crate::ShadowParameters::default()||l.shadow_camera.is_some()||l.spot_focus!=1.0||l.spot_aspect.is_some(){
+                    if !matches!(l.kind,crate::LightKind::Directional|crate::LightKind::Spot|crate::LightKind::Point){return Err(ThreeJsonError::UnsupportedFeature("shadow record for nonshadow light"));}
+                    let p=l.shadow_parameters;
+                    let mut shadow=format!("{{\"intensity\":{},\"bias\":{},\"normalBias\":{},\"radius\":{},\"mapSize\":[{},{}],\"blurSamples\":{},\"mapType\":{},\"autoUpdate\":{}",p.intensity,p.bias,p.normal_bias,p.radius,p.map_size[0],p.map_size[1],p.blur_samples,p.map_type.three_id(),p.auto_update);
+                    if l.kind==crate::LightKind::Spot{
+                        shadow.push_str(&format!(",\"focus\":{}",l.spot_focus));
+                        if let Some(aspect)=l.spot_aspect{shadow.push_str(&format!(",\"aspect\":{aspect}"));}
+                    }
+                    if let Some(camera)=&l.shadow_camera{let record=self.node(&Node::Camera(camera.clone()),depth+1)?;shadow.push_str(&format!(",\"camera\":{record}"));}
+                    shadow.push('}');extra.push_str(&format!(",\"shadow\":{shadow}"));
+                }
                 if matches!(l.kind,crate::LightKind::Directional|crate::LightKind::Spot){
                     let target_id=self.id()?;let mut target=Object3D::new();target.position=l.target;
                     extra.push_str(&format!(",\"target\":{}",quote(&target_id)));

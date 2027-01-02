@@ -614,7 +614,7 @@ impl ObjectLoader{
         }
         fn object(j:&crate::json::Json)->Result<crate::Object3D,LoaderError>{
             for key in j.object()?.keys(){
-                if !matches!(key.as_str(),"uuid"|"type"|"name"|"matrix"|"matrixAutoUpdate"|"visible"|"layers"|"castShadow"|"receiveShadow"|"renderOrder"|"up"|"userData"|"children"|"geometry"|"material"|"background"|"environment"|"fog"|"morphTargetInfluences"|"morphTargetDictionary"|"fov"|"zoom"|"near"|"far"|"aspect"|"focus"|"filmGauge"|"filmOffset"|"view"|"left"|"right"|"top"|"bottom"|"color"|"intensity"|"groundColor"|"distance"|"decay"|"angle"|"penumbra"|"width"|"height"|"target"|"center"|"levels"|"autoUpdate"|"transition"){return Err(LoaderError::Unsupported{line:0});}
+                if !matches!(key.as_str(),"uuid"|"type"|"name"|"matrix"|"matrixAutoUpdate"|"visible"|"layers"|"castShadow"|"receiveShadow"|"renderOrder"|"up"|"userData"|"children"|"geometry"|"material"|"background"|"environment"|"fog"|"morphTargetInfluences"|"morphTargetDictionary"|"fov"|"zoom"|"near"|"far"|"aspect"|"focus"|"filmGauge"|"filmOffset"|"view"|"left"|"right"|"top"|"bottom"|"color"|"intensity"|"groundColor"|"distance"|"decay"|"angle"|"penumbra"|"width"|"height"|"target"|"center"|"levels"|"autoUpdate"|"transition"|"shadow"){return Err(LoaderError::Unsupported{line:0});}
             }
             let mut o=crate::Object3D::new();
             if let Some(n)=j.get("name"){o.name=n.string()?.to_owned();}
@@ -711,6 +711,7 @@ impl ObjectLoader{
                 return Ok(lod.into());
             }
             if j.get("levels").is_some()||j.get("autoUpdate").is_some()||j.get("transition").is_some(){return Err(LoaderError::Unsupported{line:0});}
+            if j.get("shadow").is_some()&&!matches!(kind,"DirectionalLight"|"SpotLight"|"PointLight"){return Err(LoaderError::Unsupported{line:0});}
             let drawable:Option<crate::Node>=match kind{
                 "Mesh"=>{
                     let g=geometry.get(required_json(j,"geometry")?.string()?).ok_or(LoaderError::Malformed{line:0})?;
@@ -777,6 +778,26 @@ impl ObjectLoader{
                     let mut light=crate::Light::new(light_kind,color(j,"color",crate::Color::WHITE)?,number(j,"intensity",1.0)?);
                     light.ground_color=color(j,"groundColor",crate::Color::BLACK)?;light.distance=number(j,"distance",0.0)?;light.decay=number(j,"decay",2.0)?;light.angle=number(j,"angle",std::f32::consts::FRAC_PI_3)?;light.penumbra=number(j,"penumbra",0.0)?;
                     light.area_size=Vector2::new(number(j,"width",10.0)?,number(j,"height",10.0)?);light.cast_shadow=o.cast_shadow;
+                    if let Some(shadow)=j.get("shadow"){
+                        if !matches!(light_kind,crate::LightKind::Directional|crate::LightKind::Spot|crate::LightKind::Point){return Err(LoaderError::Unsupported{line:0});}
+                        for key in shadow.object()?.keys(){if !matches!(key.as_str(),"intensity"|"bias"|"normalBias"|"radius"|"mapSize"|"blurSamples"|"mapType"|"autoUpdate"|"focus"|"aspect"|"camera"){return Err(LoaderError::Unsupported{line:0});}}
+                        let p=&mut light.shadow_parameters;
+                        p.intensity=number(shadow,"intensity",p.intensity)?;p.bias=number(shadow,"bias",p.bias)?;p.normal_bias=number(shadow,"normalBias",p.normal_bias)?;p.radius=number(shadow,"radius",p.radius)?;
+                        p.auto_update=shadow.get("autoUpdate").map(|v|v.boolean()).transpose()?.unwrap_or(true);
+                        if let Some(value)=shadow.get("mapSize"){let a=value.array()?;if a.len()!=2{return Err(LoaderError::Malformed{line:0});}p.map_size=[u32::try_from(a[0].uint()?).map_err(|_|LoaderError::Limit)?,u32::try_from(a[1].uint()?).map_err(|_|LoaderError::Limit)?];}
+                        if let Some(value)=shadow.get("blurSamples"){p.blur_samples=u32::try_from(value.uint()?).map_err(|_|LoaderError::Limit)?;}
+                        if let Some(value)=shadow.get("mapType"){p.map_type=crate::ShadowMapType::from_three_id(u32::try_from(value.uint()?).map_err(|_|LoaderError::Limit)?).map_err(|_|LoaderError::Unsupported{line:0})?;}
+                        p.validate().map_err(|_|LoaderError::Malformed{line:0})?;
+                        if light_kind==crate::LightKind::Spot{
+                            light.spot_focus=number(shadow,"focus",1.0)?;
+                            light.spot_aspect=shadow.get("aspect").filter(|v|!matches!(v,crate::json::Json::Null)).map(record_f32).transpose()?;
+                        }else if shadow.get("focus").is_some()||shadow.get("aspect").is_some(){return Err(LoaderError::Unsupported{line:0});}
+                        if let Some(camera)=shadow.get("camera"){
+                            let c=walk(camera,geometry,mats,depth+1,budget,crate::Matrix4::new(),target_positions)?;
+                            if let crate::Node::Camera(c)=c{light.shadow_camera=Some(c);}else{return Err(LoaderError::Malformed{line:0});}
+                        }
+                        light.validate_spot_projection().map_err(|_|LoaderError::Malformed{line:0})?;
+                    }
                     if let Some(target)=j.get("target"){let point=target_positions.get(target.string()?).ok_or(LoaderError::Malformed{line:0})?;
                         light.target=parent.inverted().and_then(|m|m.transform_point(*point)).map_err(|_|LoaderError::Malformed{line:0})?;}
                     if light.intensity<0.0||light.distance<0.0||light.decay<0.0||light.angle<=0.0||!(0.0..=1.0).contains(&light.penumbra)||light.area_size.x<=0.0||light.area_size.y<=0.0{return Err(LoaderError::Malformed{line:0});}

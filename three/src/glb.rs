@@ -566,6 +566,8 @@ impl Writer {
         self.account_json(json.len())?;self.nodes[i]=json;Ok(())
     }
     fn light(&mut self, light: &Light) -> Result<(Object3D, String), ExportError> {
+        light.validate_spot_projection().map_err(|_|ExportError::InvalidLight)?;
+        if light.has_extended_spot()||light.shadow_camera.is_some(){return Err(ExportError::UnsupportedFeature("projected/IES spot or custom shadow camera in standard glTF"));}
         if !light.matrix_auto_update {
             return Err(ExportError::UnsupportedFeature("manual light matrix"));
         }
@@ -641,6 +643,10 @@ impl Writer {
             if light.kind==LightKind::RectArea{extra.push_str(&format!(",\"areaSize\":{}",nums(&[light.area_size.x,light.area_size.y])));}
             if let Some(sh)=light.harmonics{let data:Vec<_>=sh.coefficients.into_iter().flat_map(|c|c.to_array()).collect();extra.push_str(&format!(",\"harmonics\":{}",nums(&data)));}
             extra.push_str("}}");
+        }
+        if light.shadow_parameters!=crate::ShadowParameters::default(){
+            let p=light.shadow_parameters;extra.truncate(extra.len()-2);
+            extra.push_str(&format!(",\"shadowParameters\":{{\"intensity\":{},\"bias\":{},\"normalBias\":{},\"radius\":{},\"mapSize\":[{},{}],\"blurSamples\":{},\"mapType\":{},\"autoUpdate\":{},\"needsUpdate\":{}}}}}}}",p.intensity,p.bias,p.normal_bias,p.radius,p.map_size[0],p.map_size[1],p.blur_samples,p.map_type.three_id(),p.auto_update,p.needs_update));
         }
         Ok((object, extra))
     }

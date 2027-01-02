@@ -480,8 +480,8 @@ Pin: [official ef8cc6431ec0caea30aa9326dcf5d55d83f77391](https://github.com/mrdo
 | StorageBufferAttribute | `src/renderers/common/StorageBufferAttribute.js` | #185 renderer pending |
 | StorageInstancedBufferAttribute | `src/renderers/common/StorageInstancedBufferAttribute.js` | #185 renderer pending |
 | IndirectStorageBufferAttribute | `src/renderers/common/IndirectStorageBufferAttribute.js` | #185 renderer pending |
-| IESSpotLight | `src/lights/webgpu/IESSpotLight.js` | #182 foundational pending |
-| ProjectorLight | `src/lights/webgpu/ProjectorLight.js` | #182 foundational pending |
+| IESSpotLight | `src/lights/webgpu/IESSpotLight.js` | #182 native data and bounded CPU spot modulation; shader node pending |
+| ProjectorLight | `src/lights/webgpu/ProjectorLight.js` | #182 native data and bounded CPU spot modulation; shader node pending |
 | NodeLoader | `src/loaders/nodes/NodeLoader.js` | #185 renderer pending |
 | NodeObjectLoader | `src/loaders/nodes/NodeObjectLoader.js` | #185 renderer pending |
 | NodeMaterialLoader | `src/loaders/nodes/NodeMaterialLoader.js` | #185 renderer pending |

@@ -619,6 +619,7 @@ struct WorldLight {
     position: Vector3,
     direction: Vector3,
     area_axes:[Vector3;2],
+    spot_axes:[Vector3;2],
 }
 
 fn collect_lights(scene: &Scene,camera_layers:crate::Layers,eye:Option<Vector3>) -> Result<Vec<WorldLight>, StudioError> {
@@ -671,16 +672,20 @@ fn collect_lights(scene: &Scene,camera_layers:crate::Layers,eye:Option<Vector3>)
                     LightKind::RectArea=>world.columns[0].cross(world.columns[1]).normalized()*(-1.0),
                     _ => Vector3::Y,
                 };
+                l.validate_spot_projection().map_err(|_|StudioError::InvalidScene)?;
                 if l.kind==LightKind::RectArea&&(!l.area_size.is_finite()||l.area_size.x<=0.0||l.area_size.y<=0.0){return Err(StudioError::InvalidScene);}
                 if l.kind==LightKind::Probe&&l.harmonics.is_none_or(|h|h.coefficients.iter().any(|v|!v.is_finite())){return Err(StudioError::InvalidScene);}
                 if direction == Vector3::ZERO {
                     return Err(StudioError::InvalidScene);
                 }
+                let mut right=parent.vector(l.up).cross(direction).normalized();
+                if right==Vector3::ZERO{right=(if direction.y.abs()<0.9{Vector3::Y}else{Vector3::X}).cross(direction).normalized();}
+                let spot_axes=[right,direction.cross(right).normalized()];
                 out.push(WorldLight {
                     light: l.clone(),
                     position: world.offset,
                     direction,
-                    area_axes:[world.columns[0]*l.area_size.x,world.columns[1]*l.area_size.y],
+                    area_axes:[world.columns[0]*l.area_size.x,world.columns[1]*l.area_size.y],spot_axes,
                 });
             }
             Node::Additional(extra) => match extra.as_ref(){
@@ -911,12 +916,27 @@ fn shadow_bvh(triangles:&[Triangle],lights:&[WorldLight],ambient_occlusion:Optio
 struct ShadowContext<'a>{bvh:&'a crate::TriangleBvh,remaining:std::cell::Cell<usize>}
 impl<'a> ShadowContext<'a>{fn new(bvh:&'a crate::TriangleBvh)->Self{Self{bvh,remaining:std::cell::Cell::new(60_000_000)}}}
 fn ray_occluded(bvh:Option<&ShadowContext<'_>>,point:Vector3,normal:Vector3,direction:Vector3,max:f32)->Result<bool,StudioError>{
+    ray_occluded_with_bias(bvh,point,normal,direction,max,0.0)
+}
+fn ray_occluded_with_bias(bvh:Option<&ShadowContext<'_>>,point:Vector3,normal:Vector3,direction:Vector3,max:f32,normal_bias:f32)->Result<bool,StudioError>{
     let Some(bvh)=bvh else{return Ok(false);};
     let bias=1e-5_f32.max(point.length()*1e-7);
     if max<=bias*2.0{return Ok(false);}
     let remaining=bvh.remaining.get();if remaining==0{return Err(StudioError::TooLarge);}
-    let (hit,work)=bvh.bvh.occluded_with_work(crate::Ray::new(point+normal*bias,direction),bias,max-bias,remaining.min(8192)).map_err(|_|StudioError::TooLarge)?;
+    let (hit,work)=bvh.bvh.occluded_with_work(crate::Ray::new(point+normal*(bias+normal_bias),direction),bias,max-bias,remaining.min(8192)).map_err(|_|StudioError::TooLarge)?;
     bvh.remaining.set(remaining.saturating_sub(work));Ok(hit)
+}
+fn light_visibility(light:&Light,bvh:Option<&ShadowContext<'_>>,point:Vector3,normal:Vector3,direction:Vector3,max:f32,receives:bool)->Result<f32,StudioError>{
+    if !light.cast_shadow||!receives||light.shadow_parameters.intensity<=0.0{return Ok(1.0);}
+    let hit=ray_occluded_with_bias(bvh,point,normal,direction,max,light.shadow_parameters.normal_bias)?;
+    Ok(if hit{1.0-light.shadow_parameters.intensity}else{1.0})
+}
+fn spot_effect(world:&WorldLight,direction_to_light:Vector3)->Result<(f32,Color),StudioError>{
+    let l=&world.light;
+    if !l.has_extended_spot(){return Ok((spot_attenuation(direction_to_light.dot(world.direction),l.angle,l.penumbra),Color::WHITE));}
+    let d=direction_to_light*(-1.0);
+    let local=Vector3::new(d.dot(world.spot_axes[0]),d.dot(world.spot_axes[1]),direction_to_light.dot(world.direction));
+    l.spot_modulation_prevalidated(local).map_err(|_|StudioError::UnsupportedMaterial)
 }
 /// Native shadow-only receiver mask, analogous to the product of light
 /// visibility in r188 ShadowMaterial. The CPU uses its bounded geometric ray
@@ -929,25 +949,26 @@ fn shadow_receiver_alpha(point:Vector3,normal:Vector3,receives:bool,lights:&[Wor
         match l.kind{
             LightKind::Directional=>{
                 let d=world.direction;
-                if normal.dot(d)>0.0&&ray_occluded(bvh,point,normal,d,f32::INFINITY)?{return Ok(1.0);}
+                if normal.dot(d)>0.0{visibility*=light_visibility(l,bvh,point,normal,d,f32::INFINITY,true)?;}
             }
             LightKind::Point|LightKind::Spot=>{
                 let offset=world.position-point;let distance=offset.length();if !distance.is_finite()||distance<=1e-6{continue;}
                 if l.distance>0.0&&distance>=l.distance{continue;}
                 let d=offset*(1.0/distance);
-                if normal.dot(d)<=0.0||l.kind==LightKind::Spot&&spot_attenuation(d.dot(world.direction),l.angle,l.penumbra)<=0.0{continue;}
-                if ray_occluded(bvh,point,normal,d,distance)?{return Ok(1.0);}
+                if normal.dot(d)<=0.0{continue;}
+                if l.kind==LightKind::Spot&&spot_effect(world,d)?.0<=0.0{continue;}
+                visibility*=light_visibility(l,bvh,point,normal,d,distance,true)?;
             }
             LightKind::RectArea=>{
-                let [u,v]=world.area_axes;let mut taps=0u32;let mut visible=0u32;
+                let [u,v]=world.area_axes;let mut taps=0u32;let mut visible=0.0f32;
                 for x in [-0.25,0.25]{for y in [-0.25,0.25]{
                     let target=world.position+u*x+v*y;let direction=target-point;let r=direction.length();
                     if !r.is_finite()||r<=1e-6{continue;}
                     let d=direction*(1.0/r);
                     if normal.dot(d)<=0.0||world.direction.dot(d*(-1.0))<=0.0{continue;}
-                    taps+=1;if !ray_occluded(bvh,point,normal,d,r)?{visible+=1;}
+                    taps+=1;visible+=light_visibility(l,bvh,point,normal,d,r,true)?;
                 }}
-                if taps>0{visibility*=visible as f32/taps as f32;}
+                if taps>0{visibility*=visible/taps as f32;}
             }
             _=>{}
         }
@@ -1238,13 +1259,12 @@ fn surface_lighting(
                     if r<=1e-6||!r.is_finite(){continue;}
                     let dir=d*(1.0/r);let emit=world.direction.dot(dir*(-1.0)).max(0.0);
                     let intensity=l.intensity*area*emit/(r*r);
-                    if intensity>0.0&&intensity.is_finite()&&(!l.cast_shadow||!tri.receive_shadow||!ray_occluded(bvh,point,maps.geometric_normal,dir,r)?){direct(&mut out,dir,intensity,l.color)?;}
+                    if intensity>0.0&&intensity.is_finite(){let v=light_visibility(l,bvh,point,maps.geometric_normal,dir,r,tri.receive_shadow)?;if v>0.0{direct(&mut out,dir,intensity*v,l.color)?;}}
                 }}
             }
             LightKind::Directional => {
-                if !l.cast_shadow||!tri.receive_shadow||!ray_occluded(bvh,point,maps.geometric_normal,world.direction,f32::INFINITY)?{
-                    direct(&mut out,world.direction,l.intensity,l.color)?;
-                }
+                let v=light_visibility(l,bvh,point,maps.geometric_normal,world.direction,f32::INFINITY,tri.receive_shadow)?;
+                if v>0.0{direct(&mut out,world.direction,l.intensity*v,l.color)?;}
             }
             LightKind::Point | LightKind::Spot => {
                 let to_light = world.position - point;
@@ -1254,15 +1274,14 @@ fn surface_lighting(
                 }
                 let direction = to_light * (1.0 / length);
                 let mut intensity = l.intensity * distance_attenuation(length, l.distance, l.decay);
+                let mut tint=l.color;
                 if l.kind == LightKind::Spot {
-                    intensity *= spot_attenuation(
-                        direction.dot(world.direction),
-                        l.angle,
-                        l.penumbra,
-                    );
+                    let (attenuation,color)=spot_effect(world,direction)?;intensity*=attenuation;
+                    tint=Color::linear(tint.r*color.r,tint.g*color.g,tint.b*color.b);
                 }
-                if intensity.is_finite() && intensity > 0.0 && (!l.cast_shadow||!tri.receive_shadow||!ray_occluded(bvh,point,maps.geometric_normal,direction,length)?) {
-                    direct(&mut out, direction, intensity, l.color)?;
+                if intensity.is_finite() && intensity > 0.0 {
+                    let v=light_visibility(l,bvh,point,maps.geometric_normal,direction,length,tri.receive_shadow)?;
+                    if v>0.0{direct(&mut out,direction,intensity*v,tint)?;}
                 }
             }
         }

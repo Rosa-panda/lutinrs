@@ -29,15 +29,15 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## CPU preview
 
-`lutinrs_three::inspect_studio` — [src/studio.rs](src/studio.rs#L1830)  
-`lutinrs_three::render_camera` — [src/studio.rs](src/studio.rs#L1939)  
-`lutinrs_three::render_four_views` — [src/studio.rs](src/studio.rs#L1756)  
-`lutinrs_three::render_four_views_with_settings` — [src/studio.rs](src/studio.rs#L1765)  
-`lutinrs_three::render_studio` — [src/studio.rs](src/studio.rs#L1375)  
-`lutinrs_three::render_studio_with_settings` — [src/studio.rs](src/studio.rs#L1384)  
+`lutinrs_three::inspect_studio` — [src/studio.rs](src/studio.rs#L1849)  
+`lutinrs_three::render_camera` — [src/studio.rs](src/studio.rs#L1958)  
+`lutinrs_three::render_four_views` — [src/studio.rs](src/studio.rs#L1775)  
+`lutinrs_three::render_four_views_with_settings` — [src/studio.rs](src/studio.rs#L1784)  
+`lutinrs_three::render_studio` — [src/studio.rs](src/studio.rs#L1394)  
+`lutinrs_three::render_studio_with_settings` — [src/studio.rs](src/studio.rs#L1403)  
 `lutinrs_three::StudioError` — [src/studio.rs](src/studio.rs#L12)  
 `lutinrs_three::StudioImage` — [src/studio.rs](src/studio.rs#L61)  
-`lutinrs_three::StudioReport` — [src/studio.rs](src/studio.rs#L1824)  
+`lutinrs_three::StudioReport` — [src/studio.rs](src/studio.rs#L1843)  
 `lutinrs_three::StudioSettings` — [src/studio.rs](src/studio.rs#L46)  
 `lutinrs_three::StudioView` — [src/studio.rs](src/studio.rs#L34)
 
@@ -98,20 +98,25 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## light data
 
+`lutinrs_three::SpotProjection` — [src/lights.rs](src/lights.rs#L42)  
+`lutinrs_three::ShadowMapType` — [src/lights.rs](src/lights.rs#L26)  
+`lutinrs_three::ShadowParameters` — [src/lights.rs](src/lights.rs#L32)  
+`lutinrs_three::ProjectorLight` — [src/lights.rs](src/lights.rs)  
+`lutinrs_three::IESSpotLight` — [src/lights.rs](src/lights.rs)  
 `lutinrs_three::AmbientLight` — [src/lights.rs](src/lights.rs)  
 `lutinrs_three::DirectionalLight` — [src/lights.rs](src/lights.rs)  
-`lutinrs_three::DirectionalLightShadow` — [src/lights.rs](src/lights.rs#L231) (data/selected CPU operations; backend not implied)  
+`lutinrs_three::DirectionalLightShadow` — [src/lights.rs](src/lights.rs#L355) (data/selected CPU operations; backend not implied)  
 `lutinrs_three::EnvironmentLight` — [src/lights.rs](src/lights.rs)  
 `lutinrs_three::HemisphereLight` — [src/lights.rs](src/lights.rs)  
-`lutinrs_three::Light` — [src/lights.rs](src/lights.rs#L26)  
+`lutinrs_three::Light` — [src/lights.rs](src/lights.rs#L47)  
 `lutinrs_three::LightKind` — [src/lights.rs](src/lights.rs#L11)  
-`lutinrs_three::LightProbe` — [src/lights.rs](src/lights.rs#L199)  
-`lutinrs_three::LightShadow` — [src/lights.rs](src/lights.rs#L211) (data/selected CPU operations; backend not implied)  
+`lutinrs_three::LightProbe` — [src/lights.rs](src/lights.rs#L324)  
+`lutinrs_three::LightShadow` — [src/lights.rs](src/lights.rs#L336) (data/selected CPU operations; backend not implied)  
 `lutinrs_three::PointLight` — [src/lights.rs](src/lights.rs)  
-`lutinrs_three::PointLightShadow` — [src/lights.rs](src/lights.rs#L247) (data/selected CPU operations; backend not implied)  
-`lutinrs_three::RectAreaLight` — [src/lights.rs](src/lights.rs#L173)  
+`lutinrs_three::PointLightShadow` — [src/lights.rs](src/lights.rs#L372) (data/selected CPU operations; backend not implied)  
+`lutinrs_three::RectAreaLight` — [src/lights.rs](src/lights.rs#L298)  
 `lutinrs_three::SpotLight` — [src/lights.rs](src/lights.rs)  
-`lutinrs_three::SpotLightShadow` — [src/lights.rs](src/lights.rs#L238) (data/selected CPU operations; backend not implied)
+`lutinrs_three::SpotLightShadow` — [src/lights.rs](src/lights.rs#L362) (data/selected CPU operations; backend not implied)
 
 ## local asset export
 
@@ -130,13 +135,13 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 `lutinrs_three::ObjDocument` — [src/mesh_text_import.rs](src/mesh_text_import.rs#L221)  
 `lutinrs_three::BufferGeometryLoader` — [src/loaders.rs](src/loaders.rs#L375)  
 `lutinrs_three::Cache` — [src/loaders.rs](src/loaders.rs#L37)  
-`lutinrs_three::CompressedTextureLoader` — [src/loaders.rs](src/loaders.rs#L871)  
-`lutinrs_three::CubeTextureLoader` — [src/loaders.rs](src/loaders.rs#L853)  
-`lutinrs_three::DataTextureLoader` — [src/loaders.rs](src/loaders.rs#L847)  
+`lutinrs_three::CompressedTextureLoader` — [src/loaders.rs](src/loaders.rs#L892)  
+`lutinrs_three::CubeTextureLoader` — [src/loaders.rs](src/loaders.rs#L874)  
+`lutinrs_three::DataTextureLoader` — [src/loaders.rs](src/loaders.rs#L868)  
 `lutinrs_three::FileLoader` — [src/loaders.rs](src/loaders.rs#L154)  
 `lutinrs_three::GLTFLoader` — [src/loaders.rs](src/loaders.rs#L179)  
-`lutinrs_three::ImageBitmapLoader` — [src/loaders.rs](src/loaders.rs#L837)  
-`lutinrs_three::ImageLoader` — [src/loaders.rs](src/loaders.rs#L832)  
+`lutinrs_three::ImageBitmapLoader` — [src/loaders.rs](src/loaders.rs#L858)  
+`lutinrs_three::ImageLoader` — [src/loaders.rs](src/loaders.rs#L853)  
 `lutinrs_three::Loader` — [src/loaders.rs](src/loaders.rs#L129)  
 `lutinrs_three::LoaderError` — [src/loaders.rs](src/loaders.rs#L15)  
 `lutinrs_three::LoadingEvent` — [src/loaders.rs](src/loaders.rs#L79)  
@@ -147,10 +152,10 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 `lutinrs_three::MaterialLoader` — [src/loaders.rs](src/loaders.rs#L421)  
 `lutinrs_three::ObjectLoader` — [src/loaders.rs](src/loaders.rs#L551)  
 `lutinrs_three::OBJLoader` — [src/loaders.rs](src/loaders.rs#L232)  
-`lutinrs_three::PngImageLoader` — [src/loaders.rs](src/loaders.rs#L892)  
-`lutinrs_three::RawImageLayout` — [src/loaders.rs](src/loaders.rs#L822)  
+`lutinrs_three::PngImageLoader` — [src/loaders.rs](src/loaders.rs#L913)  
+`lutinrs_three::RawImageLayout` — [src/loaders.rs](src/loaders.rs#L843)  
 `lutinrs_three::STLLoader` — [src/loaders.rs](src/loaders.rs#L299)  
-`lutinrs_three::TextureLoader` — [src/loaders.rs](src/loaders.rs#L838)
+`lutinrs_three::TextureLoader` — [src/loaders.rs](src/loaders.rs#L859)
 
 ## local PLY assets
 
@@ -349,20 +354,20 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## static glTF export
 
-`lutinrs_three::export_gltf_json_with_gpu_instances` — [src/glb.rs](src/glb.rs#L941)  
-`lutinrs_three::export_glb_with_gpu_instances` — [src/glb.rs](src/glb.rs#L830)  
-`lutinrs_three::export_glb` — [src/glb.rs](src/glb.rs#L827)  
-`lutinrs_three::export_gltf_json` — [src/glb.rs](src/glb.rs#L940)  
+`lutinrs_three::export_gltf_json_with_gpu_instances` — [src/glb.rs](src/glb.rs#L947)  
+`lutinrs_three::export_glb_with_gpu_instances` — [src/glb.rs](src/glb.rs#L836)  
+`lutinrs_three::export_glb` — [src/glb.rs](src/glb.rs#L833)  
+`lutinrs_three::export_gltf_json` — [src/glb.rs](src/glb.rs#L946)  
 `lutinrs_three::ExportError` — [src/glb.rs](src/glb.rs#L12)  
-`lutinrs_three::GltfDocument` — [src/glb.rs](src/glb.rs#L939)
+`lutinrs_three::GltfDocument` — [src/glb.rs](src/glb.rs#L945)
 
 ## static glTF import
 
-`lutinrs_three::GltfImageInput` — [src/import.rs](src/import.rs#L382)  
-`lutinrs_three::import_glb` — [src/import.rs](src/import.rs#L1040)  
-`lutinrs_three::import_glb_with_images` — [src/import.rs](src/import.rs#L1043)  
-`lutinrs_three::import_gltf_json` — [src/import.rs](src/import.rs#L1093)  
-`lutinrs_three::import_gltf_json_with_resources` — [src/import.rs](src/import.rs#L1099)  
+`lutinrs_three::GltfImageInput` — [src/import.rs](src/import.rs#L390)  
+`lutinrs_three::import_glb` — [src/import.rs](src/import.rs#L1048)  
+`lutinrs_three::import_glb_with_images` — [src/import.rs](src/import.rs#L1051)  
+`lutinrs_three::import_gltf_json` — [src/import.rs](src/import.rs#L1101)  
+`lutinrs_three::import_gltf_json_with_resources` — [src/import.rs](src/import.rs#L1107)  
 `lutinrs_three::ImportError` — [src/import.rs](src/import.rs#L10)
 
 ## texture data/sampling
@@ -446,7 +451,7 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 
 ## native Three JSON assets
 
-`lutinrs_three::export_three_json` — [src/three_json.rs](src/three_json.rs#L230)  
+`lutinrs_three::export_three_json` — [src/three_json.rs](src/three_json.rs#L243)  
 `lutinrs_three::ThreeJsonError` — [src/three_json.rs](src/three_json.rs#L10)
 
 ## local image codecs
