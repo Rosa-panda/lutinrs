@@ -4,12 +4,12 @@
 //! animation parts are left out; objects and materials are plain records. Not tested here: acceptance is local.
 //! Ledger: `docs/r188/claude-misc.md`.
 
+pub mod convex_object_breaker;
+pub mod grounded_skybox;
+pub mod ldraw_utils;
 pub mod marching_cubes;
 pub mod roller_coaster;
-pub mod tube_painter;
-pub mod grounded_skybox;
-pub mod convex_object_breaker;
-pub mod tile_creased_normals;
-pub mod ldraw_utils;
-pub mod unwrap_uvs;
 pub mod sculptor;
+pub mod tile_creased_normals;
+pub mod tube_painter;
+pub mod unwrap_uvs;
