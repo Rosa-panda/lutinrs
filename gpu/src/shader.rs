@@ -223,6 +223,7 @@ pub struct UniformMat3 { graph: u64, binding: u8 }
 pub struct FragmentShader {
     color_outputs: u8,
     point_coords: bool,
+    writes_depth: bool,
     spirv: Vec<u32>,
     metal: String,
     inputs: Vec<InterfaceVariable>,
@@ -232,6 +233,7 @@ pub struct FragmentShader {
 impl FragmentShader {
     pub const fn color_outputs(&self) -> u8 { self.color_outputs }
     pub const fn uses_point_coordinates(&self) -> bool { self.point_coords }
+    pub const fn writes_depth(&self) -> bool { self.writes_depth }
     pub fn spirv(&self) -> &[u32] { &self.spirv }
     pub fn metal(&self) -> &str { &self.metal }
     pub fn inputs(&self) -> &[InterfaceVariable] { &self.inputs }
@@ -349,6 +351,7 @@ enum StageOutput<'a> {
     FragmentPair(usize, usize),
     FragmentColors(&'a [usize]),
     FragmentCutout(usize, usize),
+    FragmentDepth(usize, usize),
     Vertex { position: usize, varyings: &'a [Varying], point_size: Option<u8> },
 }
 
@@ -1147,21 +1150,28 @@ impl Graph {
     pub fn fragment(&self, output: Expr<Float4>) -> Result<FragmentShader, GpuError> {
         self.validate_fragment_inputs()?;
         let stage = StageOutput::Fragment(self.get(output)?);
-        Ok(FragmentShader { color_outputs: 1, point_coords: self.uses_point_coord(), spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
+        Ok(FragmentShader { color_outputs: 1, point_coords: self.uses_point_coord(), writes_depth: false, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
+    }
+
+    /// Write one ordinary color and a custom normalized depth; nonfinite depth maps to 1.
+    pub fn fragment_depth(&self, color: Expr<Float4>, depth: Expr<Float>) -> Result<FragmentShader, GpuError> {
+        self.validate_fragment_inputs()?;
+        let stage = StageOutput::FragmentDepth(self.get(color)?, self.get(depth)?);
+        Ok(FragmentShader { color_outputs: 1, point_coords: self.uses_point_coord(), writes_depth: true, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
     }
 
     /// Fragment alpha cutout: discard when output alpha is below a typed threshold.
     pub fn fragment_cutout(&self, output: Expr<Float4>, threshold: Expr<Float>) -> Result<FragmentShader, GpuError> {
         self.validate_fragment_inputs()?;
         let stage = StageOutput::FragmentCutout(self.get(output)?, self.get(threshold)?);
-        Ok(FragmentShader { color_outputs: 1, point_coords: self.uses_point_coord(), spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
+        Ok(FragmentShader { color_outputs: 1, point_coords: self.uses_point_coord(), writes_depth: false, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
     }
 
     /// Compile two independently typed color outputs at locations zero and one.
     pub fn fragment_pair(&self, first: Expr<Float4>, second: Expr<Float4>) -> Result<FragmentShader, GpuError> {
         self.validate_fragment_inputs()?;
         let stage = StageOutput::FragmentPair(self.get(first)?, self.get(second)?);
-        Ok(FragmentShader { color_outputs: 2, point_coords: self.uses_point_coord(), spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
+        Ok(FragmentShader { color_outputs: 2, point_coords: self.uses_point_coord(), writes_depth: false, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
     }
 
     /// Compile one to four typed color outputs. Native attachment creation must
@@ -1171,7 +1181,7 @@ impl Graph {
         if !(1..=4).contains(&colors.len()) { return Err(GpuError::InvalidDescriptor("fragment color output count must be 1..4")); }
         let indices: Vec<_> = colors.iter().copied().map(|color| self.get(color)).collect::<Result<_, _>>()?;
         let stage = StageOutput::FragmentColors(&indices);
-        Ok(FragmentShader { color_outputs: colors.len() as u8, point_coords: self.uses_point_coord(), spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
+        Ok(FragmentShader { color_outputs: colors.len() as u8, point_coords: self.uses_point_coord(), writes_depth: false, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
     }
 
     fn interface(&self) -> Vec<InterfaceVariable> {
@@ -1267,6 +1277,7 @@ impl Graph {
         }
         match output {
             StageOutput::Fragment(_) | StageOutput::FragmentCutout(..) => source.push_str("fragment float4 gpu_fragment("),
+            StageOutput::FragmentDepth(..) => source.push_str("struct GpuColorDepth { float4 color [[color(0)]]; float depth [[depth(any)]]; };\nfragment GpuColorDepth gpu_fragment("),
             StageOutput::FragmentPair(..) => source.push_str("struct GpuColorPair { float4 first [[color(0)]]; float4 second [[color(1)]]; };\nfragment GpuColorPair gpu_fragment("),
             StageOutput::FragmentColors(colors) => {
                 source.push_str("struct GpuColors {\n");
@@ -1332,6 +1343,7 @@ impl Graph {
         self.emit_metal_nodes(&mut source, false, false);
         match output {
             StageOutput::Fragment(index) => { let _ = writeln!(source, "  return n{index};\n}}"); }
+            StageOutput::FragmentDepth(color, depth) => { let _ = writeln!(source, "  GpuColorDepth output;\n  output.color = n{color};\n  output.depth = clamp((as_type<uint>(n{depth}) & 0x7f800000u) == 0x7f800000u ? 1.0f : n{depth}, 0.0f, 1.0f);\n  return output;\n}}"); }
             StageOutput::FragmentCutout(index, threshold) => { let _ = writeln!(source, "  if (n{index}.a < n{threshold}) discard_fragment();\n  return n{index};\n}}"); }
             StageOutput::FragmentPair(first, second) => { let _ = writeln!(source, "  GpuColorPair output;\n  output.first = n{first};\n  output.second = n{second};\n  return output;\n}}"); }
             StageOutput::FragmentColors(colors) => {
@@ -1858,10 +1870,11 @@ impl Graph {
         let point_coord = self.uses_point_coord().then(&mut alloc);
         let fragment_position = self.uses_fragment_position().then(&mut alloc);
         let front_facing = self.uses_front_facing().then(|| (alloc(), alloc(), alloc(), alloc()));
+        let depth_variable = if matches!(output, StageOutput::FragmentDepth(..)) { Some(alloc()) } else { None };
         let cutout_ids = if matches!(output, StageOutput::FragmentCutout(..)) { Some((alloc(), alloc(), alloc(), alloc(), alloc())) } else { None };
         let dynamic_array = self.nodes.iter().any(|node| matches!(node.op, Op::ArraySample { layer: ArrayLayer::Bounded { .. }, .. } | Op::Fetch2d { x: ArrayLayer::Bounded { .. }, .. } | Op::Fetch3 { coordinate: [ArrayLayer::Bounded { .. }, ..], .. } | Op::PaletteTransform { index: ArrayLayer::Bounded { .. }, .. } | Op::PaletteLoad { index: ArrayLayer::Bounded { .. }, .. }));
         let selection = self.nodes.iter().any(|node| matches!(node.op, Op::Select(..)));
-        let boolean = if dynamic_array || selection || front_facing.is_some() { Some(cutout_ids.map_or_else(&mut alloc, |ids| ids.0)) } else { cutout_ids.map(|ids| ids.0) };
+        let boolean = if dynamic_array || selection || front_facing.is_some() || depth_variable.is_some() { Some(cutout_ids.map_or_else(&mut alloc, |ids| ids.0)) } else { cutout_ids.map(|ids| ids.0) };
         let array_boolean = if dynamic_array { boolean } else { None };
         let mut resource_vars = [0u32; MAX_INPUTS];
 
@@ -2089,10 +2102,15 @@ impl Graph {
             inst(&mut globals, 43, &[1, one, 1.0f32.to_bits()]);
         }
         match output {
-            StageOutput::Fragment(_) | StageOutput::FragmentPair(..) | StageOutput::FragmentColors(..) | StageOutput::FragmentCutout(..) => {
+            StageOutput::Fragment(_) | StageOutput::FragmentPair(..) | StageOutput::FragmentColors(..) | StageOutput::FragmentCutout(..) | StageOutput::FragmentDepth(..) => {
                 interface.push(OUT);
                 inst(&mut annotations, 71, &[OUT, 30, 0]);
                 inst(&mut globals, 59, &[14, OUT, 3]);
+                if let Some(variable) = depth_variable {
+                    interface.push(variable);
+                    inst(&mut annotations, 71, &[variable, 11, 22]); // BuiltIn FragDepth
+                    inst(&mut globals, 59, &[11, variable, 3]);
+                }
                 if let Some(second) = pair_output {
                     interface.push(second);
                     inst(&mut annotations, 71, &[second, 30, 1]);
@@ -2425,6 +2443,20 @@ impl Graph {
                 }
             }
         }
+        let sanitized_depth = if let StageOutput::FragmentDepth(_, index) = output {
+            let zero = alloc(); let one = alloc();
+            inst(&mut globals, 43, &[1, zero, 0]);
+            inst(&mut globals, 43, &[1, one, 1.0f32.to_bits()]);
+            let boolean = boolean.expect("depth classification type declared");
+            let nan = alloc(); let infinite = alloc(); let nonfinite = alloc();
+            let safe = alloc(); let clamped = alloc();
+            inst(&mut body, 156, &[boolean, nan, id(index)]);
+            inst(&mut body, 157, &[boolean, infinite, id(index)]);
+            inst(&mut body, 166, &[boolean, nonfinite, nan, infinite]);
+            inst(&mut body, 169, &[1, safe, nonfinite, one, id(index)]);
+            inst(&mut body, 12, &[1, clamped, EXT, 43, safe, zero, one]); // FClamp
+            Some(clamped)
+        } else { None };
         let mut words = vec![0x0723_0203, 0x0001_0000, 0, next, 0];
         inst(&mut words, 17, &[1]);
         if has_query { inst(&mut words, 17, &[50]); }
@@ -2439,6 +2471,7 @@ impl Graph {
         entry.extend(interface);
         inst(&mut words, 15, &entry);
         if !output.is_vertex() { inst(&mut words, 16, &[MAIN, 7]); } // OriginUpperLeft
+        if depth_variable.is_some() { inst(&mut words, 16, &[MAIN, 12]); } // DepthReplacing
         words.extend(annotations);
         words.extend(globals);
         inst(&mut words, 54, &[5, MAIN, 0, 6]);
@@ -2446,6 +2479,10 @@ impl Graph {
         words.extend(body);
         match output {
             StageOutput::Fragment(index) => inst(&mut words, 62, &[OUT, id(index)]),
+            StageOutput::FragmentDepth(color, _) => {
+                inst(&mut words, 62, &[OUT, id(color)]);
+                inst(&mut words, 62, &[depth_variable.expect("depth output declared"), sanitized_depth.expect("depth value computed")]);
+            }
             StageOutput::FragmentCutout(index, threshold) => {
                 let (boolean, alpha, condition, discard, merge) = cutout_ids.expect("cutout IDs allocated");
                 inst(&mut words, 81, &[1, alpha, id(index), 3]); // alpha component

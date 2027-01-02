@@ -259,3 +259,7 @@ Ordinary color samplers can choose `AddressMode::ClampToBorder` per axis and `Bo
 ### Absolute draw indices in vertex graphs
 
 `Graph::vertex_index_as_float` and `Graph::instance_index_as_float` expose ordinary vertex/instance identifiers: Vulkan VertexIndex/InstanceIndex and Metal vertex_id/instance_id. They include the validated first/base offsets, are vertex-only, and convert to f32 (integer values through 2^24 exactly; larger identifiers may round). Indexed geometry still requires nonnegative checked effective vertex indices. These are shader values, not generic resource addresses. For local offscreen acceptance use `cargo run -p lutinrs-gpu --example point_graph -- --ids` (nonzero first instance, vertex-id colors); inspect exact different colors if validating an implementation. No native runtime result is implied by the source.
+
+### One color plus custom fragment depth
+
+`Graph::fragment_depth(color, depth)` produces a typed one-color output with `FragDepth` / `[[depth(any)]]`. The normalized depth is clamped to 0..1; NaN and either infinity become 1, independently of the compare function. No early-depth assumption is made. The admitted render plan requires an owned writable single-sample depth attachment and rejects raster depth bias; other combinations are not exposed here. `cargo run -p lutinrs-gpu --example depth_graph -- --custom-depth` is a local acceptance probe in which custom depth reverses the overlap order; no test result is implied.

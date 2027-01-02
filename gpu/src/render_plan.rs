@@ -96,6 +96,9 @@ fn attribute_kind(format: VertexFormat) -> (ValueKind, bool) {
 impl GraphRenderDescriptor<'_> {
     pub fn validate(self) -> Result<RenderPlan, GpuError> {
         validate_link(self.vertex, self.fragment)?;
+        if self.fragment.writes_depth() && (self.depth.is_none_or(|depth| !depth.write) || self.samples != 1 || self.depth_bias.is_some()) {
+            return Err(invalid("custom fragment depth requires a writable single-sample depth attachment and no depth bias"));
+        }
         if self.fragment.uses_point_coordinates() && self.topology != PrimitiveTopology::PointList {
             return Err(invalid("point-coordinate fragment shader requires point-list topology"));
         }

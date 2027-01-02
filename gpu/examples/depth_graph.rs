@@ -17,7 +17,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let color = fragment.input::<Float3>(0)?;
     let alpha = fragment.constant::<Float>(&[1.0])?;
     let output = fragment.rgba(color, alpha)?;
-    let fragment = fragment.fragment(output)?;
+    let custom = std::env::args().any(|arg| arg == "--custom-depth");
+    let fragment = if custom {
+        let red = fragment.extract(color, 0)?;
+        let low = fragment.constant::<Float>(&[0.1])?;
+        let high = fragment.constant::<Float>(&[0.9])?;
+        let depth = fragment.mix(high, low, red)?;
+        fragment.fragment_depth(output, depth)?
+    } else { fragment.fragment(output)? };
 
     let attributes = [
         VertexAttribute { location: 0, offset: 0, format: VertexFormat::Float32x4 },
@@ -54,9 +61,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     device.draw_graph(&preserve_pipeline, &target, 0, DrawRequest { range: DrawRange { first: 3, count: 3 }, ..draw }, [0.0; 4])?;
     let mut pixels = vec![0; 8 * 8 * 4];
     device.read_texture(&target, 0, &mut pixels)?;
-    let green = pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == [0, 255, 0, 255]).count();
-    assert_eq!(green, 18);
-    assert!(pixels.as_chunks::<4>().0.iter().all(|pixel| *pixel == [0, 255, 0, 255] || *pixel == [0, 0, 0, 255]));
-    println!("Persistent {backend:?} graph depth-tested draw: 18 green pixels");
+    let expected = if custom { [255, 0, 0, 255] } else { [0, 255, 0, 255] };
+    assert_eq!(pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == expected).count(), 18);
+    assert!(pixels.as_chunks::<4>().0.iter().all(|pixel| *pixel == expected || *pixel == [0, 0, 0, 255]));
+    println!("Persistent {backend:?} graph depth-tested draw: custom depth {custom}");
     Ok(())
 }
