@@ -107,7 +107,7 @@ impl OBJExporter{
         Ok(text)
     }
 }
-fn obj_geometry(out:&mut String,g:&BufferGeometry,name:&str,mat:&str,colors:bool,offset:&mut[usize;3])->Result<(),AssetExportError>{
+pub(crate) fn obj_geometry(out:&mut String,g:&BufferGeometry,name:&str,mat:&str,colors:bool,offset:&mut[usize;3])->Result<(),AssetExportError>{
     g.validate()?;safe_name(name)?;safe_name(mat)?;
     if g.positions.len()>4_000_000||g.indices.len()>12_000_000{return Err(AssetExportError::Limit);}
     writeln!(out,"o {name}").map_err(|_|AssetExportError::Limit)?;

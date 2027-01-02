@@ -24,6 +24,7 @@ mod curve_records;
 mod dds;
 mod fog;
 mod exporters;
+mod obj_scene_export;
 mod geometry;
 mod geometry_extended;
 mod glb;
@@ -125,6 +126,7 @@ pub use curves::{ArcLengthTable, Curve, Curve2, Curve3, Curve3Ext, FrenetFrames,
 pub use convex::{ConvexError,ConvexClipPlane,ConvexFaceStyle,ConvexSolid,ConvexMesh};
 pub use core::{Intersection, Layers, NodePath, RayCameraFrame, RaycastError, Raycaster};
 pub use dds::{DDSLoader,DdsError,DdsFormat,DdsKind,DdsAlphaMode,DdsData,DdsTexture};
+pub use obj_scene_export::ObjSceneExportOptions;
 pub use exporters::{AssetExportError,GLTFExporter,GltfExportOptions,GltfOutput,OBJExporter,STLExporter};
 pub use fog::{Fog, FogExp2, FogMode};
 pub use geometry::{Bounds, BufferGeometry, GeometryError, GeometryReport};
