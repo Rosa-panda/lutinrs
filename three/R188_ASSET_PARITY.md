@@ -82,6 +82,7 @@ source-only stages.
 | `examples/jsm/loaders/DRACOLoader.js` 84a2a813 | parse/load, decodeDracoFile/decodeGeometry, decoder config/path/worker/preload/dispose | No native Draco codec; meshopt is a different implemented format | Local specialist missing; do not claim meshopt substitutes Draco. |
 | `examples/jsm/exporters/DRACOExporter.js` f8a2a86e | parse/parseAsync | No native Draco encoder | Local specialist missing. |
 | `examples/jsm/loaders/HDRLoader.js` 087b4c5c / `RGBELoader.js` 4dc5748d | parse, setDataType; RGBELoader alias | `HDRLoader::{parse,parse_texture,parse_environment}`, RGBELoader alias | Partial; native admitted Radiance formats/representation, not exact dynamic setDataType API. |
+| `examples/jsm/loaders/HDRCubeTextureLoader.js` 4c9fd7c0 | load, setDataType | `HDRCubeTextureLoader::{parse_faces,set_data_type,data_type}`, HdrCubeDataType | Partial; six explicit floating linear HDR faces, linear filtering, no mips; native f32 default, half-float explicitly unsupported, no host/GPU/prefilter. |
 | `examples/jsm/loaders/EXRLoader.js` a71e8821 | parse, setDataType/setOutputFormat/setPart | `EXRLoader::parse`, ExrImage/channel data, decode_exr_texture | Partial; admitted scanline formats, multipart and unsupported compression/feature handling local specialist. |
 | `examples/jsm/exporters/EXRExporter.js` 0027a99a | parse | `EXRExporter::{parse,parse_image}`, encode_exr_texture | Partial; native admitted scanline encoding, no arbitrary render-target readback. |
 | `examples/jsm/loaders/TGALoader.js` 8ce01aca | parse | `TGALoader::{parse,parse_texture,parse_texture_with_color_space}` | Partial; checked native formats, no host load. |
@@ -93,7 +94,7 @@ source-only stages.
 Other static addons on the exact upstream tree, **not reviewed at method
 level in this slice**: 3MFLoader, ColladaLoader, FBXLoader, LDrawLoader,
 MaterialXLoader, USDLoader/USDZLoader/USDZExporter, VRMLLoader,
-HDRCubeTextureLoader and GLTFGaussianSplatLoaderExtension. These are not
+and GLTFGaussianSplatLoaderExtension. These are not
 represented as complete or automatically claimed absent. Complex codec,
 multi-format scene import, browser/media integration and proprietary or
 native-backend semantics should be assigned deliberately rather than
@@ -141,3 +142,5 @@ separately; this asset-specific file does not replace it.
 - Native encoded image interface: dimensions come from existing PNG/JPEG/TGA/Radiance HDR/EXR subset decoders, caller selects format and color space. Image, texture, data texture and all six cube faces can be created from local bytes without RawImageLayout; cube faces require identical square size/channel/scalar storage and bounded aggregate bytes. No async URL loading, browser bitmap/ICC conversion, codec-profile additions or GPU upload. Decoder-specific limitations remain.
 
 - MTL MaterialCreator local counterpart: validated authored names/index order, lazy cached immutable native material Arcs, atomic preload, ordered arrays and parsed texture parameter queries over explicitly supplied texture maps. No browser URL resolution, native external loads or JavaScript subclass callback pipeline.
+
+- HDRCubeTextureLoader.js (4c9fd7c0): local six-face Radiance HDR decoding retains linear f32 radiance, texture uses LinearSrgb and linear filtering, no mip generation. Explicit set_data_type rejects unsupported half-float (r188 browser default). No PMREM, GPU or external fetch.

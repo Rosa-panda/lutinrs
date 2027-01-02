@@ -133,3 +133,54 @@ impl CubeTextureLoader {
         Ok(texture)
     }
 }
+
+/// Scalar representation request for HDRCubeTextureLoader. The current native
+/// texture contract stores floating-point texels as f32, not normalized u16 or
+/// binary16. A half-float request is reported unsupported rather than converted
+/// to incompatible scalar storage.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HdrCubeDataType {
+    #[default]
+    Float32,
+    HalfFloat,
+}
+
+/// Explicit six-face counterpart of Three.js r188 HDRCubeTextureLoader.
+/// Unlike the browser loader's HalfFloatType default, the native default is
+/// f32 so that radiance remains available without a GPU or half-float storage.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HDRCubeTextureLoader {
+    data_type: HdrCubeDataType,
+}
+impl HDRCubeTextureLoader {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn data_type(&self) -> HdrCubeDataType {
+        self.data_type
+    }
+
+    #[doc(alias = "setDataType")]
+    pub fn set_data_type(&mut self, data_type: HdrCubeDataType) -> Result<&mut Self, LoaderError> {
+        if data_type != HdrCubeDataType::Float32 {
+            return Err(LoaderError::Unsupported { line: 0 });
+        }
+        self.data_type = data_type;
+        Ok(self)
+    }
+
+    /// Input order +X,-X,+Y,-Y,+Z,-Z. Native faces store decoded linear
+    /// radiance; use exact dimensions and linear filtering without implicit
+    /// mip generation. This does not generate an environment prefilter.
+    pub fn parse_faces(&self, faces: [&[u8]; 6]) -> Result<CubeTexture, LoaderError> {
+        let mut texture = CubeTextureLoader::from_encoded_faces(
+            faces.map(|bytes| (bytes, EncodedImageFormat::RadianceHdr)),
+            ColorSpace::LinearSrgb,
+        )?;
+        texture.mag_filter = crate::TextureFilter::Linear;
+        texture.min_filter = crate::TextureFilter::Linear;
+        texture.generate_mipmaps = false;
+        Ok(texture)
+    }
+}

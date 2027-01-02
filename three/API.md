@@ -801,3 +801,5 @@ Array-layer texture descriptors: DataArrayTexture and CompressedArrayTexture exp
 Encoded image loader: `lutinrs_three::EncodedImageLoader`, `lutinrs_three::EncodedImageFormat` — [src/encoded_image.rs](src/encoded_image.rs). Dimension-inferred native bitmap, image texture, data texture, and six explicit cube faces; PNG/JPEG/TGA/HDR/EXR subset limits remain.
 
 `lutinrs_three::MaterialCreator` — [src/mtl.rs](src/mtl.rs), named lazy immutable material cache, preload, authored indices and ordered-array contracts; MTLLoader::parse_creator supplies it using explicit resources.
+
+`lutinrs_three::HDRCubeTextureLoader`, `lutinrs_three::HdrCubeDataType` — [src/encoded_image.rs](src/encoded_image.rs): six native linear HDR input faces, F32 default and no implicit mip generation; half-float is explicit unsupported.

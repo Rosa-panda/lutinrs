@@ -275,3 +275,5 @@ All these are later source-only code stages. First run exact-head local formatti
 - Common encoded-image loader contract: EncodedImageLoader and EncodedImageFormat, ImageLoader::decode_encoded, TextureLoader/DataTextureLoader::from_encoded, CubeTextureLoader::from_encoded_faces. Caller-selected PNG/JPEG/TGA/Radiance HDR/EXR existing decoder subsets infer native dimensions and scalar format. Explicit color space, matching square cube faces and aggregate bounds; no file/network, browser conversion, new codecs or cloud tests.
 
 - MTL MaterialCreator: source-level r188 create/preload/getIndex/getAsArray/getTextureParams now implemented through explicit owned document and texture resources, stable shared material arcs and authored order. MTLLoader::parse_creator is the convenience entry. No URL/host loader behavior or cloud functional test.
+
+- HDR cube asset entry: named HDRCubeTextureLoader with explicit six caller-provided Radiance HDR faces, native linear f32 radiance/filtering and no mips. HdrCubeDataType half-float explicitly unsupported; native default differs from r188 HalfFloatType. No PMREM/renderer or cloud test.
