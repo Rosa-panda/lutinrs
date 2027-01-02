@@ -104,3 +104,13 @@ instanced/indexed drawing, compute, presentation and resource retirement.
 These are the public implementation contracts, not fake working native
 adapters. Fixed offscreen probes have concrete native implementations;
 persistent general device/encoder and platform-window adapters remain to fill.
+
+## Typed visual shader graph
+
+`shader::Graph` provides bounded SSA scalar/vector expressions with Rust type
+markers, unique input locations, finite constants and cross-graph checks. The
+same graph lowers to complete SPIR-V 1.0 and Metal fragment modules; it emits
+shared nodes once, rather than repeatedly expanding an expression tree.
+Arithmetic, dot/cross/normalize/reflect, clamp/mix/pow, vector scaling and
+components are supported. General vertex/compute stages, texture sampling,
+matrices, bindings and control flow are not yet part of this initial lowering.

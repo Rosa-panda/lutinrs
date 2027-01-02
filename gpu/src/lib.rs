@@ -10,6 +10,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod api;
+pub mod shader;
 mod descriptor;
 mod loader;
 mod metal;
