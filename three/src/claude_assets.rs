@@ -17,3 +17,7 @@ pub mod lwo;
 pub mod usdz_exporter;
 pub mod ldraw;
 pub mod vrml;
+pub mod collada;
+pub mod kmz;
+pub mod usd;
+pub mod ultrahdr;
