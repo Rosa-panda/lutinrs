@@ -273,33 +273,36 @@ impl PersistentDevice {
         completed
     }
 
-    pub(crate) fn copy_shaped_image(&self, source: &Rc<ShapedImage>, source_region: crate::image::ImageRegion,
-        destination: &Rc<ShapedImage>, destination_region: crate::image::ImageRegion) -> Result<(), GpuError> {
+    pub(crate) fn copy_shaped_images(&self, source: &Rc<ShapedImage>, destination: &Rc<ShapedImage>, copies: &[crate::native_device::ImageCopyRegion]) -> Result<(), GpuError> {
         self.0.active()?;
         if !Rc::ptr_eq(&self.0, &source.context) || !Rc::ptr_eq(&self.0, &destination.context) || Rc::ptr_eq(source, destination) {
             return Err(GpuError::InvalidDescriptor("foreign or aliased shaped image copy"));
         }
-        let mut sources = Vec::with_capacity(source_region.layer_count as usize);
-        let mut destinations = Vec::with_capacity(destination_region.layer_count as usize);
-        for layer in 0..source_region.layer_count {
-            sources.push(source.transfer_state(source_region.mip, source_region.base_layer + layer, TRANSFER_SRC)?);
-            destinations.push(destination.transfer_state(destination_region.mip, destination_region.base_layer + layer, TRANSFER_DST)?);
-        }
-        let extent = source_region.extent;
+        let mut sources = Vec::new();
+        let mut destinations = Vec::new();
+        let mut regions = Vec::with_capacity(copies.len());
         let offset = |region: crate::image::ImageRegion| [region.origin.x as i32, region.origin.y as i32, region.origin.z as i32];
-        let region = ImageCopy { src_layers: [1, source_region.mip, source_region.base_layer, source_region.layer_count], src_offset: offset(source_region),
-            dst_layers: [1, destination_region.mip, destination_region.base_layer, destination_region.layer_count], dst_offset: offset(destination_region),
-            extent: [extent.width(), extent.height(), extent.depth()] };
+        for copy in copies {
+            let (src, dst) = (copy.source, copy.destination);
+            for layer in 0..src.layer_count {
+                sources.push(source.transfer_state(src.mip, src.base_layer + layer, TRANSFER_SRC)?);
+                destinations.push(destination.transfer_state(dst.mip, dst.base_layer + layer, TRANSFER_DST)?);
+            }
+            let extent = src.extent;
+            regions.push(ImageCopy { src_layers: [1, src.mip, src.base_layer, src.layer_count], src_offset: offset(src),
+                dst_layers: [1, dst.mip, dst.base_layer, dst.layer_count], dst_offset: offset(dst),
+                extent: [extent.width(), extent.height(), extent.depth()] });
+        }
         let library = &self.0.library;
         let copy = direct_command!(library, c"vkCmdCopyImage", "vkCmdCopyImage", CopyImage);
         let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
         let session = CommandSession::begin(&self.0)?;
-        // SAFETY: distinct owned image subresources with matching format/type/extent and correct layouts.
+        // SAFETY: independent owned image subresources with matching format/type/extent and correct layouts.
         unsafe {
             for (_, stage, transition, _) in sources.iter().chain(&destinations) {
                 barrier(session.command, *stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (transition as *const ImageBarrier).cast());
             }
-            copy(session.command, sources[0].2.image, TRANSFER_SRC, destinations[0].2.image, TRANSFER_DST, 1, &region);
+            copy(session.command, sources[0].2.image, TRANSFER_SRC, destinations[0].2.image, TRANSFER_DST, regions.len() as u32, regions.as_ptr());
         }
         let completed = session.finish(&self.0, || {
             std::mem::forget(Rc::clone(source)); std::mem::forget(Rc::clone(destination)); std::mem::forget(Rc::clone(&self.0));

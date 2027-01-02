@@ -213,6 +213,8 @@ pub struct DrawRequest<'a> {
 #[derive(Clone, Copy)]
 pub struct ImageUpload<'a> { pub region: crate::image::ImageRegion, pub bytes: &'a [u8] }
 pub struct ImageRead<'a> { pub region: crate::image::ImageRegion, pub output: &'a mut [u8] }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageCopyRegion { pub source: crate::image::ImageRegion, pub destination: crate::image::ImageRegion }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BufferCopyRegion { pub source_offset: u64, pub destination_offset: u64, pub size: u64 }
@@ -786,42 +788,50 @@ impl NativeDevice {
     /// A partial destination update requires initialized surrounding texels.
     pub fn copy_image_region(&self, source: &NativeImage, source_region: crate::image::ImageRegion,
         destination: &NativeImage, destination_region: crate::image::ImageRegion) -> Result<(), GpuError> {
+        self.copy_image_regions(source, destination, &[ImageCopyRegion { source: source_region, destination: destination_region }])
+    }
+
+    /// Copy 1..64 independent matching regions between two owned images in one native submission.
+    /// A source or destination subresource cannot repeat within its image.
+    pub fn copy_image_regions(&self, source: &NativeImage, destination: &NativeImage, copies: &[ImageCopyRegion]) -> Result<(), GpuError> {
         use crate::image::{ImageShape, ImageUsage};
         self.require_backend(source.backend)?; self.require_backend(destination.backend)?;
-        source_region.validate(source.descriptor)?;
-        destination_region.validate(destination.descriptor)?;
-        let source_single = crate::image::ImageRegion { layer_count: 1, ..source_region };
-        let destination_single = crate::image::ImageRegion { layer_count: 1, ..destination_region };
-        source_single.native_packed_bytes(source.descriptor)?;
-        destination_single.native_packed_bytes(destination.descriptor)?;
-        let full = destination_single.is_full_subresource(destination.descriptor)?;
-        if source_region.layer_count != destination_region.layer_count {
-            return Err(GpuError::InvalidDescriptor("image copy layer counts must match"));
-        }
-        for offset in 0..source_region.layer_count {
-            let src_index = source.descriptor.subresource_index(source_region.mip, source_region.base_layer + offset)?;
-            let dst_index = destination.descriptor.subresource_index(destination_region.mip, destination_region.base_layer + offset)?;
-            if !source.initialized[src_index].get() || !full && !destination.initialized[dst_index].get() {
-                return Err(GpuError::InvalidDescriptor("copy requires initialized source and partial destination layers"));
-            }
-        }
         let shape_kind = |shape| match shape { ImageShape::D1 { .. } => 0, ImageShape::D2 { .. } | ImageShape::Cube { .. } => 1, ImageShape::D3(_) => 2 };
-        if Rc::ptr_eq(&source.initialized, &destination.initialized)
+        if copies.is_empty() || copies.len() > 64 || Rc::ptr_eq(&source.initialized, &destination.initialized)
             || source.descriptor.format() != destination.descriptor.format()
             || shape_kind(source.descriptor.shape()) != shape_kind(destination.descriptor.shape())
-            || source_region.extent != destination_region.extent
             || !source.descriptor.usage().contains(ImageUsage::COPY_SOURCE) || !destination.descriptor.usage().contains(ImageUsage::COPY_DESTINATION) {
-            return Err(GpuError::InvalidDescriptor("shaped image copy requires distinct initialized source and matching format/extent/shape/usage"));
+            return Err(GpuError::InvalidDescriptor("image copy batch requires 1..64 regions, distinct resources and matching format/shape/usage"));
+        }
+        let mut sources = std::collections::BTreeSet::new();
+        let mut destinations = std::collections::BTreeSet::new();
+        for copy in copies {
+            let (src, dst) = (copy.source, copy.destination);
+            src.validate(source.descriptor)?; dst.validate(destination.descriptor)?;
+            let source_single = crate::image::ImageRegion { layer_count: 1, ..src };
+            let destination_single = crate::image::ImageRegion { layer_count: 1, ..dst };
+            source_single.native_packed_bytes(source.descriptor)?;
+            destination_single.native_packed_bytes(destination.descriptor)?;
+            let full = destination_single.is_full_subresource(destination.descriptor)?;
+            if src.layer_count != dst.layer_count || src.extent != dst.extent {
+                return Err(GpuError::InvalidDescriptor("image copy layer counts and extents must match"));
+            }
+            for offset in 0..src.layer_count {
+                let src_index = source.descriptor.subresource_index(src.mip, src.base_layer + offset)?;
+                let dst_index = destination.descriptor.subresource_index(dst.mip, dst.base_layer + offset)?;
+                if !sources.insert(src_index) || !destinations.insert(dst_index) || !source.initialized[src_index].get() || !full && !destination.initialized[dst_index].get() {
+                    return Err(GpuError::InvalidDescriptor("image copy repeats a subresource or uses uninitialized source/partial destination"));
+                }
+            }
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        let result = self.metal.copy_shaped_image(&source.metal, source_region, &destination.metal, destination_region);
+        let result = self.metal.copy_shaped_images(&source.metal, &destination.metal, copies);
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        let result = self.vulkan.copy_shaped_image(&source.vulkan, source_region, &destination.vulkan, destination_region);
+        let result = self.vulkan.copy_shaped_images(&source.vulkan, &destination.vulkan, copies);
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         let result = Err(GpuError::NotImplemented(self.backend));
-        for layer in destination_region.base_layer..destination_region.base_layer + destination_region.layer_count {
-            destination.initialized[destination.descriptor.subresource_index(destination_region.mip, layer)?].set(result.is_ok());
-        }
+        for index in destinations { destination.initialized[index].set(result.is_ok()); }
+        if result.is_err() { for index in sources { source.initialized[index].set(false); } }
         result
     }
 
