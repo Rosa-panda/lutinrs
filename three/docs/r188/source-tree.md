@@ -198,7 +198,7 @@
 | `src/math/FrustumArray.js` | 未审 |
 | `src/math/Interpolant.js` | 未审 |
 | `src/math/Line3.js` | 未审 |
-| `src/math/MathUtils.js` | 未审 |
+| `src/math/MathUtils.js` | 部分（见 [MathUtils 逐符号表](math-utils.md)） |
 | `src/math/Matrix2.js` | 未审 |
 | `src/math/Matrix3.js` | 未审 |
 | `src/math/Matrix4.js` | 本地专项（指定修订） |

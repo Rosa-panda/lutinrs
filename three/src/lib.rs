@@ -58,6 +58,7 @@ mod mesh_text_import;
 mod stl_color;
 mod math_extended;
 mod math_ops;
+mod math_foundations;
 mod math_adapters;
 mod vector_ops;
 mod objects;
@@ -114,6 +115,7 @@ pub use geometry_compression::{GeometryCompressionUtils,GeometryCompressionError
 pub use scene_utils::SceneUtils;
 pub use camera_utils::CameraUtils;
 pub use addon_utils::{SortUtils,halton,halton_sequence,BoxLineGeometry};
+pub use math_foundations::{ProperEulerOrder,R188SeededRandom};
 pub use debug_helpers::{OctreeHelper,RectAreaLightHelper};
 pub use selection_box::{SelectionBox,SelectionHit};
 pub use geometry_extended::{LineGeometry, WireframeGeometry, EdgesGeometry, PolyhedronGeometry, ShapeGeometry};
