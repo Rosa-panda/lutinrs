@@ -348,10 +348,17 @@ impl OBJLoader{
     /// forward references, nonplanar faces, rational positions other than w=1,
     /// or external MTL loading. Default smoothing is off, per OBJ convention.
     pub fn parse_authoring(&self,bytes:&[u8])->Result<ObjDocument,LoaderError>{
+        self.parse_mixed_impl(bytes,false)?.surfaces.ok_or(LoaderError::Geometry(crate::GeometryError::Empty))
+    }
+    /// Explicit native mesh/line/point loader. Legacy triangle authoring
+    /// remains strict; mixed geometry is retained in typed separate parts.
+    pub fn parse_mixed(&self,bytes:&[u8])->Result<ObjMixedDocument,LoaderError>{self.parse_mixed_impl(bytes,true)}
+    fn parse_mixed_impl(&self,bytes:&[u8],allow_mixed:bool)->Result<ObjMixedDocument,LoaderError>{
         let src=text(bytes)?;let mut lines=LogicalLines::new(src);
         let mut positions=Vec::<Vector3>::new();let mut colors=Vec::<Option<Color>>::new();
         let mut uvs=Vec::<Vector2>::new();let mut normals=Vec::<Vector3>::new();
         let mut triangles=Vec::<PendingTriangle>::new();let mut parts=Vec::<ObjPart>::new();
+        let mut auxiliary=Vec::<ObjAuxPart>::new();let mut aux_vertices=0usize;
         let mut material_names=vec![None];let mut material_slots=BTreeMap::<String,usize>::new();
         let mut libraries=Vec::<String>::new();
         let mut object_name=String::new();let mut object_id=0usize;let mut group_names=Vec::<String>::new();
@@ -418,12 +425,30 @@ impl OBJLoader{
                     let same=parts.last().is_some_and(|p|p.object_index==object_id&&p.object_name==object_name&&p.group_names==group_names&&p.material_index==material_index&&p.smoothing_group==smoothing);
                     if same{parts.last_mut().ok_or(LoaderError::Malformed{line})?.count+=count;}
                     else{
-                        if parts.len()>=MAX_PARTS{return Err(LoaderError::Limit)}
+                        if parts.len()+auxiliary.len()>=MAX_PARTS{return Err(LoaderError::Limit)}
                         let names=group_names.iter().try_fold(object_name.len(),|n,v|n.checked_add(v.len())).ok_or(LoaderError::Limit)?;
                         label_bytes=label_bytes.checked_add(names).filter(|&n|n<=4*1024*1024).ok_or(LoaderError::Limit)?;
                         parts.push(ObjPart{object_index:object_id,object_name:object_name.clone(),group_names:group_names.clone(),material_index,smoothing_group:smoothing,start,count});
                     }
                     for t in faces{triangles.push(PendingTriangle{corners:t.map(|i|corners[i]),flat,smooth:smoothing,object_id});}
+                }
+                "l"|"p" if allow_mixed=>{
+                    if auxiliary.len()+parts.len()>=MAX_PARTS{return Err(LoaderError::Limit);}
+                    let primitive=if tag=="l"{ObjAuxPrimitive::LineSegments}else{ObjAuxPrimitive::Points};
+                    let mut refs=Vec::new();
+                    for token in w{
+                        if refs.len()>=MAX_VERTICES{return Err(LoaderError::Limit);}
+                        let c=corner(token,[positions.len(),uvs.len(),normals.len()],line)?;
+                        if c.n.is_some()||primitive==ObjAuxPrimitive::Points&&c.uv.is_some(){return Err(LoaderError::Unsupported{line});}
+                        refs.push(c);
+                    }
+                    if refs.is_empty()||primitive==ObjAuxPrimitive::LineSegments&&refs.len()<2{return Err(LoaderError::Malformed{line});}
+                    aux_vertices=aux_vertices.checked_add(refs.len()).filter(|&n|n<=MAX_VERTICES).ok_or(LoaderError::Limit)?;
+                    if aux_vertices.checked_add(triangles.len()*3).is_none_or(|n|n>MAX_VERTICES){return Err(LoaderError::Limit);}
+                    let names=group_names.iter().try_fold(object_name.len(),|n,v|n.checked_add(v.len())).ok_or(LoaderError::Limit)?;
+                    label_bytes=label_bytes.checked_add(names).filter(|&n|n<=4*1024*1024).ok_or(LoaderError::Limit)?;
+                    let geometry=aux_geometry(&refs,primitive,&positions,&uvs,&colors,line)?;
+                    auxiliary.push(ObjAuxPart{object_index:object_id,object_name:object_name.clone(),group_names:group_names.clone(),material_index,primitive,geometry});
                 }
                 "o"=>{
                     object_name=name(tail,line)?;
@@ -466,7 +491,7 @@ impl OBJLoader{
             }
         }
         let mut geometry=BufferGeometry::new();
-        let output=triangles.len().checked_mul(3).ok_or(LoaderError::Limit)?;
+        let output=triangles.len().checked_mul(3).filter(|&n|n.checked_add(aux_vertices).is_some_and(|n|n<=MAX_VERTICES)).ok_or(LoaderError::Limit)?;
         geometry.positions.try_reserve_exact(output).map_err(|_|LoaderError::Limit)?;
         geometry.normals.try_reserve_exact(output).map_err(|_|LoaderError::Limit)?;
         geometry.indices.try_reserve_exact(output).map_err(|_|LoaderError::Limit)?;
@@ -483,6 +508,46 @@ impl OBJLoader{
                 if any_color{geometry.colors.push(colors[c.p].unwrap_or(Color::WHITE));}
             }
         }
-        geometry.validate()?;Ok(ObjDocument{geometry,parts,material_names,material_libraries:libraries})
+        let surfaces=if geometry.positions.is_empty(){None}else{
+            geometry.validate()?;
+            let names=if allow_mixed{material_names.clone()}else{std::mem::take(&mut material_names)};
+            let libs=if allow_mixed{libraries.clone()}else{std::mem::take(&mut libraries)};
+            Some(ObjDocument{geometry,parts,material_names:names,material_libraries:libs})
+        };
+        // Like r188, a vertex-only OBJ can be used as a point cloud.
+        if allow_mixed&&surfaces.is_none()&&auxiliary.is_empty()&&!positions.is_empty(){
+            let refs:Vec<_>=(0..positions.len()).map(|p|Corner{p,uv:None,n:None}).collect();
+            let geometry=aux_geometry(&refs,ObjAuxPrimitive::Points,&positions,&uvs,&colors,0)?;
+            auxiliary.push(ObjAuxPart{object_index:object_id,object_name,group_names,material_index,primitive:ObjAuxPrimitive::Points,geometry});
+        }
+        if surfaces.is_none()&&auxiliary.is_empty(){return Err(LoaderError::Geometry(crate::GeometryError::Empty));}
+        Ok(ObjMixedDocument{surfaces,auxiliary,material_names,material_libraries:libraries})
     }
 }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum ObjAuxPrimitive{LineSegments,Points}
+#[derive(Clone,Debug,PartialEq)]
+pub struct ObjAuxPart{
+    pub object_index:usize,pub object_name:String,pub group_names:Vec<String>,
+    pub material_index:usize,pub primitive:ObjAuxPrimitive,pub geometry:BufferGeometryData,
+}
+#[derive(Clone,Debug,PartialEq)]
+pub struct ObjMixedDocument{
+    pub surfaces:Option<ObjDocument>,pub auxiliary:Vec<ObjAuxPart>,
+    pub material_names:Vec<Option<String>>,pub material_libraries:Vec<String>,
+}
+fn aux_geometry(refs:&[Corner],primitive:ObjAuxPrimitive,positions:&[Vector3],uvs:&[Vector2],colors:&[Option<Color>],line:usize)->Result<BufferGeometryData,LoaderError>{
+    let any_uv=refs.iter().any(|c|c.uv.is_some());
+    if any_uv&&refs.iter().any(|c|c.uv.is_none()){return Err(LoaderError::Unsupported{line});}
+    let any_color=refs.iter().any(|c|colors[c.p].is_some());
+    let mut geometry=BufferGeometryData::new();
+    geometry.set_attribute("position",BufferAttribute::new(refs.iter().flat_map(|c|positions[c.p].to_array()).collect(),3,false).map_err(attrerr)?).map_err(attrerr)?;
+    if any_uv{geometry.set_attribute("uv",BufferAttribute::new(refs.iter().flat_map(|c|{let p=uvs[c.uv.expect("complete UV")];[p.x,p.y]}).collect(),2,false).map_err(attrerr)?).map_err(attrerr)?;}
+    if any_color{geometry.set_attribute("color",BufferAttribute::new(refs.iter().flat_map(|c|colors[c.p].unwrap_or(Color::WHITE).to_array()).collect(),3,false).map_err(attrerr)?).map_err(attrerr)?;}
+    if primitive==ObjAuxPrimitive::LineSegments{
+        let mut indices=Vec::with_capacity(refs.len().saturating_sub(1)*2);
+        for i in 1..refs.len(){indices.extend([(i-1)as u32,i as u32]);}geometry.set_index(Some(indices)).map_err(attrerr)?;
+    }
+    geometry.validate().map_err(attrerr)?;Ok(geometry)
+}
+

@@ -135,3 +135,5 @@ All these are later source-only code stages. First run exact-head local formatti
 - `stl_color.rs`: typed nonindexed STL ASCII/binary, source-preserve facet normal option, named ASCII groups, Magics/explicit VisCAM color and alpha. Compare color bit order/header fallback, ASCII/binary solid detection and malformed facet fields locally; existing strict APIs unchanged.
 
 - Explicit STL Magics export with 5:5:5 facet color and 8-bit header alpha, original plain STL unchanged; test external loader bit order/header fallback and quantized color round-trip, alpha mismatch and attribute drop checks.
+
+- `OBJLoader::parse_mixed` retains triangle mesh documents and separate typed line/point parts; verify negative indices, line UV and RGB, point-only v fallback, object/group/usemtl labels, and legacy surface parser equivalence. Native LineObject conversion with UV/color remains a separate renderer integration concern.

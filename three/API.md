@@ -659,3 +659,7 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::StlTypedData` — [src/stl_color.rs](src/stl_color.rs#L15)
 
 - `lutinrs_three::StlMagicsOptions` — [src/stl_color.rs](src/stl_color.rs#L102)
+
+- `lutinrs_three::ObjAuxPrimitive` — [src/mesh_text_import.rs](src/mesh_text_import.rs#L528)
+- `lutinrs_three::ObjAuxPart` — [src/mesh_text_import.rs](src/mesh_text_import.rs#L530)
+- `lutinrs_three::ObjMixedDocument` — [src/mesh_text_import.rs](src/mesh_text_import.rs#L535)

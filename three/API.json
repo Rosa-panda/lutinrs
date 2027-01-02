@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 517,
+  "count": 520,
   "examples": [
     {
       "name": "model",
@@ -5214,6 +5214,36 @@
       "category": "exporter",
       "source_path": "src/stl_color.rs",
       "source_line": 102,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ObjAuxPrimitive",
+      "rust_path": "lutinrs_three::ObjAuxPrimitive",
+      "category": "loader",
+      "source_path": "src/mesh_text_import.rs",
+      "source_line": 528,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ObjAuxPart",
+      "rust_path": "lutinrs_three::ObjAuxPart",
+      "category": "loader",
+      "source_path": "src/mesh_text_import.rs",
+      "source_line": 530,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ObjMixedDocument",
+      "rust_path": "lutinrs_three::ObjMixedDocument",
+      "category": "loader",
+      "source_path": "src/mesh_text_import.rs",
+      "source_line": 535,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
