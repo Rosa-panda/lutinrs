@@ -3,7 +3,7 @@
 //! InterleavedBufferAttribute,InstancedBufferAttribute,InstancedBufferGeometry}.
 //! Shared ArrayBuffer records contain canonical little-endian u32 words;
 //! native BufferGeometryData owns packed attribute arrays after decoding.
-use crate::{json::Json,three_json::quote,AttributeData,AttributeScalar,BufferAttribute,BufferUsage,Float16,InstancedBufferAttribute,InstancedBufferGeometry,InstancedInterleavedBuffer,InterleavedBuffer,InterleavedBufferAttribute,LoaderError,ThreeJsonError as E,Uint8Clamped};
+use crate::{json::Json,three_json::quote,AttributeData,AttributeScalar,BufferAttribute,BufferUsage,Float16,InstancedBufferAttribute,InstancedInterleavedBuffer,InterleavedBuffer,InterleavedBufferAttribute,LoaderError,ThreeJsonError as E,Uint8Clamped};
 use std::fmt::Write;
 const MAX_SCALARS:usize=750_000;
 const MAX_BYTES:usize=16*1024*1024;
@@ -85,18 +85,6 @@ impl<T:BufferJsonScalar> InstancedInterleavedBuffer<T>{
 impl InterleavedBufferAttribute{
     pub fn to_three_json(&self,buffer_uuid:&str)->Result<String,E>{
         id(buffer_uuid)?;Ok(format!("{{\"isInterleavedBufferAttribute\":true,\"itemSize\":{},\"data\":{},\"offset\":{},\"normalized\":{}}}",self.item_size(),quote(buffer_uuid),self.offset(),self.normalized()))
-    }
-}
-impl InstancedBufferGeometry{
-    pub fn to_three_json_record(&self,uuid:&str)->Result<String,E>{
-        let json=self.geometry.to_three_json_record(uuid)?;
-        let mut json=json;
-        let marker="\"type\":\"BufferGeometry\"";
-        let at=json.rfind(marker).ok_or(E::Invalid)?;
-        json.replace_range(at..at+marker.len(),"\"type\":\"InstancedBufferGeometry\"");
-        let body=json.strip_suffix('}').ok_or(E::Invalid)?;
-        let count=self.instance_count.map(|v|v.to_string()).unwrap_or_else(||"null".into());
-        Ok(format!("{body},\"instanceCount\":{count},\"isInstancedBufferGeometry\":true}}"))
     }
 }
 fn required<'a>(j:&'a Json,key:&str)->Result<&'a Json,LoaderError>{j.get(key).ok_or(LoaderError::Malformed{line:0})}
