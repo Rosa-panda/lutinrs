@@ -275,6 +275,12 @@ pub struct ShapedColorTarget<'a>{pub image:&'a NativeImage,pub mip:u32,pub layer
 pub struct ShapedDepthTarget<'a>{pub image:&'a NativeImage,pub mip:u32,pub layer:u32,pub clear:f32}
 #[derive(Clone, Copy)]
 pub struct DepthTarget<'a> { pub texture: &'a NativeTexture, pub mip: u32, pub clear: f32, pub stencil_clear: u8 }
+/// One regular 2D color target or one selected shaped color layer.
+#[derive(Clone,Copy)]
+pub enum MixedColorTarget<'a>{Texture(ColorTarget<'a>),Shaped(ShapedColorTarget<'a>)}
+#[derive(Clone,Copy)]
+pub enum MixedDepthTarget<'a>{Texture(DepthTarget<'a>),Shaped(ShapedDepthTarget<'a>)}
+
 
 /// Portable native indirect argument values. Only typed CPU-owned arguments
 /// are admitted; no unvalidated mutable or GPU-authored command buffers.
@@ -2273,25 +2279,52 @@ impl NativeDevice {
     /// Each is one selected owned mip/layer/face, no resolves or intermediate copy.
     /// The request may supply ordinary depth only when no shaped depth is selected.
     pub fn draw_graph_shaped_targets(&self,pipeline:&NativeRenderPipeline,colors:&[ShapedColorTarget<'_>],depth:Option<ShapedDepthTarget<'_>>,request:DrawRequest<'_>,additional:&[DrawSpan<'_>])->Result<(),GpuError>{
-        if colors.is_empty()||colors.len()>4||pipeline.plan.samples()!=1||pipeline.plan.is_depth_only()||request.resolve.is_some()||request.second_color.is_some()||!request.additional_colors.is_empty()||depth.is_some()&&request.depth.is_some(){return Err(GpuError::InvalidDescriptor("shaped draw requires 1..4 explicit single-sample color targets and one optional depth"));}
+        if colors.is_empty()||colors.len()>4{return Err(GpuError::InvalidDescriptor("shaped draw requires 1..4 explicit colors"));}
+        let mixed:Vec<_>=colors.iter().copied().map(MixedColorTarget::Shaped).collect();
+        self.draw_graph_mixed_targets(pipeline,&mixed,depth.map(MixedDepthTarget::Shaped),request,additional)
+    }
+
+    /// Direct single-sample MRT with arbitrary combinations of regular 2D mips
+    /// and shaped array/cube layers. Every attachment is a real native view.
+    /// A regular or shaped depth layer is optional; no implicit copies or resolves.
+    pub fn draw_graph_mixed_targets(&self,pipeline:&NativeRenderPipeline,colors:&[MixedColorTarget<'_>],depth:Option<MixedDepthTarget<'_>>,request:DrawRequest<'_>,additional:&[DrawSpan<'_>])->Result<(),GpuError>{
+        if colors.is_empty()||colors.len()>4||pipeline.plan.samples()!=1||pipeline.plan.is_depth_only()||request.resolve.is_some()||request.second_color.is_some()||!request.additional_colors.is_empty()||depth.is_some()&&request.depth.is_some(){return Err(GpuError::InvalidDescriptor("mixed draw requires 1..4 explicit single-sample color targets and one optional depth"));}
         let mut accepted:Vec<(&NativeImage,usize)>=Vec::with_capacity(colors.len()+usize::from(depth.is_some()));
         let mut proxies=Vec::with_capacity(colors.len());
         for color in colors{
-            Self::reject_shaped_feedback(color.image,color.mip,color.layer,request,additional)?;
-            let (proxy,index)=self.shaped_attachment_proxy(color.image,color.mip,color.layer,false)?;
-            if accepted.iter().any(|(image,prior)|Rc::ptr_eq(&image.initialized,&color.image.initialized)&&index==*prior){return Err(GpuError::InvalidDescriptor("shaped attachments repeat a subresource"));}
-            accepted.push((color.image,index));proxies.push(proxy);
+            match color {
+                MixedColorTarget::Texture(color)=>{
+                    if color.resolve.is_some(){return Err(GpuError::InvalidDescriptor("mixed draw does not support resolves"));}
+                    proxies.push(None);
+                }
+                MixedColorTarget::Shaped(color)=>{
+                    Self::reject_shaped_feedback(color.image,color.mip,color.layer,request,additional)?;
+                    let (proxy,index)=self.shaped_attachment_proxy(color.image,color.mip,color.layer,false)?;
+                    if accepted.iter().any(|(image,prior)|Rc::ptr_eq(&image.initialized,&color.image.initialized)&&index==*prior){return Err(GpuError::InvalidDescriptor("shaped attachments repeat a subresource"));}
+                    accepted.push((color.image,index));proxies.push(Some(proxy));
+                }
+            }
         }
-        let depth_proxy=if let Some(depth)=depth{
+        let depth_proxy=if let Some(MixedDepthTarget::Shaped(depth))=depth{
             Self::reject_shaped_feedback(depth.image,depth.mip,depth.layer,request,additional)?;
             let (proxy,index)=self.shaped_attachment_proxy(depth.image,depth.mip,depth.layer,true)?;
             if accepted.iter().any(|(image,prior)|Rc::ptr_eq(&image.initialized,&depth.image.initialized)&&index==*prior){return Err(GpuError::InvalidDescriptor("shaped attachments repeat a subresource"));}
             accepted.push((depth.image,index));Some(proxy)
         }else{None};
-        let extra:Vec<_>=proxies.iter().zip(colors).skip(1).map(|(texture,color)|ColorTarget{texture,mip:0,clear:color.clear,resolve:None}).collect();
-        let depth_target=depth_proxy.as_ref().zip(depth).map(|(texture,depth)|DepthTarget{texture,mip:0,clear:depth.clear,stencil_clear:0}).or(request.depth);
-        let request=DrawRequest{depth:depth_target,second_color:extra.first().copied(),additional_colors:extra.get(1..).unwrap_or(&[]),..request};
-        let result=self.draw_graph_batch(pipeline,&proxies[0],0,request,additional,colors[0].clear);
+        let targets:Result<Vec<_>,GpuError>=colors.iter().zip(&proxies).map(|(color,proxy)|{
+            match color{
+                MixedColorTarget::Texture(color)=>Ok(*color),
+                MixedColorTarget::Shaped(color)=>Ok(ColorTarget{texture:proxy.as_ref().ok_or(GpuError::InvalidDescriptor("missing shaped color proxy"))?,mip:0,clear:color.clear,resolve:None}),
+            }
+        }).collect();
+        let targets=targets?;let first=targets[0];
+        let depth_target=match depth {
+            Some(MixedDepthTarget::Texture(depth))=>Some(depth),
+            Some(MixedDepthTarget::Shaped(depth))=>Some(DepthTarget{texture:depth_proxy.as_ref().ok_or(GpuError::InvalidDescriptor("missing shaped depth proxy"))?,mip:0,clear:depth.clear,stencil_clear:0}),
+            None=>request.depth,
+        };
+        let request=DrawRequest{depth:depth_target,second_color:targets.get(1).copied(),additional_colors:targets.get(2..).unwrap_or(&[]),..request};
+        let result=self.draw_graph_batch(pipeline,first.texture,first.mip,request,additional,first.clear);
         for (image,index) in accepted{image.initialized[index].set(result.is_ok());}result
     }
 
