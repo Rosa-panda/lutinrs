@@ -115,3 +115,98 @@ impl TessellateModifier{
         Ok(TessellationResult{geometry:out,original_triangles:count/3,output_triangles:result.len(),remaining_long_triangles:remaining})
     }
 }
+
+/// Native sharp-edge vertex splitter, based on geometric face normals and
+/// edge-connected smooth fans rather than a global positional normal average.
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub struct EdgeSplitModifier{pub weld_tolerance:f64}
+impl Default for EdgeSplitModifier{fn default()->Self{Self{weld_tolerance:1e-4}}}
+impl EdgeSplitModifier{
+    pub fn new()->Self{Self::default()}
+    pub fn modify(&self,g:&BufferGeometryData,cut_off_angle:f64,try_keep_normals:bool)->Result<BufferGeometryData,AttributeError>{
+        g.validate()?;
+        if !(0.0..=std::f64::consts::PI).contains(&cut_off_angle)||!self.weld_tolerance.is_finite()||self.weld_tolerance<=0.0{return Err(AttributeError::InvalidValue);}
+        if g.has_attribute("tangent")||!g.morph_attributes.is_empty(){return Err(AttributeError::UnsupportedLegacy);}
+        let had_normal=g.has_attribute("normal");
+        let mut base=g.clone();
+        let was_indexed=base.index.is_some();
+        if !was_indexed{
+            // Normals are not weld keys for a newly split nonindexed mesh.
+            base.delete_attribute("normal");
+            base=crate::merge_vertices(&base,self.weld_tolerance)?;
+        }
+        let source=base.index.as_ref().ok_or(AttributeError::InvalidLayout)?;
+        let count=source.len();let vertices=base.vertex_count()?;
+        if count==0||count%3!=0||count>1_000_000||base.draw_range.start!=0||base.draw_range.count.is_some_and(|n|n!=count)||base.groups.iter().any(|x|x.start%3!=0||x.count%3!=0){return Err(AttributeError::InvalidLayout);}
+        let positions=base.get_attribute("position").ok_or(AttributeError::MissingPosition)?;
+        let mut face_area=Vec::with_capacity(count/3);
+        let mut face_unit=Vec::with_capacity(count/3);
+        for corners in source.chunks_exact(3){
+            let a=position(positions,corners[0] as usize)?;let b=position(positions,corners[1] as usize)?;let c=position(positions,corners[2] as usize)?;
+            // Cap f64 coordinates before differences/cross accumulation.
+            if a.into_iter().chain(b).chain(c).any(|p|p.abs()>1e147){return Err(AttributeError::InvalidValue);}
+            let u:[f64;3]=std::array::from_fn(|i|b[i]-a[i]);let v:[f64;3]=std::array::from_fn(|i|c[i]-a[i]);
+            let n=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
+            let size=n[0].hypot(n[1]).hypot(n[2]);if !size.is_finite()||size==0.0{return Err(AttributeError::InvalidValue);}
+            face_area.push(n);face_unit.push(n.map(|x|x/size));
+        }
+        struct Union{parent:Vec<usize>,size:Vec<usize>}
+        impl Union{
+            fn root(&mut self,mut n:usize)->usize{
+                while self.parent[n]!=n{let p=self.parent[n];self.parent[n]=self.parent[p];n=self.parent[n];}n
+            }
+            fn join(&mut self,a:usize,b:usize){let(mut a,mut b)=(self.root(a),self.root(b));if a==b{return;}if self.size[a]<self.size[b]{std::mem::swap(&mut a,&mut b);}
+                self.parent[b]=a;self.size[a]+=self.size[b];
+            }
+        }
+        let mut sets=Union{parent:(0..count).collect(),size:vec![1;count]};
+        let mut pending=std::collections::HashMap::<(u32,u32),std::collections::VecDeque<usize>>::new();
+        let next=|i:usize|i/3*3+(i+1)%3;
+        let cutoff=cut_off_angle.cos();
+        for corner in 0..count{
+            let a=source[corner];let b=source[next(corner)];if a==b{return Err(AttributeError::InvalidValue);}
+            // Pair opposite halfedges once, including nonmanifold edges.
+            if let Some(other)=pending.get_mut(&(b,a)).and_then(std::collections::VecDeque::pop_front){
+                let x=face_unit[corner/3];let y=face_unit[other/3];
+                let cosine=x.into_iter().zip(y).map(|(a,b)|a*b).sum::<f64>().clamp(-1.0,1.0);
+                if cosine>=cutoff{sets.join(corner,next(other));sets.join(next(corner),other);}
+            }else{pending.entry((a,b)).or_default().push_back(corner);}
+        }
+        drop(pending);
+        // First fan of an authored vertex retains its original index; later
+        // fans append exact raw copies. Unreferenced attributes stay intact.
+        let stride=base.attributes.values().try_fold(if had_normal&&!base.has_attribute("normal"){3}else{0usize},|n,a|n.checked_add(a.item_size()).ok_or(AttributeError::Limit))?;
+        let limit=(16_777_216usize-count)/stride.max(1);
+        if vertices>limit{return Err(AttributeError::Limit);}
+        let mut gather=(0..vertices as u32).collect::<Vec<_>>();
+        let mut first=vec![false;vertices];let mut split=vec![false;vertices];let mut roots=vec![None;count];let mut indices=Vec::with_capacity(count);
+        for (i,&vertex) in source.iter().enumerate(){
+            let root=sets.root(i);let at=vertex as usize;
+            let mapped=if let Some(index)=roots[root]{index}else{
+                let index=if first[at]{if gather.len()>=limit{return Err(AttributeError::Limit);}let n=gather.len() as u32;gather.push(vertex);split[at]=true;n}else{first[at]=true;vertex};
+                roots[root]=Some(index);index
+            };indices.push(mapped);
+        }
+        let mut out=BufferGeometryData::new();
+        for (name,a) in &base.attributes{if name!="normal"{out.set_attribute(name.clone(),a.gather(&gather)?)?;}}
+        // Match source addon: if input lacks normals, only split topology.
+        if had_normal{
+            let mut sums=vec![[0.0f64;3];gather.len()];
+            for (i,&x) in indices.iter().enumerate(){for (s,a) in sums[x as usize].iter_mut().zip(face_area[i/3]){*s+=a;}}
+            let mut normals=if let Some(a)=base.get_attribute("normal"){
+                if a.item_size()!=3{return Err(AttributeError::InvalidLayout);}a.gather(&gather)?
+            }else{AttributeData::F32(crate::BufferAttribute::new(vec![0.0;gather.len()*3],3,false)?)};
+            for (i,v) in sums.into_iter().enumerate(){
+                // Only unsplit original indexed vertices keep authored raw
+                // normals; duplicated fans receive new area-weighted normals.
+                if try_keep_normals&&was_indexed&&!split[gather[i] as usize]{continue;}
+                let size=v[0].hypot(v[1]).hypot(v[2]);
+                let n=if size==0.0{if first[gather[i] as usize]{return Err(AttributeError::InvalidValue);}else{[0.0;3]}}else{v.map(|x|x/size)};
+                for (j,x) in n.into_iter().enumerate(){normals.set_component(i,j,x)?;}
+            }
+            out.set_attribute("normal",normals)?;
+        }
+        out.index=Some(indices);out.groups=base.groups;out.draw_range=base.draw_range;
+        out.validate()?;Ok(out)
+    }
+}

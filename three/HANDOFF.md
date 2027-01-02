@@ -107,3 +107,5 @@ All these are later source-only code stages. First run exact-head local formatti
 - `compute_material_mikk_triangle_tangents`: use explicit fallback UV channel and sign for typed multiple-material models. Check group order, same/different selected UV charts, incompatible clearcoat normal maps, authored normal scalar precision and unchanged GLB behavior when not invoked.
 
 - `modifiers.rs`: native conforming-on-matching-edges tessellation, explicit residual length report, nonindexed output. Local check shared seam coordinates, winding, length cap, material groups, typed color and UV interpolation; tangent/morph recompute required.
+
+- `EdgeSplitModifier`: sharp-edge fan split with union-find and area-weighted normal rebuild; compare indexed cube, folded/smooth strip, disconnected fans, material groups and normalized normal channels locally. Existing tangents/morphs require a separate policy.

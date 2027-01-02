@@ -617,3 +617,5 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 
 - `lutinrs_three::TessellateModifier` — [src/modifiers.rs](src/modifiers.rs#L6)
 - `lutinrs_three::TessellationResult` — [src/modifiers.rs](src/modifiers.rs#L9)
+
+- `lutinrs_three::EdgeSplitModifier` — [src/modifiers.rs](src/modifiers.rs#L122)
