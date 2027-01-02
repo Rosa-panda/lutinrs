@@ -34,12 +34,14 @@ pub enum TiffCompression{None,PackBits,Lzw,Deflate}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum TiffPhotometric{WhiteIsZero,BlackIsZero,Rgb,Palette}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum TiffSampleFormat{Unsigned,Float32}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum TiffStorage{Strips{rows_per_strip:u32},Tiles{tile_width:u32,tile_height:u32}}
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct TiffMetadata{
     pub byte_order:TiffByteOrder,pub container:TiffContainer,pub page:usize,pub stored_width:u32,pub stored_height:u32,
     pub orientation:u16,pub bits_per_sample:u16,pub samples_per_pixel:u16,
-    pub planar_separate:bool,pub compression:TiffCompression,pub photometric:TiffPhotometric,
+    pub planar_separate:bool,pub compression:TiffCompression,pub photometric:TiffPhotometric,pub sample_format:TiffSampleFormat,
     pub predictor:u16,pub storage:TiffStorage,pub next_ifd_offset:Option<u32>,
 }
 #[derive(Clone,Debug,PartialEq)]
@@ -140,8 +142,14 @@ fn decode_strip(input:&[u8],expected:usize,row:usize,compression:TiffCompression
 }
 fn to_rgba8(image:TextureImage)->Result<TextureImage,TiffError>{
     let TextureImage{width,height,depth,format,data}=image;
-    let data=match data{TexelData::U16(v)=>TexelData::U8(v.into_iter().map(|x|((u32::from(x)*255+32767)/65535)as u8).collect()),data=>data};
+    let data=match data{
+        TexelData::U16(v)=>TexelData::U8(v.into_iter().map(|x|((u32::from(x)*255+32767)/65535)as u8).collect()),
+        TexelData::F32(v)=>TexelData::U8(v.into_iter().map(|x|(x.clamp(0.0,1.0)*255.0).round()as u8).collect()),data=>data,
+    };
     Ok(TextureImage::new(width,height,depth,format,data)?)
+}
+fn oriented(x:usize,y:usize,w:usize,h:usize,o:u32)->(usize,usize){
+    match o{1=>(x,y),2=>(w-1-x,y),3=>(w-1-x,h-1-y),4=>(x,h-1-y),5=>(y,x),6=>(h-1-y,x),7=>(h-1-y,w-1-x),8=>(y,w-1-x),_=>unreachable!()}
 }
 pub struct TIFFLoader;
 impl TIFFLoader{
@@ -170,12 +178,18 @@ impl TIFFLoader{
         let samples=value(277,Some(1))? as usize;if !(1..=4).contains(&samples){return Err(TiffError::Unsupported("TIFF samples per pixel"));}
         let bits_list=dir.values(b,order,258,4)?.unwrap_or_else(||vec![1]);
         if bits_list.len()!=samples||bits_list.iter().any(|&x|x!=bits_list[0]){return Err(TiffError::Unsupported("TIFF mixed sample depths"));}
-        let bits=bits_list[0]as usize;if !matches!(bits,1|2|4|8|16)||bits<8&&samples!=1||photo==TiffPhotometric::Palette&&bits>8{return Err(TiffError::Unsupported("TIFF sample depth"));}
-        if dir.values(b,order,339,4)?.is_some_and(|v|v.len()!=samples||v.iter().any(|&x|x!=1)){return Err(TiffError::Unsupported("TIFF non-unsigned sample format"));}
+        let bits=bits_list[0]as usize;
+        let sample_formats=dir.values(b,order,339,4)?.unwrap_or_else(||vec![1;samples]);
+        if sample_formats.len()!=samples||sample_formats.iter().any(|&v|v!=sample_formats[0]){return Err(TiffError::Unsupported("mixed TIFF sample format"));}
+        let sample_format=match sample_formats[0]{1=>TiffSampleFormat::Unsigned,3=>TiffSampleFormat::Float32,_=>return Err(TiffError::Unsupported("TIFF sample format"))};
+        let floating=sample_format==TiffSampleFormat::Float32;
+        if floating{
+            if bits!=32||photo==TiffPhotometric::Palette{return Err(TiffError::Unsupported("TIFF floating sample depth or photometric"));}
+        }else if !matches!(bits,1|2|4|8|16)||bits<8&&samples!=1||photo==TiffPhotometric::Palette&&bits>8{return Err(TiffError::Unsupported("TIFF sample depth"));}
         if value(266,Some(1))?!=1{return Err(TiffError::Unsupported("TIFF alternate bit fill order"));}
         let orientation=value(274,Some(1))?;if !(1..=8).contains(&orientation){return Err(TiffError::Malformed);}
         let planar=match value(284,Some(1))?{1=>false,2=>true,_=>return Err(TiffError::Unsupported("TIFF planar config"))};
-        let predictor=value(317,Some(1))?;if !matches!(predictor,1|2){return Err(TiffError::Unsupported("TIFF predictor"));}
+        let predictor=value(317,Some(1))?;if (floating&&!matches!(predictor,1|3))||(!floating&&!matches!(predictor,1|2)){return Err(TiffError::Unsupported("TIFF predictor"));}
         let base=if photo==TiffPhotometric::Rgb{3}else{1};let extra=dir.values(b,order,338,4)?.unwrap_or_default();
         let alpha=match samples.checked_sub(base){
             Some(0) if extra.is_empty()=>false,
@@ -206,12 +220,14 @@ impl TIFFLoader{
         let components=if planar{1}else{samples};let row_samples=bw.checked_mul(components).ok_or(TiffError::Limit)?;
         let row_bytes=row_samples.checked_mul(bits).ok_or(TiffError::Limit)?.div_ceil(8);
         let precision16=bits==16||palette.is_some();
-        let rgba_bytes=pixels.checked_mul(if precision16{8}else{4}).ok_or(TiffError::Limit)?;
+        let rgba_bytes=pixels.checked_mul(if floating{16}else if precision16{8}else{4}).ok_or(TiffError::Limit)?;
         let block_bytes=row_bytes.checked_mul(bh).ok_or(TiffError::Limit)?;
         // Tiled input has full padded tiles at right/bottom edges. Limit both
         // resident memory and total decompressed tile bytes, including padding.
-        if block_bytes.checked_mul(block_count).is_none_or(|n|n>MAX_MEMORY)||sample_count.checked_mul(2).and_then(|n|n.checked_add(rgba_bytes)).and_then(|n|n.checked_add(block_bytes)).is_none_or(|n|n>MAX_MEMORY){return Err(TiffError::Limit);}
-        let mut data=vec![0u16;sample_count];let maximum=((1u32<<bits)-1) as u16;
+        if block_bytes.checked_mul(block_count).is_none_or(|n|n>MAX_MEMORY)||sample_count.checked_mul(if floating{4}else{2}).and_then(|n|n.checked_add(rgba_bytes)).and_then(|n|n.checked_add(block_bytes)).and_then(|n|n.checked_add(if predictor==3{row_bytes}else{0})).is_none_or(|n|n>MAX_MEMORY){return Err(TiffError::Limit);}
+        let mut data=if floating{Vec::new()}else{vec![0u16;sample_count]};
+        let mut float_data=if floating{vec![0.0f32;sample_count]}else{Vec::new()};
+        let maximum=if floating{0}else{((1u32<<bits)-1) as u16};
         for plane in 0..planes{for block in 0..blocks{
             let slot=plane*blocks+block;let x0=block%cols*bw;let y0=block/cols*bh;
             let nrows=if tiled{bh}else{bh.min(h-y0)};
@@ -219,8 +235,22 @@ impl TIFFLoader{
             let input=b.get(offset..end).ok_or(TiffError::Truncated)?;
             let raw=decode_strip(input,nrows*row_bytes,row_bytes,compression)?;
             for y in 0..nrows{
-                let row=&raw[y*row_bytes..(y+1)*row_bytes];let mut prior=[0u16;4];
-                for i in 0..row_samples{
+                let row=&raw[y*row_bytes..(y+1)*row_bytes];
+                if floating{
+                    // FP predictor: horizontal byte differencing over the
+                    // significance-plane stream, then unshuffle planes
+                    // in most-significant-first order (independent of
+                    // container endianness), compared with libtiff fpAcc.
+                    let mut predicted=if predictor==3{row.to_vec()}else{Vec::new()};
+                    if predictor==3{for j in components..predicted.len(){predicted[j]=predicted[j].wrapping_add(predicted[j-components]);}}
+                    for i in 0..row_samples{
+                        let x=x0+i/components;let y=y0+y;if x>=w||y>=h{continue;}
+                        let word=if predictor==3{u32::from_be_bytes(std::array::from_fn(|j|predicted[j*row_samples+i]))}else{order.u32(row,i*4)?};
+                        let v=f32::from_bits(word);if !v.is_finite(){return Err(TiffError::Unsupported("nonfinite TIFF floating sample"));}
+                        let dst=(y*w+x)*samples+if planar{plane}else{i%components};float_data[dst]=v;
+                    }continue;
+                }
+                let mut prior=[0u16;4];for i in 0..row_samples{
                     let mut sample=match bits{16=>order.u16(row,i*2)?,8=>u16::from(row[i]),_=>{
                         let bit=i*bits;u16::from((row[bit/8]>>(8-bits-bit%8))&maximum as u8)
                     }};
@@ -234,9 +264,19 @@ impl TIFFLoader{
         }}
         let (ow,oh)=if orientation>=5{(h,w)}else{(w,h)};
         let mut rgba16=if precision16{vec![0u16;pixels*4]}else{Vec::new()};
-        let mut rgba8=if precision16{Vec::new()}else{vec![0u8;pixels*4]};
+        let mut rgba8=if precision16||floating{Vec::new()}else{vec![0u8;pixels*4]};
+        let mut rgba_f32=if floating{vec![0.0f32;pixels*4]}else{Vec::new()};
         let scale=|v:u16|((u32::from(v)*65535+u32::from(maximum)/2)/u32::from(maximum))as u16;
         for y in 0..h{for x in 0..w{
+            if floating{
+                let p=&float_data[(y*w+x)*samples..(y*w+x+1)*samples];let a=if alpha{p[base]}else{1.0};
+                if !(0.0..=1.0).contains(&a){return Err(TiffError::Malformed);}
+                let mut rgb=match photo{TiffPhotometric::Rgb=>[p[0],p[1],p[2]],TiffPhotometric::BlackIsZero=>[p[0];3],TiffPhotometric::WhiteIsZero=>[1.0-p[0];3],_=>unreachable!()};
+                if associated{for v in &mut rgb{*v=if a==0.0{0.0}else{*v/a};}}
+                if rgb.iter().any(|x|!x.is_finite()){return Err(TiffError::Malformed);}
+                let (x,y)=oriented(x,y,w,h,orientation);let at=(y*ow+x)*4;
+                rgba_f32[at..at+4].copy_from_slice(&[rgb[0],rgb[1],rgb[2],a]);continue;
+            }
             let p=&data[(y*w+x)*samples..(y*w+x+1)*samples];let a=if alpha{scale(p[base])}else{65535};
             let mut rgb=match photo{
                 TiffPhotometric::Rgb=>[scale(p[0]),scale(p[1]),scale(p[2])],
@@ -244,12 +284,12 @@ impl TIFFLoader{
                 TiffPhotometric::Palette=>{let map=palette.as_ref().expect("palette");let n=1usize<<bits;let i=p[0]as usize;[map[i]as u16,map[i+n]as u16,map[i+2*n]as u16]},
             };
             if associated{for v in &mut rgb{*v=if a==0{0}else{((u32::from(*v)*65535+u32::from(a)/2)/u32::from(a)).min(65535)as u16};}}
-            let(x,y)=match orientation{1=>(x,y),2=>(w-1-x,y),3=>(w-1-x,h-1-y),4=>(x,h-1-y),5=>(y,x),6=>(h-1-y,x),7=>(h-1-y,w-1-x),8=>(y,w-1-x),_=>unreachable!()};
+            let(x,y)=oriented(x,y,w,h,orientation);
             let at=(y*ow+x)*4;let value=[rgb[0],rgb[1],rgb[2],a];
             if precision16{rgba16[at..at+4].copy_from_slice(&value);}else{rgba8[at..at+4].copy_from_slice(&value.map(|v|((u32::from(v)*255+32767)/65535)as u8));}
         }}
-        let image=TextureImage::new(ow as u32,oh as u32,1,PixelFormat::Rgba,if precision16{TexelData::U16(rgba16)}else{TexelData::U8(rgba8)})?;
-        Ok(TiffImage{image,metadata:TiffMetadata{byte_order:order,container,page,stored_width:width,stored_height:height,orientation:orientation as u16,bits_per_sample:bits as u16,samples_per_pixel:samples as u16,planar_separate:planar,compression,photometric:photo,predictor:predictor as u16,storage,next_ifd_offset:if dir.next==0{None}else{Some(u32::try_from(dir.next).map_err(|_|TiffError::Limit)?)}}})
+        let image=TextureImage::new(ow as u32,oh as u32,1,PixelFormat::Rgba,if floating{TexelData::F32(rgba_f32)}else if precision16{TexelData::U16(rgba16)}else{TexelData::U8(rgba8)})?;
+        Ok(TiffImage{image,metadata:TiffMetadata{byte_order:order,container,page,stored_width:width,stored_height:height,orientation:orientation as u16,bits_per_sample:bits as u16,samples_per_pixel:samples as u16,planar_separate:planar,compression,photometric:photo,sample_format,predictor:predictor as u16,storage,next_ifd_offset:if dir.next==0{None}else{Some(u32::try_from(dir.next).map_err(|_|TiffError::Limit)?)}}})
     }
     pub fn parse_texture(&self,b:&[u8],space:ColorSpace)->Result<Texture,TiffError>{
         let mut t=Texture::new(Source::new(SourceData::Image(self.parse(b)?)));t.color_space=space;t.flip_y=true;t.mag_filter=TextureFilter::Linear;t.min_filter=TextureFilter::LinearMipmapLinear;Ok(t)

@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 503,
+  "count": 504,
   "examples": [
     {
       "name": "model",
@@ -4993,7 +4993,7 @@
       "rust_path": "lutinrs_three::TIFFLoader",
       "category": "texture",
       "source_path": "src/tiff.rs",
-      "source_line": 146,
+      "source_line": 154,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -5003,7 +5003,7 @@
       "rust_path": "lutinrs_three::TiffImage",
       "category": "texture",
       "source_path": "src/tiff.rs",
-      "source_line": 46,
+      "source_line": 48,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -5013,7 +5013,7 @@
       "rust_path": "lutinrs_three::TiffMetadata",
       "category": "texture",
       "source_path": "src/tiff.rs",
-      "source_line": 39,
+      "source_line": 41,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -5063,7 +5063,7 @@
       "rust_path": "lutinrs_three::TiffStorage",
       "category": "texture",
       "source_path": "src/tiff.rs",
-      "source_line": 37,
+      "source_line": 39,
       "declared_as": "enum",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -5074,6 +5074,16 @@
       "category": "texture",
       "source_path": "src/tiff.rs",
       "source_line": 31,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "TiffSampleFormat",
+      "rust_path": "lutinrs_three::TiffSampleFormat",
+      "category": "texture",
+      "source_path": "src/tiff.rs",
+      "source_line": 37,
       "declared_as": "enum",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

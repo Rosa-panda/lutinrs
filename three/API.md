@@ -628,14 +628,16 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::Octree` — [src/spatial.rs](src/spatial.rs#L235)
 - `lutinrs_three::OctreeOptions` — [src/spatial.rs](src/spatial.rs#L230)
 
-- `lutinrs_three::TIFFLoader` — [src/tiff.rs](src/tiff.rs#L146)
-- `lutinrs_three::TiffImage` — [src/tiff.rs](src/tiff.rs#L46)
-- `lutinrs_three::TiffMetadata` — [src/tiff.rs](src/tiff.rs#L39)
+- `lutinrs_three::TIFFLoader` — [src/tiff.rs](src/tiff.rs#L154)
+- `lutinrs_three::TiffImage` — [src/tiff.rs](src/tiff.rs#L48)
+- `lutinrs_three::TiffMetadata` — [src/tiff.rs](src/tiff.rs#L41)
 - `lutinrs_three::TiffByteOrder` — [src/tiff.rs](src/tiff.rs#L15)
 - `lutinrs_three::TiffCompression` — [src/tiff.rs](src/tiff.rs#L33)
 - `lutinrs_three::TiffPhotometric` — [src/tiff.rs](src/tiff.rs#L35)
 - `lutinrs_three::TiffError` — [src/tiff.rs](src/tiff.rs#L10)
 
-- `lutinrs_three::TiffStorage` — [src/tiff.rs](src/tiff.rs#L37)
+- `lutinrs_three::TiffStorage` — [src/tiff.rs](src/tiff.rs#L39)
 
 - `lutinrs_three::TiffContainer` — [src/tiff.rs](src/tiff.rs#L31)
+
+- `lutinrs_three::TiffSampleFormat` — [src/tiff.rs](src/tiff.rs#L37)

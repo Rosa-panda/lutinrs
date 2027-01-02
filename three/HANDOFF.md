@@ -123,3 +123,5 @@ All these are later source-only code stages. First run exact-head local formatti
 - TIFF tiled `TiffStorage` and planar/full padded tiles now admitted; compare partial right/bottom edges, compressed tiles, palette/predictor and multi-plane order locally.
 
 - `TiffContainer::BigTiff`: bounded version43 metadata/offset reader; test little/big-endian LONG8 strip/tile arrays and page offsets, no >128 MiB streaming claim.
+
+- TIFF F32/HDR sample preservation and predictor 3: compare little/big endian literal float and shuffled significance planes, chunky/separate rows, padded tiles, finite HDR RGB/alpha, default RGBA8 clamp. No nonfinite float or other float precision support.

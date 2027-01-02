@@ -185,4 +185,4 @@ pub use modifiers::{TessellateModifier,TessellationResult,EdgeSplitModifier};
 
 pub use simplify::{SimplifyModifier,SimplificationResult};
 
-pub use tiff::{TIFFLoader,TiffImage,TiffMetadata,TiffByteOrder,TiffContainer,TiffCompression,TiffPhotometric,TiffStorage,TiffError};
+pub use tiff::{TIFFLoader,TiffImage,TiffMetadata,TiffByteOrder,TiffContainer,TiffCompression,TiffPhotometric,TiffSampleFormat,TiffStorage,TiffError};
