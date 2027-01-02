@@ -1,9 +1,35 @@
 //! A tiny independent native mip-chain consumer using constant synthetic texels.
 use lutinrs_gpu::{Backend, Extent2d, TextureDescriptor, TextureFormat, TextureUsage};
-use lutinrs_gpu::native_device::{ColorRegion, ColorUpload, ColorRead, NativeDevice};
+use lutinrs_gpu::native_device::{ColorRegion, ColorUpload, ColorRead, ColorMipReduction, NativeDevice};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend = if cfg!(any(target_os="macos", target_os="ios")) { Backend::Metal } else { Backend::Vulkan };
     let device = NativeDevice::open(backend)?;
+    if std::env::args().any(|arg|arg=="--reduction"){
+        let descriptor=TextureDescriptor::new(Extent2d::new(5,3)?,TextureFormat::Rgba8Unorm,3,1,
+            TextureUsage::COPY_DESTINATION|TextureUsage::COPY_SOURCE|TextureUsage::RENDER_ATTACHMENT|TextureUsage::SAMPLED)?;
+        let input:Vec<_>=(0..3u8).flat_map(|y|(0..5u8).flat_map(move |x|[x*12+y*24,0,0,255])).collect();
+        for (mode,mip1,mip2) in [
+            (ColorMipReduction::Minimum,[0,24],0),
+            (ColorMipReduction::Maximum,[60,96],96),
+            (ColorMipReduction::Average,[30,60],45),
+        ]{
+            let texture=device.create_texture(descriptor)?;
+            device.upload_texture(&texture,0,&input)?;
+            device.reduce_color_texture_mips(&texture,mode)?;
+            let mut middle=[0;8];let mut last=[0;4];
+            device.read_texture(&texture,1,&mut middle)?;device.read_texture(&texture,2,&mut last)?;
+            // Exact integer means; allow one 8-bit LSB of native quantization.
+            assert!(middle[0].abs_diff(mip1[0])<=1&&middle[4].abs_diff(mip1[1])<=1);
+            assert!(last[0].abs_diff(mip2)<=1);
+            assert_eq!([middle[1],middle[2],middle[3],middle[5],middle[6],middle[7]],[0,0,255,0,0,255]);
+        }
+        let normal=device.create_texture(TextureDescriptor::new(Extent2d::new(2,2)?,TextureFormat::Rgba8Unorm,2,1,descriptor.usage())?)?;
+        let input=[255,128,128,255, 0,127,127,255, 255,128,128,255, 0,127,127,255];
+        device.upload_texture(&normal,0,&input)?;device.reduce_color_texture_mips(&normal,ColorMipReduction::NormalMapRgb)?;
+        let mut value=[0;4];device.read_texture(&normal,1,&mut value)?;
+        assert!(value[0].abs_diff(128)<=1&&value[1].abs_diff(128)<=1&&value[2]>=254&&value[3]==255);
+        println!("{backend:?}: odd-edge min/max/box reduction and cancelled normal fallback");return Ok(());
+    }
     let texture = device.create_texture(TextureDescriptor::new(Extent2d::new(8, 8)?, TextureFormat::Rgba8Unorm,
         4, 1, TextureUsage::COPY_SOURCE | TextureUsage::COPY_DESTINATION | TextureUsage::SAMPLED)?)?;
     if std::env::args().any(|arg| arg == "--upload-batch") {
