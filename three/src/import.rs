@@ -117,7 +117,7 @@ fn euler(rotation: [f32; 4]) -> Result<Euler, ImportError> {
 }
 fn object(j: &Json) -> Result<Object3D, ImportError> {
     j.object()?;
-    require_absent(j, &["skin", "weights"])?;
+    require_absent(j, &["skin"])?;if j.get("weights").is_some()&&j.get("mesh").is_none(){return Err(ImportError::InvalidAttribute);}
     let mut object = Object3D {
         name: name(j)?,
         position: v3(vector(j, "translation", [0.0; 3])?),
@@ -614,6 +614,7 @@ impl<'a> Reader<'a> {
         Ok((geometry, mat))
     }
     fn needs_typed(&self,p:&Json)->Result<bool,ImportError>{
+        if p.get("targets").is_some(){return Ok(true);}
         let attrs=required(p,"attributes")?;
         for(k,v)in attrs.object()?{
             if !matches!(k.as_str(),"POSITION"|"NORMAL"|"TEXCOORD_0"|"COLOR_0"){return Ok(true);}
@@ -629,7 +630,7 @@ impl<'a> Reader<'a> {
     /// Preserve additional static vertex semantics through BufferGeometryData.
     /// Decoded numeric values are f32; this is not byte-identical accessor reuse.
     fn typed_geometry(&mut self,p:&Json)->Result<(crate::BufferGeometryData,MeshStandardMaterial),ImportError>{
-        require_absent(p,&["targets","extensions"])?;
+        require_absent(p,&["extensions"])?;
         let mode=uint(p,"mode",4)?;if !matches!(mode,4|5|6){return Err(ImportError::Unsupported);}
         let attrs=required(p,"attributes")?;let mut out=crate::BufferGeometryData::new();
         for (name,a) in attrs.object()?{
@@ -657,6 +658,35 @@ impl<'a> Reader<'a> {
             out.set_attribute(field,crate::BufferAttribute::<f32>::new(values,n,false).map_err(|_|ImportError::InvalidAttribute)?).map_err(|_|ImportError::InvalidAttribute)?;
         }
         let count=out.vertex_count().map_err(|_|ImportError::InvalidAttribute)?;
+        if let Some(value)=p.get("targets"){
+            let targets=value.array()?;if targets.is_empty()||targets.len()>256{return Err(ImportError::InvalidAttribute);}
+            let mut semantics=std::collections::BTreeSet::new();
+            for target in targets{
+                for key in target.object()?.keys(){
+                    if !matches!(key.as_str(),"POSITION"|"NORMAL"|"TANGENT"){return Err(ImportError::UnsupportedFeature(format!("morph target semantic {key}")));}
+                    semantics.insert(key.clone());
+                }
+                if target.object()?.is_empty(){return Err(ImportError::InvalidAttribute);}
+            }
+            for semantic in semantics{
+                let field=match semantic.as_str(){"POSITION"=>"position","NORMAL"=>"normal",_=>"tangent"};
+                let size=if field=="tangent"{4}else{3};
+                if !out.has_attribute(field){return Err(ImportError::InvalidAttribute);}
+                let mut list=Vec::with_capacity(targets.len());
+                for target in targets{
+                    self.account(count,size*4)?;
+                    let mut values=Vec::with_capacity(count*size);
+                    if let Some(value)=target.get(&semantic){
+                        let idx=value.uint()?;let a=self.accessor(idx)?;
+                        if a.count!=count||a.component!=5126||a.components!=3||a.normalized{return Err(ImportError::InvalidAttribute);}
+                        for delta in a.values::<3>()?{values.extend(delta);if size==4{values.push(0.0);}}
+                    }else{values.resize(count*size,0.0);}
+                    list.push(crate::BufferAttribute::<f32>::new(values,size,false).map_err(|_|ImportError::InvalidAttribute)?.into());
+                }
+                out.morph_attributes.insert(field.to_owned(),list);
+            }
+            out.morph_targets_relative=true;
+        }
         let index=if let Some(i)=p.get("indices"){let a=self.accessor(i.uint()?)?;self.account(a.count,4)?;a.indices()?}else{self.account(count,4)?;(0..count as u32).collect()};
         let index=if mode==4{index}else{
             if index.len()<3{return Err(ImportError::InvalidAttribute);}
@@ -675,19 +705,39 @@ impl<'a> Reader<'a> {
         if parts.is_empty(){return Err(ImportError::InvalidAttribute);}
         let layout:Vec<_>=parts[0].0.attributes.iter().map(|(k,a)|(k.clone(),a.item_size())).collect();
         if parts.iter().any(|(g,_)|g.attributes.len()!=layout.len()||layout.iter().any(|(k,n)|g.attributes.get(k).is_none_or(|a|a.item_size()!=*n))){return Ok(None);}
-        let mut geometry=crate::BufferGeometryData::new();let mut materials=Vec::new();
+        let morph_layout:Vec<_>=parts[0].0.morph_attributes.iter().map(|(k,list)|(k.clone(),list.len(),list.first().map_or(0,|a|a.item_size()))).collect();
+        if parts.iter().any(|(g,_)|g.morph_attributes.len()!=morph_layout.len()||morph_layout.iter().any(|(k,n,size)|g.morph_attributes.get(k).is_none_or(|list|list.len()!=*n||list.iter().any(|a|a.item_size()!=*size)))){return Ok(None);}
+        let mut geometry=crate::BufferGeometryData::new();geometry.morph_targets_relative=!morph_layout.is_empty();let mut materials=Vec::new();
+        let mut raw_morph:std::collections::BTreeMap<String,Vec<Vec<f32>>>=morph_layout.iter().map(|(k,n,_)|(k.clone(),vec![Vec::new();*n])).collect();
         let mut vertices=0usize;let mut indices=Vec::new();let mut raw:std::collections::BTreeMap<String,Vec<f32>>=layout.iter().map(|(k,_)|(k.clone(),Vec::new())).collect();
         for (g,m) in parts{
             let n=g.vertex_count().map_err(|_|ImportError::InvalidAttribute)?;
             let index=g.index.ok_or(ImportError::InvalidAttribute)?;let start=indices.len();
             self.account(n,layout.iter().map(|(_,n)|*n).sum::<usize>()*4)?;
             for (k,a) in g.attributes{let crate::AttributeData::F32(a)=a else{return Err(ImportError::InvalidAttribute);};raw.get_mut(&k).ok_or(ImportError::InvalidAttribute)?.extend_from_slice(a.array());}
+            for(k,list)in g.morph_attributes{
+                let dst=raw_morph.get_mut(&k).ok_or(ImportError::InvalidAttribute)?;
+                for(a,dst)in list.into_iter().zip(dst.iter_mut()){
+                    let crate::AttributeData::F32(a)=a else{return Err(ImportError::InvalidAttribute);};self.account(n,a.item_size()*4)?;dst.extend_from_slice(a.array());
+                }
+            }
             for i in index{indices.push(i.checked_add(u32::try_from(vertices).map_err(|_|ImportError::TooLarge)?).ok_or(ImportError::TooLarge)?);}
             geometry.groups.push(crate::GeometryGroup{start,count:indices.len()-start,material_index:materials.len()});materials.push(m);vertices=vertices.checked_add(n).filter(|&n|n<=1_000_000).ok_or(ImportError::TooLarge)?;
         }
         for(k,n)in layout{geometry.set_attribute(k.clone(),crate::BufferAttribute::<f32>::new(raw.remove(&k).ok_or(ImportError::InvalidAttribute)?,n,false).map_err(|_|ImportError::InvalidAttribute)?).map_err(|_|ImportError::InvalidAttribute)?;}
+        for(k,_,size)in morph_layout{
+            let list=raw_morph.remove(&k).ok_or(ImportError::InvalidAttribute)?.into_iter().map(|v|crate::BufferAttribute::<f32>::new(v,size,false).map(Into::into).map_err(|_|ImportError::InvalidAttribute)).collect::<Result<Vec<crate::AttributeData>,_>>()?;
+            geometry.morph_attributes.insert(k,list);
+        }
         geometry.set_index(Some(indices)).map_err(|_|ImportError::InvalidAttribute)?;
         crate::TypedMesh::new(geometry,materials).map(Some).map_err(|_|ImportError::InvalidAttribute)
+    }
+    fn apply_morph_weights(node:&mut Node,weights:Option<&[f32]>)->Result<(),ImportError>{
+        let Some(weights)=weights else{return Ok(());};
+        if let Node::Additional(a)=node{if let crate::AdditionalObject::TypedMesh(mesh)=a.as_mut(){
+            return mesh.set_morph_weights(weights).map_err(|_|ImportError::InvalidAttribute);
+        }}
+        if !weights.is_empty(){return Err(ImportError::InvalidAttribute);}Ok(())
     }
     fn primitive(&mut self,p:&Json)->Result<Node,ImportError>{
         let mode=uint(p,"mode",4)?;
@@ -777,7 +827,10 @@ impl<'a> Reader<'a> {
             let mesh = array(doc, "meshes")?
                 .get(m.uint()?)
                 .ok_or(ImportError::InvalidReference)?;
-            require_absent(mesh, &["weights", "extensions"])?;
+            require_absent(mesh, &["extensions"])?;
+            let weights=node.get("weights").or_else(||mesh.get("weights")).map(|v|->Result<Vec<f32>,ImportError>{
+                let a=v.array()?;if a.len()>256{return Err(ImportError::TooLarge);}a.iter().map(number).collect()
+            }).transpose()?;
             let primitives = required(mesh, "primitives")?.array()?;
             if primitives.is_empty() {
                 return Err(ImportError::InvalidScene);
@@ -787,13 +840,15 @@ impl<'a> Reader<'a> {
             if primitives.len()>1&&triangle_modes&&any_typed{
                 let mut parts=Vec::with_capacity(primitives.len());for p in primitives{parts.push(self.typed_geometry(p)?);}
                 if let Some(mut multi)=self.combine_typed(parts)?{
+                    if let Some(w)=weights.as_deref(){multi.set_morph_weights(w).map_err(|_|ImportError::InvalidAttribute)?;}
                     if children.is_empty(){multi.object=obj;return Ok(multi.into());}multi.name=name(mesh)?;group.add(multi);
                 }else{
                     // Incompatible attribute layouts cannot share one typed
                     // indexed mesh, retain separate authored primitive nodes.
-                    for p in primitives{let mut child=self.primitive(p)?;child.object_mut().name=name(mesh)?;group.add(child);}
+                    for p in primitives{let mut child=self.primitive(p)?;Self::apply_morph_weights(&mut child,weights.as_deref())?;child.object_mut().name=name(mesh)?;group.add(child);}
                 }
             }else if primitives.len()>1&&triangle_modes{
+                if weights.as_ref().is_some_and(|w|!w.is_empty()){return Err(ImportError::InvalidAttribute);}
                 let mut parts=Vec::with_capacity(primitives.len());
                 for p in primitives{let(g,m)=self.geometry(p)?;parts.push(crate::MeshPrimitive::new(g,m));}
                 let mut multi=crate::MultiMesh::new(parts).map_err(|_|ImportError::InvalidAttribute)?;
@@ -803,6 +858,7 @@ impl<'a> Reader<'a> {
                 multi.name=name(mesh)?;group.add(multi);
             }else if primitives.len() == 1 && children.is_empty() {
                 let mut primitive=self.primitive(&primitives[0])?;
+                Self::apply_morph_weights(&mut primitive,weights.as_deref())?;
                 *primitive.object_mut()=obj;
                 return Ok(primitive);
             }
@@ -810,6 +866,7 @@ impl<'a> Reader<'a> {
                 let mesh_name = name(mesh)?;
                 for p in primitives {
                     let mut primitive=self.primitive(p)?;
+                    Self::apply_morph_weights(&mut primitive,weights.as_deref())?;
                     primitive.object_mut().name=mesh_name.clone();
                     group.add(primitive);
                 }

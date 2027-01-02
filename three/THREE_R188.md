@@ -187,3 +187,7 @@ Checked `from_buffer_attribute`/mutable setters are shared by Vector2/3/4, Quate
 Typed geometries expose bounded morph target count and `bake_morphs(weights)` for relative or absolute inputs; position and authored custom components accumulate in promoted precision, normals/tangents normalize, tangent sign retained. `TypedMesh` stores static influences and CPU raster/raycast/legacy derived preview use baked values. No animation track/mixer is introduced in #182. Current-pose scene bounds use baked values; glTF morph import/export remains to be extended. Unverified code-only stage.
 
 Grouped primitive options now also admit subdivided boxes and angle-limited cylinders, preserving legacy generated vertices/indices and checked cap partition sizes; partial angle cylinders intentionally do not generate an extra wall across the angular cut.
+
+### Static glTF morph targets
+
+Native typed static morphs now export FLOAT VEC3 POSITION/NORMAL/TANGENT delta accessors with POSITION bounds and mesh weights. Absolute targets convert to deltas; tangent handedness changes and nonstandard morph semantics are rejected. Import supports sparse/dense delta accessors, zero-fills missing semantics per target and preserves node weights overriding mesh weights. Matching primitive layouts merge into one typed multi-group mesh; incompatible layouts retain separate groups. No animation channels, skinning or named target dictionaries yet. Source-only; not compiled/tested in cloud.

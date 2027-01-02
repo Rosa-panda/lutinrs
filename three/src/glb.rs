@@ -445,7 +445,7 @@ impl Writer {
     }
     fn typed_mesh(&mut self,name:&str,mesh:&crate::TypedMesh)->Result<usize,ExportError>{
         let data=&mesh.geometry;data.validate().map_err(|_|ExportError::InvalidAttribute)?;
-        if !data.morph_attributes.is_empty(){return Err(ExportError::UnsupportedFeature("typed mesh morph attributes"));}
+        let target_count=data.morph_target_count();if mesh.morph_weights.len()!=target_count||mesh.morph_weights.iter().any(|w|!w.is_finite()){return Err(ExportError::InvalidAttribute);}
         let count=data.vertex_count().map_err(|_|ExportError::InvalidAttribute)?;
         if count==0||count>1_000_000{return Err(ExportError::TooLarge);}
         let mut attrs=Vec::<(String,usize)>::new();let mut seen=std::collections::BTreeSet::new();
@@ -477,6 +477,36 @@ impl Writer {
                 _=>self.floats(flat.as_chunks::<4>().0.iter().copied(),count,"VEC4",None)?,
             };attrs.push((semantic,accessor));
         }
+        // glTF morph targets store FLOAT VEC3 deltas; native absolute
+        // targets are converted against the original base components.
+        let mut targets=vec![Vec::<String>::new();target_count];
+        for(key,list)in &data.morph_attributes{
+            let semantic=match key.as_str(){"position"=>"POSITION","normal"=>"NORMAL","tangent"=>"TANGENT",_=>return Err(ExportError::UnsupportedFeature("glTF custom morph semantic"))};
+            let base=data.attributes.get(key).ok_or(ExportError::InvalidAttribute)?;
+            for (i,target) in list.iter().enumerate(){
+                let mut deltas=Vec::<[f32;3]>::with_capacity(count);
+                let mut lo=[f32::INFINITY;3];let mut hi=[f32::NEG_INFINITY;3];
+                for row in 0..count{
+                    let mut value=[0.0;3];
+                    for c in 0..3{
+                        let x=target.get_component(row,c).map_err(|_|ExportError::InvalidAttribute)?;
+                        let x=if data.morph_targets_relative{x}else{x-base.get_component(row,c).map_err(|_|ExportError::InvalidAttribute)?};
+                        let x=x as f32;if !x.is_finite(){return Err(ExportError::InvalidAttribute);}
+                        value[c]=x;lo[c]=lo[c].min(x);hi[c]=hi[c].max(x);
+                    }
+                    if semantic=="TANGENT" {
+                        let w=target.get_component(row,3).map_err(|_|ExportError::InvalidAttribute)?;
+                        if data.morph_targets_relative&&w!=0.0||!data.morph_targets_relative&&w!=base.get_component(row,3).map_err(|_|ExportError::InvalidAttribute)?{return Err(ExportError::UnsupportedFeature("morph tangent handedness change"));}
+                    }
+                    deltas.push(value);
+                }
+                let accessor=self.floats(deltas.into_iter(),count,"VEC3",if semantic=="POSITION"{Some((lo,hi))}else{None})?;
+                targets[i].push(format!("{}:{accessor}",quote(semantic)));
+            }
+        }
+        let targets_json=if target_count==0{String::new()}else{
+            format!(",\"targets\":[{}]",targets.into_iter().map(|fields|format!("{{{}}}",fields.join(","))).collect::<Vec<_>>().join(","))
+        };
         let index=data.index.clone().unwrap_or_else(||(0..count as u32).collect());
         let start=data.draw_range.start;let end=start+data.draw_range.count.unwrap_or(index.len()-start);
         if !start.is_multiple_of(3)||!end.is_multiple_of(3){return Err(ExportError::InvalidAttribute);}
@@ -490,10 +520,11 @@ impl Writer {
             for channel in mat.maps.standard_channels(){if !seen.contains(&format!("TEXCOORD_{channel}")){return Err(ExportError::InvalidAttribute);}}
             let material=self.material(mat)?;let indices=self.indices(&index[lo..hi])?;
             let attributes=attrs.iter().filter(|(field,_)|field!="COLOR_0"||mat.vertex_colors).map(|(name,index)|format!("{}:{index}",quote(name))).collect::<Vec<_>>().join(",");
-            let json=format!("{{\"attributes\":{{{attributes}}},\"indices\":{indices},\"material\":{material},\"mode\":4}}");self.account_json(json.len())?;primitives.push(json);
+            let json=format!("{{\"attributes\":{{{attributes}}},\"indices\":{indices},\"material\":{material},\"mode\":4{targets_json}}}");self.account_json(json.len())?;primitives.push(json);
         }
         if primitives.is_empty(){return Err(ExportError::InvalidAttribute);}
-        let i=self.meshes.len();let prefix=format!("{{\"name\":{},\"primitives\":[",quote(name));self.account_json(prefix.len()+primitives.len()+2)?;self.meshes.push(format!("{prefix}{}]}}",primitives.join(",")));Ok(i)
+        let i=self.meshes.len();let prefix=format!("{{\"name\":{},\"primitives\":[",quote(name));let weights=if target_count==0{String::new()}else{format!(",\"weights\":{}",nums(&mesh.morph_weights))};
+        self.account_json(prefix.len()+primitives.len()+2+weights.len())?;self.meshes.push(format!("{prefix}{}]{weights}}}",primitives.join(",")));Ok(i)
     }
     fn reserve_node(&mut self, depth: usize) -> Result<usize, ExportError> {
         if depth > MAX_DEPTH || self.nodes.len() >= MAX_NODES {
