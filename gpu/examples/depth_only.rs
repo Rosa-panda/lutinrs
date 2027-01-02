@@ -69,7 +69,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let other = [GraphBinding { binding: 0, resource: GraphBindingResource::Texture(&other_view) }, GraphBinding { binding: 1, resource: GraphBindingResource::Sampler(&sampler) }];
         device.draw_graph(&pipeline, &target, 0, DrawRequest { bindings: &other, ..request }, [0.0,0.0,0.0,1.0])?;
         device.read_texture(&target, 0, &mut pixels)?;
-        assert!(pixels.as_chunks::<4>().0.iter().all(|p| **p == [0,0,0,255]));
+        assert!(pixels.as_chunks::<4>().0.iter().all(|p| *p == [0,0,0,255]));
     }
     println!("{backend:?}: native depth-only and depth comparison sample");
     Ok(())
