@@ -115,6 +115,12 @@ impl ImageFormat {
         }
     }
 
+    /// Explicit paired color interpretation; same storage bytes, no conversion.
+    pub const fn srgb_pair(self) -> Option<Self> {
+        use ImageFormat::*;
+        match self { Rgba8Unorm => Some(Rgba8Srgb), Rgba8Srgb => Some(Rgba8Unorm), Bgra8Unorm => Some(Bgra8Srgb), Bgra8Srgb => Some(Bgra8Unorm), _ => None }
+    }
+
     pub const fn block(self) -> BlockLayout {
         use ImageFormat::*;
         let (width, height, bytes) = match self {
@@ -179,7 +185,7 @@ impl std::ops::BitOrAssign for ImageUsage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImageDescriptor {
     shape: ImageShape, extent: Extent3d, layers: u32, format: ImageFormat,
-    mips: u32, samples: u32, usage: ImageUsage,
+    mips: u32, samples: u32, usage: ImageUsage, srgb_views: bool,
 }
 
 impl ImageDescriptor {
@@ -206,7 +212,7 @@ impl ImageDescriptor {
             || !(usage.contains(ImageUsage::COLOR_ATTACHMENT) || usage.contains(ImageUsage::DEPTH_STENCIL_ATTACHMENT))) {
             return Err(invalid("multisample image requires one-mip 2D attachment without copies/storage"));
         }
-        let descriptor = Self { shape, extent, layers, format, mips, samples, usage };
+        let descriptor = Self { shape, extent, layers, format, mips, samples, usage, srgb_views: false };
         descriptor.logical_bytes()?;
         Ok(descriptor)
     }
@@ -218,6 +224,24 @@ impl ImageDescriptor {
     pub const fn mips(self) -> u32 { self.mips }
     pub const fn samples(self) -> u32 { self.samples }
     pub const fn usage(self) -> ImageUsage { self.usage }
+    pub const fn srgb_views(self) -> bool { self.srgb_views }
+
+    /// Opt in to native compatible linear/sRGB RGBA8 or BGRA8 views.
+    /// The default keeps format-specific native storage optimizations enabled.
+    pub fn with_srgb_views(mut self) -> Result<Self, GpuError> {
+        if self.samples != 1 || !self.usage.contains(ImageUsage::SAMPLED) || self.format.srgb_pair().is_none() {
+            return Err(invalid("paired sRGB views require sampled single-sample RGBA8/BGRA8"));
+        }
+        self.srgb_views = true;
+        Ok(self)
+    }
+
+    pub fn validate_view_format(self, format: ImageFormat) -> Result<(), GpuError> {
+        if format != self.format && (!self.srgb_views || self.format.srgb_pair() != Some(format)) {
+            return Err(invalid("view format is not an explicitly enabled compatible sRGB pair"));
+        }
+        Ok(())
+    }
 
     /// Admitted native shaped-image baseline: ordinary single-sample, uncompressed color resources.
     pub fn validate_native_baseline(self) -> Result<(), GpuError> {

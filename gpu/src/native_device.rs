@@ -78,9 +78,11 @@ pub struct NativeImageView {
     _vulkan: Rc<crate::loader::ShapedView>,
     image: NativeImage,
     descriptor: crate::image::ImageViewDescriptor,
+    format: crate::image::ImageFormat,
 }
 impl NativeImageView {
     pub const fn descriptor(&self) -> crate::image::ImageViewDescriptor { self.descriptor }
+    pub const fn format(&self) -> crate::image::ImageFormat { self.format }
     pub fn image(&self) -> &NativeImage { &self.image }
 }
 
@@ -663,12 +665,18 @@ impl NativeDevice {
     }
 
     pub fn create_image_view(&self, image: &NativeImage, descriptor: crate::image::ImageViewDescriptor) -> Result<NativeImageView, GpuError> {
+        self.create_image_view_with_format(image, descriptor, image.descriptor.format())
+    }
+
+    /// Create a view of the same bytes in an explicitly compatible format.
+    pub fn create_image_view_with_format(&self, image: &NativeImage, descriptor: crate::image::ImageViewDescriptor, format: crate::image::ImageFormat) -> Result<NativeImageView, GpuError> {
         self.require_backend(image.backend)?;
         descriptor.validate(image.descriptor)?;
+        image.descriptor.validate_view_format(format)?;
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        { Ok(NativeImageView { _metal: self.metal.create_shaped_view(&image.metal, image.descriptor, descriptor)?, image: image.clone(), descriptor }) }
+        { Ok(NativeImageView { _metal: self.metal.create_shaped_view(&image.metal, image.descriptor, descriptor, format)?, image: image.clone(), descriptor, format }) }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        { Ok(NativeImageView { _vulkan: self.vulkan.create_shaped_view(&image.vulkan, descriptor)?, image: image.clone(), descriptor }) }
+        { Ok(NativeImageView { _vulkan: self.vulkan.create_shaped_view(&image.vulkan, descriptor, format)?, image: image.clone(), descriptor, format }) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
     }
@@ -990,7 +998,7 @@ impl NativeDevice {
                         }
                     }
                     #[cfg(any(target_os = "macos", target_os = "ios"))]
-                    if matches!(view.image.descriptor.format(), crate::image::ImageFormat::R32Float | crate::image::ImageFormat::Rg32Float | crate::image::ImageFormat::Rgba32Float)
+                    if matches!(view.format, crate::image::ImageFormat::R32Float | crate::image::ImageFormat::Rg32Float | crate::image::ImageFormat::Rgba32Float)
                         && !self.metal.supports_float32_filtering() && entries.iter().any(|entry| matches!(entry.resource, GraphBindingResource::Sampler(s) if
                             s.descriptor.min_filter == crate::api::FilterMode::Linear || s.descriptor.mag_filter == crate::api::FilterMode::Linear
                             || s.descriptor.mip_filter == crate::api::FilterMode::Linear)) {
@@ -1164,7 +1172,7 @@ impl NativeDevice {
                     GraphBindingResource::UniformAt { buffer, offset } => PreparedResource::Uniform { buffer: &buffer.metal, offset },
                     GraphBindingResource::Texture(view) => PreparedResource::Texture { texture: &view.texture.metal, view: &view.metal, descriptor: view.descriptor },
                     GraphBindingResource::Sampler(sampler) => PreparedResource::Sampler { sampler: &sampler.metal, descriptor: sampler.descriptor },
-                    GraphBindingResource::ShapedTexture(view) => PreparedResource::ShapedTexture { image: &view.image.metal, view: &view._metal, descriptor: view.descriptor },
+                    GraphBindingResource::ShapedTexture(view) => PreparedResource::ShapedTexture { image: &view.image.metal, view: &view._metal, descriptor: view.descriptor, format: view.format },
                 };
                 bindings.push(PreparedBinding { plan, resource });
             }
@@ -1193,7 +1201,7 @@ impl NativeDevice {
                     GraphBindingResource::UniformAt { buffer, offset } => PreparedResource::Uniform { buffer: &buffer.vulkan, offset },
                     GraphBindingResource::Texture(view) => PreparedResource::Texture { texture: &view.texture.vulkan, view: &view.vulkan, descriptor: view.descriptor },
                     GraphBindingResource::Sampler(sampler) => PreparedResource::Sampler { sampler: &sampler.vulkan, descriptor: sampler.descriptor },
-                    GraphBindingResource::ShapedTexture(view) => PreparedResource::ShapedTexture { image: &view.image.vulkan, view: &view._vulkan, descriptor: view.descriptor },
+                    GraphBindingResource::ShapedTexture(view) => PreparedResource::ShapedTexture { image: &view.image.vulkan, view: &view._vulkan, descriptor: view.descriptor, format: view.format },
                 };
                 bindings.push(PreparedBinding { plan, resource });
             }

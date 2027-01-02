@@ -546,7 +546,9 @@ mod native {
             send!(desc.ptr(), c"setMipmapLevelCount:", (), usize => descriptor.mips() as usize);
             send!(desc.ptr(), c"setSampleCount:", (), usize => 1);
             send!(desc.ptr(), c"setStorageMode:", (), usize => STORAGE_PRIVATE);
-            let usage = if descriptor.usage().contains(ImageUsage::SAMPLED) { 1 | 16 } else { 0 };
+            // No channel layout change is exposed. Apple does not require (and
+            // advises against) PixelFormatView usage for linear/sRGB pairs.
+            let usage = if descriptor.usage().contains(ImageUsage::SAMPLED) { 1 } else { 0 };
             send!(desc.ptr(), c"setUsage:", (), usize => usage);
             Owned::new(send!(self.0.device.ptr(), c"newTextureWithDescriptor:", Object, Object => desc.ptr()),
                 "newTextureWithDescriptor shaped image").map(|object| self.own(object))
@@ -692,10 +694,11 @@ mod native {
         }
 
         pub(crate) fn create_shaped_view(&self, image: &Rc<PersistentResource>, source: crate::image::ImageDescriptor,
-            descriptor: crate::image::ImageViewDescriptor) -> Result<Rc<PersistentResource>, GpuError> {
-            use crate::image::{ImageAspect, ImageShape, ImageUsage, ViewDimension};
+            descriptor: crate::image::ImageViewDescriptor, format: crate::image::ImageFormat) -> Result<Rc<PersistentResource>, GpuError> {
+            use crate::image::{ImageAspect, ImageFormat, ImageShape, ImageUsage, ViewDimension};
             self.same(image)?;
             descriptor.validate(source)?;
+            source.validate_view_format(format)?;
             if descriptor.aspect != ImageAspect::Color || !source.usage().contains(ImageUsage::SAMPLED) {
                 return Err(GpuError::InvalidDescriptor("native shaped views require sampled color image"));
             }
@@ -708,7 +711,7 @@ mod native {
                 ImageShape::Cube { cubes: 1, .. } => ViewDimension::Cube,
                 ImageShape::Cube { .. } => ViewDimension::CubeArray,
             };
-            if descriptor.dimension == natural && descriptor.base_mip == 0 && descriptor.mip_count == source.mips()
+            if format == source.format() && descriptor.dimension == natural && descriptor.base_mip == 0 && descriptor.mip_count == source.mips()
                 && descriptor.base_layer == 0 && descriptor.layer_count == source.layers() { return Ok(Rc::clone(image)); }
             // Metal's documented texture-view casts include 3D->3D and
             // cube/cube-array/2D-array compatible faces, with six slices per cube.
@@ -722,7 +725,10 @@ mod native {
                 ViewDimension::D1Array => return Err(GpuError::NotImplemented(Backend::Metal)),
             };
             let _pool = Pool::new()?;
-            let pixel = send!(image.ptr(), c"pixelFormat", usize);
+            let pixel = if format == source.format() { send!(image.ptr(), c"pixelFormat", usize) } else { match format {
+                ImageFormat::Rgba8Unorm => 70, ImageFormat::Rgba8Srgb => 71, ImageFormat::Bgra8Unorm => 80, ImageFormat::Bgra8Srgb => 81,
+                _ => return Err(GpuError::InvalidDescriptor("unsupported paired Metal view format")),
+            }};
             let levels = Range { location: descriptor.base_mip as usize, length: descriptor.mip_count as usize };
             let slices = Range { location: descriptor.base_layer as usize, length: descriptor.layer_count as usize };
             Owned::new(send!(image.ptr(), c"newTextureViewWithPixelFormat:textureType:levels:slices:", Object,
@@ -1195,7 +1201,7 @@ mod native {
                 match &binding.resource {
                     PreparedResource::Uniform { buffer, .. } => { self.same(buffer)?; owners.push(*buffer); }
                     PreparedResource::Sampler { sampler, descriptor } => { descriptor.validate()?; self.same(sampler)?; owners.push(*sampler); }
-                    PreparedResource::ShapedTexture { image, view, descriptor } => {
+                    PreparedResource::ShapedTexture { image, view, descriptor, .. } => {
                         self.same(image)?; self.same(view)?;
                         if descriptor.aspect != crate::image::ImageAspect::Color { return Err(GpuError::InvalidDescriptor("invalid shaped sample aspect")); }
                         owners.push(*image); owners.push(*view);

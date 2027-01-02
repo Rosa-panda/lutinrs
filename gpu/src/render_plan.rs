@@ -326,7 +326,7 @@ pub(crate) enum PreparedResource<'a, T, B, V, S, I, IV> {
     Uniform { buffer: &'a Rc<B>, offset: u64 },
     Texture { texture: &'a Rc<T>, view: &'a Rc<V>, descriptor: TextureViewDescriptor },
     Sampler { sampler: &'a Rc<S>, descriptor: crate::api::SamplerDescriptor },
-    ShapedTexture { image: &'a Rc<I>, view: &'a Rc<IV>, descriptor: crate::image::ImageViewDescriptor },
+    ShapedTexture { image: &'a Rc<I>, view: &'a Rc<IV>, descriptor: crate::image::ImageViewDescriptor, format: crate::image::ImageFormat },
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows"))]

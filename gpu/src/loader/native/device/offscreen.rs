@@ -244,10 +244,11 @@ pub(super) fn allocate_shaped_image<'a>(library: &Library, physical: Handle, dev
     if descriptor.usage().contains(ImageUsage::COPY_SOURCE) { usage |= 1; }
     if descriptor.usage().contains(ImageUsage::COPY_DESTINATION) { usage |= 2; }
     if descriptor.usage().contains(ImageUsage::SAMPLED) { usage |= 4; }
-    let (image_type, flags) = match descriptor.shape() {
+    let (image_type, mut flags) = match descriptor.shape() {
         ImageShape::D1 { .. } => (0, 0), ImageShape::D2 { .. } => (1, 0),
         ImageShape::D3(_) => (2, 0), ImageShape::Cube { .. } => (1, 0x10),
     };
+    if descriptor.srgb_views() { flags |= 0x8; } // VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT
     let extent = descriptor.extent();
     allocate_image_config(library, physical, device, ImageParameters {
         format: shaped_format(descriptor.format())?, width: extent.width(), height: extent.height(), depth: extent.depth(),

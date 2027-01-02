@@ -445,11 +445,12 @@ impl PersistentDevice {
             descriptor, layouts, context: Rc::clone(&self.0) }))
     }
 
-    pub(crate) fn create_shaped_view(&self, image: &Rc<ShapedImage>, descriptor: crate::image::ImageViewDescriptor) -> Result<Rc<ShapedView>, GpuError> {
+    pub(crate) fn create_shaped_view(&self, image: &Rc<ShapedImage>, descriptor: crate::image::ImageViewDescriptor, format: crate::image::ImageFormat) -> Result<Rc<ShapedView>, GpuError> {
         use crate::image::{ImageAspect, ImageUsage, ViewDimension};
         self.0.active()?;
         if !Rc::ptr_eq(&self.0, &image.context) { return Err(GpuError::InvalidDescriptor("foreign native image")); }
         descriptor.validate(image.descriptor)?;
+        image.descriptor.validate_view_format(format)?;
         if descriptor.aspect != ImageAspect::Color || !image.descriptor.usage().contains(ImageUsage::SAMPLED) {
             return Err(GpuError::InvalidDescriptor("native shaped views require sampled color image"));
         }
@@ -459,9 +460,15 @@ impl PersistentDevice {
             ViewDimension::CubeArray if self.0.image_cube_array => 6,
             ViewDimension::CubeArray => return Err(GpuError::NotImplemented(crate::Backend::Vulkan)),
         };
+        let native_format = offscreen::shaped_format(format)?;
+        let get_format = direct_command!(&self.0.library, c"vkGetPhysicalDeviceFormatProperties", "vkGetPhysicalDeviceFormatProperties", GetFormatProperties);
+        let mut properties = FormatProperties::default();
+        // SAFETY: exact requested view format and owned physical device.
+        unsafe { get_format(self.0.physical, native_format, &mut properties) };
+        if properties.optimal & 1 == 0 { return Err(GpuError::InvalidDescriptor("native view format lacks sampled usage")); }
         let handle = image.image.as_ref().ok_or(GpuError::InvalidNativeHandle("shaped image"))?.handle;
         let info = ViewInfo { s_type: 15, next: ptr::null(), flags: 0, image: handle, view_type,
-            format: offscreen::shaped_format(image.descriptor.format())?, components: [0; 4],
+            format: native_format, components: [0; 4],
             range: ViewRange { aspect_mask: 1, base_mip_level: descriptor.base_mip, level_count: descriptor.mip_count,
                 base_array_layer: descriptor.base_layer, layer_count: descriptor.layer_count } };
         let resource = create!(&self.0.library, self.0.reference(), info, ViewInfo,
@@ -1639,13 +1646,14 @@ impl PersistentDevice {
                     image_infos.push(DescriptorImage { sampler: sampler.handle()?, view: NULL_RESOURCE, layout: 0 });
                     counts[0] += 1;
                 }
-                PreparedResource::ShapedTexture { image, view, descriptor } => {
+                PreparedResource::ShapedTexture { image, view, descriptor, format } => {
                     if !Rc::ptr_eq(&self.0, &image.context) || !Rc::ptr_eq(image, &view._parent) {
                         return Err(GpuError::InvalidDescriptor("foreign shaped texture view"));
                     }
                     descriptor.validate(image.descriptor)?;
+                    image.descriptor.validate_view_format(*format)?;
                     let mut props = FormatProperties::default();
-                    unsafe { get_format(self.0.physical, offscreen::shaped_format(image.descriptor.format())?, &mut props) };
+                    unsafe { get_format(self.0.physical, offscreen::shaped_format(*format)?, &mut props) };
                     if props.optimal & 1 == 0 || (needs_linear && props.optimal & 0x1000 == 0) {
                         return Err(GpuError::InvalidDescriptor("native shaped sample/filter feature unavailable"));
                     }

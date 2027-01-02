@@ -59,7 +59,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let view = device.create_texture_view(&texture, TextureViewDescriptor {
         base_mip: 0, mip_count: 1, aspect: TextureAspect::Color,
     })?;
-    let compressed_view = if std::env::args().any(|arg| arg == "--bc1") {
+    let bc1 = std::env::args().any(|arg| arg == "--bc1");
+    let srgb_view = !bc1 && std::env::args().any(|arg| arg == "--srgb-view");
+    let shaped_view = if bc1 {
         use lutinrs_gpu::image::{ImageDescriptor, ImageFormat, ImageShape, ImageUsage, ImageViewDescriptor, ImageAspect, ViewDimension};
         let image = device.create_image(ImageDescriptor::new(ImageShape::D2 { width: 4, height: 4, layers: 1 }, ImageFormat::Bc1Unorm, 1, 1,
             ImageUsage::SAMPLED | ImageUsage::COPY_DESTINATION)?)?;
@@ -67,6 +69,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         device.upload_image(&image, 0, 0, &[0xe0, 0x07, 0xe0, 0x07, 0, 0, 0, 0])?;
         Some(device.create_image_view(&image, ImageViewDescriptor { dimension: ViewDimension::D2, aspect: ImageAspect::Color,
             base_mip: 0, mip_count: 1, base_layer: 0, layer_count: 1 })?)
+    } else if srgb_view {
+        use lutinrs_gpu::image::{ImageDescriptor, ImageFormat, ImageShape, ImageUsage, ImageViewDescriptor, ImageAspect, ViewDimension};
+        let image = device.create_image(ImageDescriptor::new(ImageShape::D2 { width: 2, height: 2, layers: 1 }, ImageFormat::Rgba8Unorm, 1, 1,
+            ImageUsage::SAMPLED | ImageUsage::COPY_DESTINATION)?.with_srgb_views()?)?;
+        device.upload_image(&image, 0, 0, &[128, 128, 128, 255].repeat(4))?;
+        Some(device.create_image_view_with_format(&image, ImageViewDescriptor { dimension: ViewDimension::D2, aspect: ImageAspect::Color,
+            base_mip: 0, mip_count: 1, base_layer: 0, layer_count: 1 }, ImageFormat::Rgba8Srgb)?)
     } else { None };
     let sampler = device.create_sampler(SamplerDescriptor {
         min_filter: FilterMode::Nearest, mag_filter: FilterMode::Nearest, mip_filter: FilterMode::Nearest,
@@ -86,7 +95,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?)?;
     let buffers = [VertexBufferBinding { buffer: &vertices, offset: 0 }];
     let bindings = [
-        GraphBinding { binding: 0, resource: compressed_view.as_ref().map_or(GraphBindingResource::Texture(&view), GraphBindingResource::ShapedTexture) },
+        GraphBinding { binding: 0, resource: shaped_view.as_ref().map_or(GraphBindingResource::Texture(&view), GraphBindingResource::ShapedTexture) },
         GraphBinding { binding: 1, resource: GraphBindingResource::Sampler(&sampler) },
         GraphBinding { binding: 2, resource: GraphBindingResource::Uniform(&matrix) },
         GraphBinding { binding: 3, resource: GraphBindingResource::UniformAt { buffer: &tint, offset: 256 } },
@@ -97,7 +106,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }, [0.0, 0.0, 0.0, 1.0])?;
     let mut pixels = vec![0; 256];
     device.read_texture(&target, 0, &mut pixels)?;
-    assert_eq!(pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == [0, 255, 0, 255]).count(), 18);
+    if srgb_view {
+        let decoded = pixels.as_chunks::<4>().0.iter().filter(|pixel| pixel[3] == 255 && (54..=56).contains(&pixel[0]) && pixel[0] == pixel[1] && pixel[1] == pixel[2]).count();
+        assert_eq!(decoded, 18);
+    } else { assert_eq!(pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == [0, 255, 0, 255]).count(), 18); }
     println!("Persistent {backend:?} textured/uniform graph draw");
     Ok(())
 }
