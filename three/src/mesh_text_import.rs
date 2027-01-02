@@ -122,6 +122,9 @@ impl STLLoader{
     /// values; actual flat normals are computed from winding, as in binary STL.
     /// No topology/manufacturability check or color/extension records.
     pub fn parse_ascii_grouped(&self,bytes:&[u8])->Result<StlAsciiDocument,LoaderError>{
+        self.parse_ascii_grouped_with_normals(bytes,crate::StlNormalPolicy::Geometric)
+    }
+    pub(crate) fn parse_ascii_grouped_with_normals(&self,bytes:&[u8],policy:crate::StlNormalPolicy)->Result<StlAsciiDocument,LoaderError>{
         let src=text(bytes)?;let mut lines=src.lines().enumerate();
         let mut geometry=BufferGeometry::new();let mut solids=Vec::new();
         while let Some((line,row))=stl_line(&mut lines)?{
@@ -144,14 +147,14 @@ impl STLLoader{
                     "facet"=>{
                         let mut w=row.split_whitespace();w.next();
                         if w.next()!=Some("normal"){return Err(LoaderError::Malformed{line:row_line})}
-                        let _authored=vector3(&mut w,row_line)?;
+                        let authored=vector3(&mut w,row_line)?;
                         if w.next().is_some(){return Err(LoaderError::Malformed{line:row_line})}
                         stl_words(&mut lines,&["outer","loop"])?;
                         let p=[stl_vector(&mut lines,"vertex")?,stl_vector(&mut lines,"vertex")?,stl_vector(&mut lines,"vertex")?];
                         stl_words(&mut lines,&["endloop"])?;
                         stl_words(&mut lines,&["endfacet"])?;
                         if geometry.positions.len()>MAX_VERTICES-3{return Err(LoaderError::Limit)}
-                        let n=normal(p[0],p[1],p[2],row_line)?;
+                        let n=match policy{crate::StlNormalPolicy::Geometric=>normal(p[0],p[1],p[2],row_line)?,crate::StlNormalPolicy::PreserveAuthored=>authored};
                         for p in p{geometry.indices.push(geometry.positions.len() as u32);geometry.positions.push(p);geometry.normals.push(n);}
                     }
                     _=>return Err(LoaderError::Malformed{line:row_line}),

@@ -139,8 +139,8 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 `lutinrs_three::IESLoader` — [src/ies.rs](src/ies.rs#L149)  
 `lutinrs_three::StlSolidRange` — [src/mesh_text_import.rs](src/mesh_text_import.rs#L69)  
 `lutinrs_three::StlAsciiDocument` — [src/mesh_text_import.rs](src/mesh_text_import.rs#L73)  
-`lutinrs_three::ObjPart` — [src/mesh_text_import.rs](src/mesh_text_import.rs#L230)  
-`lutinrs_three::ObjDocument` — [src/mesh_text_import.rs](src/mesh_text_import.rs#L235)  
+`lutinrs_three::ObjPart` — [src/mesh_text_import.rs](src/mesh_text_import.rs#L233)  
+`lutinrs_three::ObjDocument` — [src/mesh_text_import.rs](src/mesh_text_import.rs#L238)  
 `lutinrs_three::BufferGeometryLoader` — [src/loaders.rs](src/loaders.rs#L375)  
 `lutinrs_three::Cache` — [src/loaders.rs](src/loaders.rs#L37)  
 `lutinrs_three::CompressedTextureLoader` — [src/loaders.rs](src/loaders.rs#L892)  
@@ -651,3 +651,9 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 
 - `lutinrs_three::PlySceneAttributePolicy` — [src/ply.rs](src/ply.rs#L633)
 - `lutinrs_three::PlySceneOptions` — [src/ply.rs](src/ply.rs#L635)
+
+- `lutinrs_three::StlNormalPolicy` — [src/stl_color.rs](src/stl_color.rs#L6)
+- `lutinrs_three::StlColorMode` — [src/stl_color.rs](src/stl_color.rs#L8)
+- `lutinrs_three::StlFormat` — [src/stl_color.rs](src/stl_color.rs#L10)
+- `lutinrs_three::StlReadOptions` — [src/stl_color.rs](src/stl_color.rs#L12)
+- `lutinrs_three::StlTypedData` — [src/stl_color.rs](src/stl_color.rs#L15)

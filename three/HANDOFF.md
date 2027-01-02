@@ -131,3 +131,5 @@ All these are later source-only code stages. First run exact-head local formatti
 - Typed PLY export supports original scalar types/mapped custom properties, RGB(A) encoding choice, points and triangle index semantics; compare round trips with typed loader for every supported scalar/endianness, and explicit drop restrictions. No scene-world traversal yet.
 
 - PLY scene/node exporter: local compare world matrices, mirrored face winding, normal transforms, static morphs, instances/colors, mixed mesh and point output, missing-channel fill/reject policy. No material hierarchy or renderer/animation parity.
+
+- `stl_color.rs`: typed nonindexed STL ASCII/binary, source-preserve facet normal option, named ASCII groups, Magics/explicit VisCAM color and alpha. Compare color bit order/header fallback, ASCII/binary solid detection and malformed facet fields locally; existing strict APIs unchanged.

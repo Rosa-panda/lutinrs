@@ -48,6 +48,7 @@ mod math;
 mod mesh_cut;
 mod mesh_cut_cap;
 mod mesh_text_import;
+mod stl_color;
 mod math_extended;
 mod math_ops;
 mod math_adapters;
@@ -186,3 +187,5 @@ pub use modifiers::{TessellateModifier,TessellationResult,EdgeSplitModifier};
 pub use simplify::{SimplifyModifier,SimplificationResult};
 
 pub use tiff::{TIFFLoader,TiffImage,TiffMetadata,TiffByteOrder,TiffContainer,TiffCompression,TiffPhotometric,TiffSampleFormat,TiffStorage,TiffError};
+
+pub use stl_color::{StlNormalPolicy,StlColorMode,StlFormat,StlReadOptions,StlTypedData};
