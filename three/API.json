@@ -5923,7 +5923,7 @@
       "rust_path": "lutinrs_three::boolean_closed_mesh",
       "category": "geometry",
       "source_path": "src/mesh_boolean.rs",
-      "source_line": 399,
+      "source_line": 443,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

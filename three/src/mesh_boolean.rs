@@ -357,6 +357,50 @@ fn repair_ring(ids:&[usize],nodes:&Nodes,sorted:&[Vec<usize>;3],work:&mut Work)-
     if unique.len()!=out.len()||out.len()<3{return Err(E::Precision);}
     Ok(out)
 }
+/// Deterministic constrained ear triangulation of a retained convex face
+/// partition, preserving every conformed boundary edge and avoiding a new
+/// center vertex when the represented geometry has reliable positive ears.
+/// An ambiguous thin/near-collinear fan falls back to the existing strictly
+/// validated center construction; budget exhaustion is not swallowed.
+fn triangulate_retained_ring(ring:&[usize],nodes:&Nodes,normal:P,work:&mut Work)->R<Option<Vec<[usize;3]>>>{
+    if ring.len()==3{return Ok(Some(vec![[ring[0],ring[1],ring[2]]]));}
+    let point=|id:usize|sub(p(nodes.stored[id]),nodes.origin);
+    let mut ids=ring.to_vec();let mut result=Vec::with_capacity(ring.len()-2);
+    while ids.len()>3{
+        let mut selected=None;
+        for i in 0..ids.len(){
+            work.take(1)?;
+            let n=ids.len();let ear=[ids[(i+n-1)%n],ids[i],ids[(i+1)%n]];
+            let tri=ear.map(point);
+            let face=match Triangle::new(ear,tri,nodes.t){Ok(v)=>v,Err(E::Precision)=>continue,Err(e)=>return Err(e)};
+            if dot(face.normal,normal)<=0.0{continue;}
+            // Use edge-normal distances to reject a potential ear whose
+            // diagonal would contain another retained corner, or whose
+            // interior includes a corner due to numeric nonconvexity.
+            let mut blocked=false;
+            for &id in &ids{
+                if ear.contains(&id){continue;}
+                work.take(1)?;
+                let q=point(id);
+                let inside=(0..3).all(|k|{
+                    let a=tri[k];let b=tri[(k+1)%3];let edge=sub(b,a);
+                    dot(normal,cross(edge,sub(q,a)))>= -nodes.t.weld()*len(edge)
+                });
+                if inside{blocked=true;break;}
+            }
+            if !blocked{selected=Some((i,ear));break;}
+        }
+        let Some((i,ear))=selected else{return Ok(None);};
+        result.push(ear);ids.remove(i);
+    }
+    let final_ids=[ids[0],ids[1],ids[2]];
+    match Triangle::new(final_ids,final_ids.map(point),nodes.t){
+        Ok(face)if dot(face.normal,normal)>0.0=>result.push(final_ids),
+        Ok(_)|Err(E::Precision)=>return Ok(None),
+        Err(e)=>return Err(e),
+    }
+    Ok(Some(result))
+}
 struct Output{
     mesh:BufferGeometry,groups:Vec<GeometryGroup>,tris:Vec<Triangle>,corners:Vec<MeshBooleanCorner>,
     normals:bool,uvs:bool,colors:bool,
@@ -463,10 +507,12 @@ pub fn boolean_closed_mesh(
         work.take(ring.len())?;
         if ring.len()==3{
             output.add([ring[0],ring[1],ring[2]],&nodes,source,frag,options)?;
+        }else if let Some(triangles)=triangulate_retained_ring(ring,&nodes,source.triangles[frag.face].normal,&mut work)?{
+            for ids in triangles{output.add(ids,&nodes,source,frag,options)?;}
         }else{
+            // A conservative fallback for ambiguous clipped corner layouts.
             // A convex cell remains convex when conforming boundary points
-            // are inserted. A center fan keeps every directed boundary edge,
-            // including inserted collinear vertices, without zero-area ears.
+            // are inserted. The center fan preserves all boundary edges.
             let center=mul(ring.iter().map(|&id|nodes.points[id]).fold([0.0;3],add),1.0/ring.len()as f64);
             let before=nodes.points.len();let mid=nodes.register(center,&mut work)?;
             if mid!=before{return Err(E::Precision);}
