@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 436,
+  "count": 438,
   "examples": [
     {
       "name": "model",
@@ -4405,6 +4405,26 @@
       "source_path": "src/geometry_utils.rs",
       "source_line": 393,
       "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "MeshSurfaceSampler",
+      "rust_path": "lutinrs_three::MeshSurfaceSampler",
+      "category": "geometry",
+      "source_path": "src/surface_sampler.rs",
+      "source_line": 16,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "SurfaceSample",
+      "rust_path": "lutinrs_three::SurfaceSample",
+      "category": "geometry",
+      "source_path": "src/surface_sampler.rs",
+      "source_line": 8,
+      "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
     }
