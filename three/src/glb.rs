@@ -74,7 +74,7 @@ fn unit(v: f32) -> bool {
 /// Lossy texture export is explicitly opt-in and applied only to encoded
 /// sRGB maps with fully opaque output. Data/alpha-bearing maps remain PNG.
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
-pub enum GltfTextureEncoding{#[default]Png,OpaqueSrgbJpeg(crate::JpegEncodeOptions)}
+pub enum GltfTextureEncoding{#[default]Png,CompressedPng,OpaqueSrgbJpeg(crate::JpegEncodeOptions)}
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 pub struct GltfContainerOptions{pub gpu_instances:bool,pub texture_encoding:GltfTextureEncoding}
 #[derive(Default)]
@@ -190,6 +190,7 @@ impl Writer {
             GltfTextureEncoding::OpaqueSrgbJpeg(options) if srgb&&rgba.chunks_exact(4).all(|p|p[3]==255)=>{
                 (crate::encode_jpeg_rgba8(img.width,img.height,&rgba,options).map_err(|e|if e==crate::TextureError::TooLarge{ExportError::TooLarge}else{ExportError::InvalidAttribute})?,"image/jpeg")
             }
+            GltfTextureEncoding::CompressedPng=>(crate::encode_png_rgba8_compressed(img.width,img.height,&rgba,srgb).map_err(|_|ExportError::InvalidAttribute)?,"image/png"),
             _=>(crate::encode_png_rgba8(img.width,img.height,&rgba,srgb).map_err(|_|ExportError::InvalidAttribute)?,"image/png"),
         };
         self.check_bytes(encoded.len().checked_add(3).ok_or(ExportError::TooLarge)?)?;

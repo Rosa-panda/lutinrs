@@ -175,7 +175,7 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## local PNG
 
-`lutinrs_three::decode_png_texture` — [src/png_decode.rs](src/png_decode.rs#L125)  
+`lutinrs_three::decode_png_texture` — [src/png_decode.rs](src/png_decode.rs#L154)  
 `lutinrs_three::encode_png_rgba8` — [src/png_decode.rs](src/png_decode.rs#L8)
 
 ## material data and CPU-supported variants
@@ -362,12 +362,12 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## static glTF export
 
-`lutinrs_three::export_gltf_json_with_gpu_instances` — [src/glb.rs](src/glb.rs#L959)  
-`lutinrs_three::export_glb_with_gpu_instances` — [src/glb.rs](src/glb.rs#L847)  
-`lutinrs_three::export_glb` — [src/glb.rs](src/glb.rs#L844)  
-`lutinrs_three::export_gltf_json` — [src/glb.rs](src/glb.rs#L958)  
+`lutinrs_three::export_gltf_json_with_gpu_instances` — [src/glb.rs](src/glb.rs#L960)  
+`lutinrs_three::export_glb_with_gpu_instances` — [src/glb.rs](src/glb.rs#L848)  
+`lutinrs_three::export_glb` — [src/glb.rs](src/glb.rs#L845)  
+`lutinrs_three::export_gltf_json` — [src/glb.rs](src/glb.rs#L959)  
 `lutinrs_three::ExportError` — [src/glb.rs](src/glb.rs#L12)  
-`lutinrs_three::GltfDocument` — [src/glb.rs](src/glb.rs#L957)
+`lutinrs_three::GltfDocument` — [src/glb.rs](src/glb.rs#L958)
 
 ## static glTF import
 
@@ -574,8 +574,8 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 
 - `lutinrs_three::GltfContainerOptions` — [src/glb.rs](src/glb.rs#L79)
 - `lutinrs_three::GltfTextureEncoding` — [src/glb.rs](src/glb.rs#L77)
-- `lutinrs_three::export_glb_with_options` — [src/glb.rs](src/glb.rs#L848)
-- `lutinrs_three::export_gltf_json_with_options` — [src/glb.rs](src/glb.rs#L960)
+- `lutinrs_three::export_glb_with_options` — [src/glb.rs](src/glb.rs#L849)
+- `lutinrs_three::export_gltf_json_with_options` — [src/glb.rs](src/glb.rs#L961)
 
 - `lutinrs_three::Ktx2Supercompression` — [src/ktx.rs](src/ktx.rs#L321)
 
@@ -596,3 +596,5 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 - `lutinrs_three::encode_exr_texture` — [src/exr_export.rs](src/exr_export.rs#L162)
 
 - `lutinrs_three::ExrStorage` — [src/exr.rs](src/exr.rs#L27)
+
+- `lutinrs_three::encode_png_rgba8_compressed` — [src/png_decode.rs](src/png_decode.rs#L26)

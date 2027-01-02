@@ -19,6 +19,35 @@ pub fn encode_png_rgba8(width:u32,height:u32,rgba:&[u8],srgb:bool)->Result<Vec<u
     chunk(&mut out,b"IHDR",&h);if srgb{chunk(&mut out,b"sRGB",&[0]);}chunk(&mut out,b"IDAT",&z);chunk(&mut out,b"IEND",&[]);Ok(out)
 }
 
+
+/// Explicit lossless compressed PNG path. Choose the minimum total
+/// signed-byte residual cost per scanline, then bounded native Zlib.
+/// The original stored-block encoder remains unchanged for existing callers.
+pub fn encode_png_rgba8_compressed(width:u32,height:u32,rgba:&[u8],srgb:bool)->Result<Vec<u8>,TextureError>{
+    let count=(width as usize).checked_mul(height as usize).filter(|&n|n>0&&n<=MAX_PIXELS&&width<=4096&&height<=4096).ok_or(TextureError::TooLarge)?;
+    if rgba.len()!=count*4{return Err(TextureError::InvalidData);}
+    let row_bytes=width as usize*4;let mut raw=Vec::with_capacity(rgba.len()+height as usize);
+    for y in 0..height as usize{
+        let start=y*row_bytes;let row=&rgba[start..start+row_bytes];
+        let previous=if y==0{None}else{Some(&rgba[start-row_bytes..start])};
+        let predictors=|i:usize|->[u8;5]{
+            let a=if i>=4{row[i-4]}else{0};let b=previous.map_or(0,|p|p[i]);let c=if i>=4{previous.map_or(0,|p|p[i-4])}else{0};
+            [0,a,b,((u16::from(a)+u16::from(b))/2)as u8,paeth(a,b,c)]
+        };
+        let mut score=[0u64;5];for (i,&v) in row.iter().enumerate(){
+            for (s,p) in score.iter_mut().zip(predictors(i)){*s+=u64::from((v.wrapping_sub(p)as i8).unsigned_abs());}
+        }
+        // Stable first-filter tie resolution. Filter numbering is the PNG
+        // specification's None/Sub/Up/Average/Paeth order.
+        let filter=(0..5).min_by_key(|&i|(score[i],i)).ok_or(TextureError::InvalidData)?;
+        raw.push(filter as u8);for (i,&v) in row.iter().enumerate(){raw.push(v.wrapping_sub(predictors(i)[filter]));}
+    }
+    let compressed=crate::zlib_encode::encode_zlib(&raw)?;
+    let mut out=Vec::new();out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    let mut h=[0u8;13];h[..4].copy_from_slice(&width.to_be_bytes());h[4..8].copy_from_slice(&height.to_be_bytes());h[8]=8;h[9]=6;
+    chunk(&mut out,b"IHDR",&h);if srgb{chunk(&mut out,b"sRGB",&[0]);}chunk(&mut out,b"IDAT",&compressed);chunk(&mut out,b"IEND",&[]);Ok(out)
+}
+
 struct Bits<'a>{bytes:&'a[u8],bit:usize}
 impl Bits<'_>{
     fn read(&mut self,n:usize)->Result<u32,TextureError>{

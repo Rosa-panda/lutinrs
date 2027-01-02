@@ -120,7 +120,7 @@ pub use morph_objects::{LineTopology,StaticMorphState,TypedLine,TypedPoints};
 pub use objects::{TypedInstancedMesh,AdditionalObject, MeshPrimitive, MultiMesh, TypedMesh, BatchedMesh, BatchInstance, ClippingGroup, Line, LineLoop, LineSegments, LineObject, LOD, Lod, LodLevel, ObjectError, Points, PointsGeometry, Sprite};
 pub use math_extended::{Box2, Box3, ClipSpace, ColorManagement, ColorSpace, Cylindrical, EulerOrder, Frustum, FrustumArray, Line3, MathError, MathUtils, Matrix2, Matrix3, Matrix4, Plane, Ray, Sphere, Spherical, SphericalHarmonics3, Triangle, Vector4};
 pub use ply::{PLYError,PLYFormat,PLYLoader,PLYExportOptions,PLYExporter};
-pub use png_decode::{encode_png_rgba8,decode_png_texture};
+pub use png_decode::{encode_png_rgba8,encode_png_rgba8_compressed,decode_png_texture};
 pub use primitives::{
     BoxGeometry, CapsuleGeometry, CatmullRomCurve3, CatmullRomType, CircleGeometry, ConeGeometry, CylinderGeometry,
     DodecahedronGeometry, IcosahedronGeometry, LatheGeometry, OctahedronGeometry, PlaneGeometry,
