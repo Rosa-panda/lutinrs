@@ -933,7 +933,7 @@
       "rust_path": "lutinrs_three::CompressedTextureLoader",
       "category": "local asset parsing",
       "source_path": "src/loaders.rs",
-      "source_line": 557,
+      "source_line": 728,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -943,7 +943,7 @@
       "rust_path": "lutinrs_three::CubeTextureLoader",
       "category": "local asset parsing",
       "source_path": "src/loaders.rs",
-      "source_line": 539,
+      "source_line": 710,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -953,7 +953,7 @@
       "rust_path": "lutinrs_three::DataTextureLoader",
       "category": "local asset parsing",
       "source_path": "src/loaders.rs",
-      "source_line": 533,
+      "source_line": 704,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -983,7 +983,7 @@
       "rust_path": "lutinrs_three::ImageBitmapLoader",
       "category": "local asset parsing",
       "source_path": "src/loaders.rs",
-      "source_line": 523,
+      "source_line": 694,
       "declared_as": "type",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -993,7 +993,7 @@
       "rust_path": "lutinrs_three::ImageLoader",
       "category": "local asset parsing",
       "source_path": "src/loaders.rs",
-      "source_line": 518,
+      "source_line": 689,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -1083,7 +1083,7 @@
       "rust_path": "lutinrs_three::ObjectLoader",
       "category": "local asset parsing",
       "source_path": "src/loaders.rs",
-      "source_line": 437,
+      "source_line": 472,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -1103,7 +1103,7 @@
       "rust_path": "lutinrs_three::PngImageLoader",
       "category": "local asset parsing",
       "source_path": "src/loaders.rs",
-      "source_line": 578,
+      "source_line": 749,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -1113,7 +1113,7 @@
       "rust_path": "lutinrs_three::RawImageLayout",
       "category": "local asset parsing",
       "source_path": "src/loaders.rs",
-      "source_line": 508,
+      "source_line": 679,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -1133,7 +1133,7 @@
       "rust_path": "lutinrs_three::TextureLoader",
       "category": "local asset parsing",
       "source_path": "src/loaders.rs",
-      "source_line": 524,
+      "source_line": 695,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

@@ -13,7 +13,7 @@ pub enum DepthFunction{Never,Always,Less,#[default] LessEqual,Equal,GreaterEqual
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 pub enum BlendEquation{#[default] Add,Subtract,ReverseSubtract,Min,Max}
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
-pub enum BlendFactor{Zero,One,SrcColor,OneMinusSrcColor,#[default] SrcAlpha,OneMinusSrcAlpha,DstAlpha,OneMinusDstAlpha,DstColor,OneMinusDstColor,ConstantColor,OneMinusConstantColor,ConstantAlpha,OneMinusConstantAlpha}
+pub enum BlendFactor{Zero,One,SrcColor,OneMinusSrcColor,#[default] SrcAlpha,OneMinusSrcAlpha,DstAlpha,OneMinusDstAlpha,DstColor,OneMinusDstColor,SrcAlphaSaturate,ConstantColor,OneMinusConstantColor,ConstantAlpha,OneMinusConstantAlpha}
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 pub enum StencilOperation{#[default] Keep,Zero,Replace,Increment,Decrement,IncrementWrap,DecrementWrap,Invert}
 #[derive(Clone,Debug,PartialEq)]
@@ -23,12 +23,12 @@ pub struct MaterialOptions{
     pub alpha_test:f32,pub alpha_hash:bool,pub premultiplied_alpha:bool,pub tone_mapped:bool,pub fog:bool,
     pub wireframe:bool,pub wireframe_linewidth:f32,pub dithering:bool,
     pub polygon_offset:bool,pub polygon_offset_factor:f32,pub polygon_offset_units:f32,
-    pub stencil_write:bool,pub stencil_ref:u32,pub stencil_write_mask:u32,pub stencil_func_mask:u32,
+    pub stencil_write:bool,pub stencil_func:DepthFunction,pub stencil_ref:u32,pub stencil_write_mask:u32,pub stencil_func_mask:u32,
     pub stencil_fail:StencilOperation,pub stencil_z_fail:StencilOperation,pub stencil_z_pass:StencilOperation,
     pub clipping_planes:Vec<Plane>,pub clip_intersection:bool,pub clip_shadows:bool,
 }
 impl Default for MaterialOptions{
-    fn default()->Self{Self{side:MaterialSide::Front,blending:Blending::Normal,blend_src:BlendFactor::SrcAlpha,blend_dst:BlendFactor::OneMinusSrcAlpha,blend_equation:BlendEquation::Add,depth_func:DepthFunction::LessEqual,depth_test:true,depth_write:true,color_write:true,visible:true,alpha_test:0.0,alpha_hash:false,premultiplied_alpha:false,tone_mapped:true,fog:true,wireframe:false,wireframe_linewidth:1.0,dithering:false,polygon_offset:false,polygon_offset_factor:0.0,polygon_offset_units:0.0,stencil_write:false,stencil_ref:0,stencil_write_mask:255,stencil_func_mask:255,stencil_fail:StencilOperation::Keep,stencil_z_fail:StencilOperation::Keep,stencil_z_pass:StencilOperation::Keep,clipping_planes:Vec::new(),clip_intersection:false,clip_shadows:false}}
+    fn default()->Self{Self{side:MaterialSide::Front,blending:Blending::Normal,blend_src:BlendFactor::SrcAlpha,blend_dst:BlendFactor::OneMinusSrcAlpha,blend_equation:BlendEquation::Add,depth_func:DepthFunction::LessEqual,depth_test:true,depth_write:true,color_write:true,visible:true,alpha_test:0.0,alpha_hash:false,premultiplied_alpha:false,tone_mapped:true,fog:true,wireframe:false,wireframe_linewidth:1.0,dithering:false,polygon_offset:false,polygon_offset_factor:0.0,polygon_offset_units:0.0,stencil_write:false,stencil_func:DepthFunction::Always,stencil_ref:0,stencil_write_mask:255,stencil_func_mask:255,stencil_fail:StencilOperation::Keep,stencil_z_fail:StencilOperation::Keep,stencil_z_pass:StencilOperation::Keep,clipping_planes:Vec::new(),clip_intersection:false,clip_shadows:false}}
 }
 
 #[derive(Clone,Debug,Default,PartialEq)]

@@ -237,3 +237,7 @@ CPU physical materials now consume iridescence factor/IOR/thickness bounds plus 
 ### Matcap and authored toon gradients
 
 CPU MeshMatcapMaterial projects interpolated normals into the view-facing matcap disk with the r188 0.495 inset, supports authored decoded matcap textures and fallback gray gradient. MeshToonMaterial now samples authored gradient maps at dot-light normal coordinates; no-map fallback retains the existing discrete step API instead of claiming derivative-based shader smoothing. Source-only, no visual/compile/test check.
+
+### Native Three JSON scene records
+
+ObjectLoader now retains typed BufferGeometry, material groups/arrays and static morph data; parses bounded constructor records for Box/Plane/Sphere/Circle/Ring/Cylinder/Cone/Torus/Capsule, four regular solids, TorusKnot, Lathe and Polyhedron using the available checked constructors, not JS byte-exact tessellation. Supports ordinary Mesh/Group/Scene/Object3D, camera, light/target UUID resolution, sprite, line/point subsets and basic fog; explicit unsupported records remain. MaterialLoader/ObjectLoader accept caller-preconfigured Texture resources by UUID without URI access; conventional material flags, blend/depth/stencil descriptors, depth/distance/shadow classes parsed. Texture image/sampler reconstruction, general JSON userData, animation/skin and arbitrary custom/shader resources remain incomplete. Source-only, not compiled/tested.

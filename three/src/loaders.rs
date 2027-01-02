@@ -398,23 +398,33 @@ pub struct MaterialLoader;
 impl MaterialLoader{
     pub fn new()->Self{Self}
     pub fn parse(&self,bytes:&[u8])->Result<crate::MeshStandardMaterial,LoaderError>{check_bytes(bytes)?;Self::parse_value(&crate::json::parse(bytes)?)}
-    fn parse_value(j:&crate::json::Json)->Result<crate::MeshStandardMaterial,LoaderError>{
+    fn parse_value(j:&crate::json::Json)->Result<crate::MeshStandardMaterial,LoaderError>{Self::parse_value_with_textures(j,&BTreeMap::new())}
+    pub fn parse_with_textures(&self,bytes:&[u8],textures:&BTreeMap<String,Arc<crate::Texture>>)->Result<crate::MeshStandardMaterial,LoaderError>{
+        check_bytes(bytes)?;Self::parse_value_with_textures(&crate::json::parse(bytes)?,textures)
+    }
+    fn parse_value_with_textures(j:&crate::json::Json,textures:&BTreeMap<String,Arc<crate::Texture>>)->Result<crate::MeshStandardMaterial,LoaderError>{
         use crate::MaterialModel as M;
         let number=|name:&str,def:f32|->Result<f32,LoaderError>{let value=j.get(name).map(|n|n.number()).transpose()?.unwrap_or(f64::from(def)) as f32;if !value.is_finite(){return Err(LoaderError::NonFinite{line:0});}Ok(value)};
         let boolean=|name:&str,def:bool|->Result<bool,LoaderError>{Ok(j.get(name).map(|v|v.boolean()).transpose()?.unwrap_or(def))};
         let color=|name:&str,default:crate::Color|->Result<crate::Color,LoaderError>{if let Some(v)=j.get(name){let n=v.uint()?;if n>0xffffff{return Err(LoaderError::Malformed{line:0});}Ok(crate::Color::hex(n as u32))}else{Ok(default)}};
-        let model=match required_json(j,"type")?.string()?{
+        let kind=required_json(j,"type")?.string()?;
+        let uint=|name:&str,def:usize|->Result<usize,LoaderError>{Ok(j.get(name).map(|v|v.uint()).transpose()?.unwrap_or(def))};
+        let read_array=|name:&str,def:[f32;3]|->Result<[f32;3],LoaderError>{let Some(v)=j.get(name)else{return Ok(def);};let a=v.array()?;if a.len()!=3{return Err(LoaderError::Malformed{line:0});}let out=[a[0].number()?as f32,a[1].number()?as f32,a[2].number()?as f32];if out.iter().any(|v|!v.is_finite()){return Err(LoaderError::NonFinite{line:0});}Ok(out)};
+        let model=match kind{
             "MeshStandardMaterial"=>M::Standard,"MeshPhysicalMaterial"=>M::Physical,"MeshBasicMaterial"=>M::Basic,"MeshLambertMaterial"=>M::Lambert,
             "MeshPhongMaterial"=>M::Phong{specular:color("specular",crate::Color::hex(0x111111))?,shininess:number("shininess",30.0)?},
             "MeshToonMaterial"=>M::Toon{steps:3},"MeshNormalMaterial"=>M::Normal,"MeshMatcapMaterial"=>M::Matcap,
+            "MeshDepthMaterial"=>M::Depth{packing:match uint("depthPacking",3200)?{3200=>crate::DepthPacking::Basic,3201=>crate::DepthPacking::Rgba,3202=>crate::DepthPacking::Rgb,3203=>crate::DepthPacking::Rg,_=>return Err(LoaderError::Malformed{line:0})}},
+            "MeshDistanceMaterial"=>M::Distance{reference:Vector3::from_array(read_array("referencePosition",[0.0;3])?),near:number("nearDistance",1.0)?,far:number("farDistance",1000.0)?},
+            "ShadowMaterial"=>M::Shadow,
             "LineBasicMaterial"=>M::LineBasic{linewidth:number("linewidth",1.0)?},
             "LineDashedMaterial"=>M::LineDashed{linewidth:number("linewidth",1.0)?,scale:number("scale",1.0)?,dash_size:number("dashSize",3.0)?,gap_size:number("gapSize",1.0)?},
             "PointsMaterial"=>M::Points{size:number("size",1.0)?,size_attenuation:boolean("sizeAttenuation",true)?},
             "SpriteMaterial"=>M::Sprite{rotation:number("rotation",0.0)?,size_attenuation:boolean("sizeAttenuation",true)?},
             _=>return Err(LoaderError::Unsupported{line:0}),
         };
-        for key in j.object()?.keys(){if !matches!(key.as_str(),"metadata"|"uuid"|"type"|"name"|"color"|"normalScale"|"clearcoatNormalScale"|"aoMapIntensity"|"ior"|"transmission"|"thickness"|"attenuationDistance"|"attenuationColor"|"sheen"|"sheenColor"|"sheenRoughness"|"iridescence"|"iridescenceIOR"|"iridescenceThicknessRange"|"anisotropy"|"anisotropyRotation"|"specularIntensity"|"specularColor"|"dispersion"|"roughness"|"metalness"|"emissive"|"emissiveIntensity"|"opacity"|"transparent"|"vertexColors"|"flatShading"|"side"|"alphaTest"|"visible"|"fog"|"toneMapped"|"clearcoat"|"clearcoatRoughness"|"specular"|"shininess"|"linewidth"|"scale"|"dashSize"|"gapSize"|"size"|"sizeAttenuation"|"rotation"){return Err(LoaderError::Unsupported{line:0});}}
-        let mut m=crate::MeshStandardMaterial{model,color:color("color",crate::Color::WHITE)?,roughness:number("roughness",1.0)?,metalness:number("metalness",0.0)?,emissive:color("emissive",crate::Color::BLACK)?,emissive_intensity:number("emissiveIntensity",1.0)?,opacity:number("opacity",1.0)?,transparent:boolean("transparent",false)?,vertex_colors:boolean("vertexColors",false)?,flat_shading:boolean("flatShading",false)?,clearcoat:number("clearcoat",0.0)?,clearcoat_roughness:number("clearcoatRoughness",0.0)?,..Default::default()};
+        for key in j.object()?.keys(){if !matches!(key.as_str(),"metadata"|"uuid"|"type"|"name"|"color"|"normalScale"|"clearcoatNormalScale"|"aoMapIntensity"|"ior"|"transmission"|"thickness"|"attenuationDistance"|"attenuationColor"|"sheen"|"sheenColor"|"sheenRoughness"|"iridescence"|"iridescenceIOR"|"iridescenceThicknessRange"|"anisotropy"|"anisotropyRotation"|"specularIntensity"|"specularColor"|"dispersion"|"roughness"|"metalness"|"emissive"|"emissiveIntensity"|"opacity"|"transparent"|"vertexColors"|"flatShading"|"side"|"alphaTest"|"visible"|"fog"|"toneMapped"|"clearcoat"|"clearcoatRoughness"|"specular"|"shininess"|"linewidth"|"scale"|"dashSize"|"gapSize"|"size"|"sizeAttenuation"|"rotation"|"depthPacking"|"referencePosition"|"nearDistance"|"farDistance"|"map"|"alphaMap"|"lightMap"|"aoMap"|"emissiveMap"|"bumpMap"|"normalMap"|"displacementMap"|"specularMap"|"roughnessMap"|"metalnessMap"|"envMap"|"gradientMap"|"matcap"|"clearcoatMap"|"clearcoatRoughnessMap"|"clearcoatNormalMap"|"transmissionMap"|"thicknessMap"|"sheenColorMap"|"sheenRoughnessMap"|"iridescenceMap"|"iridescenceThicknessMap"|"anisotropyMap"|"specularIntensityMap"|"specularColorMap"|"blending"|"blendSrc"|"blendDst"|"blendEquation"|"depthFunc"|"depthTest"|"depthWrite"|"colorWrite"|"alphaHash"|"premultipliedAlpha"|"wireframe"|"wireframeLinewidth"|"dithering"|"polygonOffset"|"polygonOffsetFactor"|"polygonOffsetUnits"|"stencilWrite"|"stencilFunc"|"stencilRef"|"stencilWriteMask"|"stencilFuncMask"|"stencilFail"|"stencilZFail"|"stencilZPass"|"clipIntersection"|"clipShadows"){return Err(LoaderError::Unsupported{line:0});}}
+        let mut m=crate::MeshStandardMaterial{model,color:color("color",if kind=="ShadowMaterial"{crate::Color::BLACK}else{crate::Color::WHITE})?,roughness:number("roughness",1.0)?,metalness:number("metalness",0.0)?,emissive:color("emissive",crate::Color::BLACK)?,emissive_intensity:number("emissiveIntensity",1.0)?,opacity:number("opacity",1.0)?,transparent:boolean("transparent",matches!(kind,"ShadowMaterial"|"SpriteMaterial"))?,vertex_colors:boolean("vertexColors",false)?,flat_shading:boolean("flatShading",false)?,clearcoat:number("clearcoat",0.0)?,clearcoat_roughness:number("clearcoatRoughness",0.0)?,..Default::default()};
         if let Some(name)=j.get("name"){m.name=name.string()?.to_owned();}
         let vec2=|name:&str,default:[f32;2]|->Result<[f32;2],LoaderError>{let Some(value)=j.get(name)else{return Ok(default);};let a=value.array()?;if a.len()!=2{return Err(LoaderError::Malformed{line:0});}let v=[a[0].number()?as f32,a[1].number()?as f32];if v.iter().any(|x|!x.is_finite()){return Err(LoaderError::NonFinite{line:0});}Ok(v)};
         let[x,y]=vec2("normalScale",[1.0;2])?;m.normal_scale=Vector2::new(x,y);let[x,y]=vec2("clearcoatNormalScale",[1.0;2])?;m.clearcoat_normal_scale=Vector2::new(x,y);m.ao_map_intensity=number("aoMapIntensity",1.0)?;
@@ -423,6 +433,31 @@ impl MaterialLoader{
         p.attenuation_color=color("attenuationColor",p.attenuation_color)?;p.sheen=number("sheen",p.sheen)?;p.sheen_color=color("sheenColor",p.sheen_color)?;p.sheen_roughness=number("sheenRoughness",p.sheen_roughness)?;p.iridescence=number("iridescence",p.iridescence)?;p.iridescence_ior=number("iridescenceIOR",p.iridescence_ior)?;p.iridescence_thickness_range=vec2("iridescenceThicknessRange",p.iridescence_thickness_range)?;p.anisotropy=number("anisotropy",p.anisotropy)?;p.anisotropy_rotation=number("anisotropyRotation",p.anisotropy_rotation)?;p.specular_intensity=number("specularIntensity",p.specular_intensity)?;p.specular_color=color("specularColor",p.specular_color)?;p.dispersion=number("dispersion",p.dispersion)?;p.validate().map_err(|_|LoaderError::Malformed{line:0})?;
         m.options.side=match j.get("side").map(|v|v.uint()).transpose()?.unwrap_or(0){0=>crate::MaterialSide::Front,1=>crate::MaterialSide::Back,2=>crate::MaterialSide::Double,_=>return Err(LoaderError::Malformed{line:0})};
         m.double_sided=m.options.side==crate::MaterialSide::Double;m.options.alpha_test=number("alphaTest",0.0)?;m.options.visible=boolean("visible",true)?;m.options.fog=boolean("fog",true)?;m.options.tone_mapped=boolean("toneMapped",true)?;
+        m.options.blending=match uint("blending",1)?{0=>crate::Blending::None,1=>crate::Blending::Normal,2=>crate::Blending::Additive,3=>crate::Blending::Subtractive,4=>crate::Blending::Multiply,5=>crate::Blending::Custom,_=>return Err(LoaderError::Malformed{line:0})};
+        let blend=|v|->Result<crate::BlendFactor,LoaderError>{Ok(match v{200=>crate::BlendFactor::Zero,201=>crate::BlendFactor::One,202=>crate::BlendFactor::SrcColor,203=>crate::BlendFactor::OneMinusSrcColor,204=>crate::BlendFactor::SrcAlpha,205=>crate::BlendFactor::OneMinusSrcAlpha,206=>crate::BlendFactor::DstAlpha,207=>crate::BlendFactor::OneMinusDstAlpha,208=>crate::BlendFactor::DstColor,209=>crate::BlendFactor::OneMinusDstColor,210=>crate::BlendFactor::SrcAlphaSaturate,211=>crate::BlendFactor::ConstantColor,212=>crate::BlendFactor::OneMinusConstantColor,213=>crate::BlendFactor::ConstantAlpha,214=>crate::BlendFactor::OneMinusConstantAlpha,_=>return Err(LoaderError::Unsupported{line:0})})};
+        m.options.blend_src=blend(uint("blendSrc",204)?)?;m.options.blend_dst=blend(uint("blendDst",205)?)?;
+        m.options.blend_equation=match uint("blendEquation",100)?{100=>crate::BlendEquation::Add,101=>crate::BlendEquation::Subtract,102=>crate::BlendEquation::ReverseSubtract,103=>crate::BlendEquation::Min,104=>crate::BlendEquation::Max,_=>return Err(LoaderError::Malformed{line:0})};
+        m.options.depth_func=match uint("depthFunc",3)?{0=>crate::DepthFunction::Never,1=>crate::DepthFunction::Always,2=>crate::DepthFunction::Less,3=>crate::DepthFunction::LessEqual,4=>crate::DepthFunction::Equal,5=>crate::DepthFunction::GreaterEqual,6=>crate::DepthFunction::Greater,7=>crate::DepthFunction::NotEqual,_=>return Err(LoaderError::Malformed{line:0})};
+        m.options.depth_test=boolean("depthTest",true)?;m.options.depth_write=boolean("depthWrite",true)?;m.options.color_write=boolean("colorWrite",true)?;
+        m.options.alpha_hash=boolean("alphaHash",false)?;m.options.premultiplied_alpha=boolean("premultipliedAlpha",false)?;
+        m.options.wireframe=boolean("wireframe",false)?;m.options.wireframe_linewidth=number("wireframeLinewidth",1.0)?;m.options.dithering=boolean("dithering",false)?;
+        m.options.polygon_offset=boolean("polygonOffset",false)?;m.options.polygon_offset_factor=number("polygonOffsetFactor",0.0)?;m.options.polygon_offset_units=number("polygonOffsetUnits",0.0)?;
+        m.options.stencil_write=boolean("stencilWrite",false)?;
+        m.options.stencil_func=match uint("stencilFunc",519)?{512=>crate::DepthFunction::Never,513=>crate::DepthFunction::Less,514=>crate::DepthFunction::Equal,515=>crate::DepthFunction::LessEqual,516=>crate::DepthFunction::Greater,517=>crate::DepthFunction::NotEqual,518=>crate::DepthFunction::GreaterEqual,519=>crate::DepthFunction::Always,_=>return Err(LoaderError::Malformed{line:0})};
+        let word=|key,default|->Result<u32,LoaderError>{u32::try_from(uint(key,default)?).map_err(|_|LoaderError::Malformed{line:0})};
+        m.options.stencil_ref=word("stencilRef",0)?;m.options.stencil_write_mask=word("stencilWriteMask",255)?;m.options.stencil_func_mask=word("stencilFuncMask",255)?;
+        let stencil=|v|->Result<crate::StencilOperation,LoaderError>{Ok(match v{7680=>crate::StencilOperation::Keep,0=>crate::StencilOperation::Zero,7681=>crate::StencilOperation::Replace,7682=>crate::StencilOperation::Increment,7683=>crate::StencilOperation::Decrement,34055=>crate::StencilOperation::IncrementWrap,34056=>crate::StencilOperation::DecrementWrap,5386=>crate::StencilOperation::Invert,_=>return Err(LoaderError::Malformed{line:0})})};
+        m.options.stencil_fail=stencil(uint("stencilFail",7680)?)?;m.options.stencil_z_fail=stencil(uint("stencilZFail",7680)?)?;m.options.stencil_z_pass=stencil(uint("stencilZPass",7680)?)?;
+        m.options.clip_intersection=boolean("clipIntersection",false)?;m.options.clip_shadows=boolean("clipShadows",false)?;
+        for(key,slot)in [
+            ("map",&mut m.maps.map),("alphaMap",&mut m.maps.alpha_map),("lightMap",&mut m.maps.light_map),("aoMap",&mut m.maps.ao_map),
+            ("emissiveMap",&mut m.maps.emissive_map),("bumpMap",&mut m.maps.bump_map),("normalMap",&mut m.maps.normal_map),("displacementMap",&mut m.maps.displacement_map),
+            ("specularMap",&mut m.maps.specular_map),("roughnessMap",&mut m.maps.roughness_map),("metalnessMap",&mut m.maps.metalness_map),("envMap",&mut m.maps.env_map),
+            ("gradientMap",&mut m.maps.gradient_map),("matcap",&mut m.maps.matcap),("clearcoatMap",&mut m.maps.clearcoat_map),("clearcoatRoughnessMap",&mut m.maps.clearcoat_roughness_map),
+            ("clearcoatNormalMap",&mut m.maps.clearcoat_normal_map),("transmissionMap",&mut m.maps.transmission_map),("thicknessMap",&mut m.maps.thickness_map),("sheenColorMap",&mut m.maps.sheen_color_map),
+            ("sheenRoughnessMap",&mut m.maps.sheen_roughness_map),("iridescenceMap",&mut m.maps.iridescence_map),("iridescenceThicknessMap",&mut m.maps.iridescence_thickness_map),
+            ("anisotropyMap",&mut m.maps.anisotropy_map),("specularIntensityMap",&mut m.maps.specular_intensity_map),("specularColorMap",&mut m.maps.specular_color_map),
+        ]{if let Some(id)=j.get(key){let id=id.string()?;*slot=Some(textures.get(id).cloned().ok_or(LoaderError::Malformed{line:0})?);}}
         if [m.roughness,m.metalness,m.opacity,m.clearcoat,m.clearcoat_roughness,m.options.alpha_test,m.ao_map_intensity].into_iter().any(|v|!(0.0..=1.0).contains(&v)){return Err(LoaderError::Malformed{line:0});}
         Ok(m)
     }
@@ -437,18 +472,23 @@ impl Loader for MaterialLoader{type Output=crate::MeshStandardMaterial;fn parse(
 pub struct ObjectLoader;
 impl ObjectLoader{
     pub fn new()->Self{Self}
-    pub fn parse(&self,bytes:&[u8])->Result<Scene,LoaderError>{
+    pub fn parse(&self,bytes:&[u8])->Result<Scene,LoaderError>{self.parse_with_textures(bytes,&BTreeMap::new())}
+    /// Caller-provided Texture values are already decoded/configured. The
+    /// serialized resource UUIDs must resolve; no image URI is opened.
+    pub fn parse_with_textures(&self,bytes:&[u8],textures:&BTreeMap<String,Arc<crate::Texture>>)->Result<Scene,LoaderError>{
         check_bytes(bytes)?;let doc=crate::json::parse(bytes)?;
-        for name in ["images","textures","animations","skeletons"]{if doc.get(name).is_some_and(|a|a.array().is_err()||a.array().is_ok_and(|v|!v.is_empty())){return Err(LoaderError::Unsupported{line:0});}}
+        for name in ["animations","skeletons"]{if doc.get(name).is_some_and(|a|a.array().is_err()||a.array().is_ok_and(|v|!v.is_empty())){return Err(LoaderError::Unsupported{line:0});}}
+        if let Some(entries)=doc.get("textures"){for record in entries.array()?{let id=required_json(record,"uuid")?.string()?;if !textures.contains_key(id){return Err(LoaderError::Malformed{line:0});}}}
+        if let Some(entries)=doc.get("images"){let _=entries.array()?;}
         let mut geometry=BTreeMap::new();let mut mats=BTreeMap::new();
         if let Some(geometries)=doc.get("geometries"){for g in geometries.array()?{
             let id=required_json(g,"uuid")?.string()?.to_owned();check_key(&id)?;
-            let value=BufferGeometryLoader::parse_value(g)?.to_legacy().map_err(|_|LoaderError::Unsupported{line:0})?;
+            let value=parse_geometry_record(g)?;
             if geometry.insert(id,value).is_some(){return Err(LoaderError::Malformed{line:0});}
         }}
         if let Some(materials)=doc.get("materials"){for m in materials.array()?{
             let id=required_json(m,"uuid")?.string()?.to_owned();check_key(&id)?;
-            if mats.insert(id,MaterialLoader::parse_value(m)?).is_some(){return Err(LoaderError::Malformed{line:0});}
+            if mats.insert(id,MaterialLoader::parse_value_with_textures(m,textures)?).is_some(){return Err(LoaderError::Malformed{line:0});}
         }}
         fn floats<const N:usize>(j:&crate::json::Json)->Result<[f32;N],LoaderError>{
             let a=j.array()?;if a.len()!=N{return Err(LoaderError::Malformed{line:0});}
@@ -456,13 +496,13 @@ impl ObjectLoader{
         }
         fn object(j:&crate::json::Json)->Result<crate::Object3D,LoaderError>{
             for key in j.object()?.keys(){
-                if !matches!(key.as_str(),"uuid"|"type"|"name"|"matrix"|"matrixAutoUpdate"|"visible"|"layers"|"castShadow"|"receiveShadow"|"renderOrder"|"up"|"userData"|"children"|"geometry"|"material"|"background"){return Err(LoaderError::Unsupported{line:0});}
+                if !matches!(key.as_str(),"uuid"|"type"|"name"|"matrix"|"matrixAutoUpdate"|"visible"|"layers"|"castShadow"|"receiveShadow"|"renderOrder"|"up"|"userData"|"children"|"geometry"|"material"|"background"|"environment"|"fog"|"morphTargetInfluences"|"morphTargetDictionary"|"fov"|"zoom"|"near"|"far"|"aspect"|"focus"|"filmGauge"|"filmOffset"|"view"|"left"|"right"|"top"|"bottom"|"color"|"intensity"|"groundColor"|"distance"|"decay"|"angle"|"penumbra"|"width"|"height"|"target"|"center"){return Err(LoaderError::Unsupported{line:0});}
             }
             let mut o=crate::Object3D::new();
             if let Some(n)=j.get("name"){o.name=n.string()?.to_owned();}
             if let Some(matrix)=j.get("matrix"){o.matrix=crate::Matrix4::from_array(floats(matrix)?);o.matrix_auto_update=false;}
             if let Some(visible)=j.get("visible"){o.visible=visible.boolean()?;}
-            if let Some(layers)=j.get("layers"){o.layers.mask=layers.uint()? as u32;}
+            if let Some(layers)=j.get("layers"){o.layers.mask=u32::try_from(layers.uint()?).map_err(|_|LoaderError::Malformed{line:0})?;}
             if let Some(c)=j.get("castShadow"){o.cast_shadow=c.boolean()?;}
             if let Some(c)=j.get("receiveShadow"){o.receive_shadow=c.boolean()?;}
             if let Some(order)=j.get("renderOrder"){
@@ -474,30 +514,161 @@ impl ObjectLoader{
             let e=o.matrix.elements;if e[3].abs()>1e-6||e[7].abs()>1e-6||e[11].abs()>1e-6||(e[15]-1.0).abs()>1e-6{return Err(LoaderError::Unsupported{line:0});}
             Ok(o)
         }
-        fn walk(j:&crate::json::Json,geometry:&BTreeMap<String,BufferGeometry>,mats:&BTreeMap<String,crate::MeshStandardMaterial>,depth:usize,budget:&mut usize)->Result<crate::Node,LoaderError>{
-            if depth>=128{return Err(LoaderError::Limit);}*budget=budget.checked_add(1).filter(|&n|n<=4_000_000).ok_or(LoaderError::Limit)?;
+        fn number(j:&crate::json::Json,key:&str,default:f32)->Result<f32,LoaderError>{
+            let n=j.get(key).map(|v|v.number()).transpose()?.unwrap_or(default as f64)as f32;
+            if !n.is_finite(){return Err(LoaderError::NonFinite{line:0});}Ok(n)
+        }
+        fn color(j:&crate::json::Json,key:&str,default:crate::Color)->Result<crate::Color,LoaderError>{
+            let Some(v)=j.get(key)else{return Ok(default);};let n=v.uint()?;
+            if n>0xffffff{return Err(LoaderError::Malformed{line:0});}Ok(crate::Color::hex(n as u32))
+        }
+        fn offset(j:&crate::json::Json)->Result<Option<crate::ViewOffset>,LoaderError>{
+            let Some(v)=j.get("view")else{return Ok(None);};
+            if v.get("enabled").map(|x|x.boolean()).transpose()?.unwrap_or(true)==false{return Ok(None);}
+            let read=|key|->Result<u32,LoaderError>{u32::try_from(required_json(v,key)?.uint()?).map_err(|_|LoaderError::Malformed{line:0})};
+            let out=crate::ViewOffset{full_width:read("fullWidth")?,full_height:read("fullHeight")?,offset_x:read("offsetX")?,offset_y:read("offsetY")?,width:read("width")?,height:read("height")?};
+            out.validate().map_err(|_|LoaderError::Malformed{line:0})?;Ok(Some(out))
+        }
+        fn material_list(j:&crate::json::Json,mats:&BTreeMap<String,crate::MeshStandardMaterial>)->Result<(Vec<crate::MeshStandardMaterial>,bool),LoaderError>{
+            let value=required_json(j,"material")?;
+            let find=|id:&str|mats.get(id).cloned().ok_or(LoaderError::Malformed{line:0});
+            if let Ok(id)=value.string(){return Ok((vec![find(id)?],false));}
+            let ids=value.array()?;if ids.is_empty()||ids.len()>4096{return Err(LoaderError::Malformed{line:0});}
+            Ok((ids.iter().map(|id|find(id.string()?)).collect::<Result<_,_>>()?,true))
+        }
+        fn charge(data:&crate::BufferGeometryData,budget:&mut usize)->Result<(),LoaderError>{
+            let mut count=data.index.as_ref().map_or(0,Vec::len);
+            for a in data.attributes.values().chain(data.morph_attributes.values().flatten()){
+                count=count.checked_add(a.count().checked_mul(a.item_size()).ok_or(LoaderError::Limit)?).ok_or(LoaderError::Limit)?;
+            }
+            *budget=budget.checked_add(count).filter(|&n|n<=16_777_216).ok_or(LoaderError::Limit)?;Ok(())
+        }
+        fn indexed_positions(data:&crate::BufferGeometryData,budget:&mut usize)->Result<(Vec<Vector3>,Vec<u32>),LoaderError>{
+            charge(data,budget)?;
+            if !data.groups.is_empty()||!data.morph_attributes.is_empty(){return Err(LoaderError::Unsupported{line:0});}
+            let a=data.attributes.get("position").ok_or(LoaderError::Malformed{line:0})?;
+            let mut points=Vec::with_capacity(a.count());
+            for i in 0..a.count(){points.push(Vector3::from_buffer_attribute(a,i).map_err(|_|LoaderError::Malformed{line:0})?);}
+            let all=data.index.clone().unwrap_or_else(||(0..points.len()as u32).collect());
+            let start=data.draw_range.start;let end=start.checked_add(data.draw_range.count.unwrap_or(all.len().saturating_sub(start))).ok_or(LoaderError::Limit)?;
+            let index=all.get(start..end).ok_or(LoaderError::Malformed{line:0})?.to_vec();Ok((points,index))
+        }
+        // Collect UUID world positions for light target references. This reads
+        // only the authored local JSON hierarchy; no external lookup.
+        fn targets(j:&crate::json::Json,parent:crate::Matrix4,depth:usize,map:&mut BTreeMap<String,Vector3>)->Result<(),LoaderError>{
+            if depth>=128||map.len()>100_000{return Err(LoaderError::Limit);}
+            let o=object(j)?;let world=parent.multiplied(o.local_matrix().map_err(|_|LoaderError::Malformed{line:0})?);
+            if let Some(id)=j.get("uuid"){let id=id.string()?;check_key(id)?;let point=world.transform_point(Vector3::ZERO).map_err(|_|LoaderError::Malformed{line:0})?;
+                if map.insert(id.to_owned(),point).is_some(){return Err(LoaderError::Malformed{line:0});}}
+            if let Some(children)=j.get("children"){for child in children.array()?{targets(child,world,depth+1,map)?;}}
+            Ok(())
+        }
+        fn walk(j:&crate::json::Json,geometry:&BTreeMap<String,crate::BufferGeometryData>,mats:&BTreeMap<String,crate::MeshStandardMaterial>,depth:usize,budget:&mut usize,parent:crate::Matrix4,target_positions:&BTreeMap<String,Vector3>)->Result<crate::Node,LoaderError>{
+            if depth>=128{return Err(LoaderError::Limit);}*budget=budget.checked_add(1).filter(|&n|n<=16_777_216).ok_or(LoaderError::Limit)?;
             let kind=required_json(j,"type")?.string()?;
-            let o=object(j)?;let children=j.get("children").map(|x|x.array()).transpose()?.unwrap_or(&[]);
-            let mut group=crate::Group::new();group.object=o.clone();
-            match kind{
+            let o=object(j)?;let world=parent.multiplied(o.local_matrix().map_err(|_|LoaderError::Malformed{line:0})?);
+            let children=j.get("children").map(|x|x.array()).transpose()?.unwrap_or(&[]);
+            let drawable:Option<crate::Node>=match kind{
                 "Mesh"=>{
                     let g=geometry.get(required_json(j,"geometry")?.string()?).ok_or(LoaderError::Malformed{line:0})?;
-                    let m=mats.get(required_json(j,"material")?.string()?).ok_or(LoaderError::Malformed{line:0})?;
-                    *budget=budget.checked_add(g.positions.len()).filter(|&n|n<=4_000_000).ok_or(LoaderError::Limit)?;
-                    let mut mesh=crate::Mesh::new(g.clone(),m.clone());
-                    if children.is_empty(){mesh.object=o;return Ok(mesh.into());}
-                    group.add(mesh);
+                    charge(g,budget)?;
+                    let (materials,multi)=material_list(j,mats)?;
+                    let mut data=g.clone();
+                    if !multi{data.groups.clear();}
+                    if multi&&data.groups.is_empty(){return Err(LoaderError::Malformed{line:0});}
+                    if !multi&&j.get("morphTargetInfluences").is_none()&&j.get("morphTargetDictionary").is_none(){
+                        if let Ok(g)=data.to_legacy(){Some(crate::Mesh::new(g,materials[0].clone()).into())}
+                        else{Some(crate::TypedMesh::new(data,materials).map_err(|_|LoaderError::Malformed{line:0})?.into())}
+                    }else{
+                        let mut mesh=crate::TypedMesh::new(data,materials).map_err(|_|LoaderError::Malformed{line:0})?;
+                        if let Some(weights)=j.get("morphTargetInfluences"){
+                            let values=weights.array()?.iter().map(|v|Ok::<_,LoaderError>(v.number()? as f32)).collect::<Result<Vec<_>,_>>()?;
+                            mesh.set_morph_weights(&values).map_err(|_|LoaderError::Malformed{line:0})?;
+                        }
+                        if let Some(names)=j.get("morphTargetDictionary"){
+                            let mut names_out=mesh.morph_target_names.clone();let mut occupied=std::collections::BTreeSet::new();
+                            for(name,index)in names.object()?{let index=index.uint()?;if !occupied.insert(index){return Err(LoaderError::Malformed{line:0});}*names_out.get_mut(index).ok_or(LoaderError::Malformed{line:0})?=name.clone();}
+                            mesh.set_morph_target_names(&names_out).map_err(|_|LoaderError::Malformed{line:0})?;
+                        }
+                        Some(mesh.into())
+                    }
                 }
-                "Scene"|"Group"|"Object3D"=>{},
+                "Line"|"LineLoop"|"LineSegments"|"Points"=>{
+                    let g=geometry.get(required_json(j,"geometry")?.string()?).ok_or(LoaderError::Malformed{line:0})?;
+                    let(materials,multi)=material_list(j,mats)?;if multi{return Err(LoaderError::Unsupported{line:0});}
+                    let mat=materials.into_iter().next().ok_or(LoaderError::Malformed{line:0})?;
+                    let(points,index)=indexed_positions(g,budget)?;
+                    if kind=="Points"{
+                        if g.attributes.keys().any(|key|!matches!(key.as_str(),"position"|"color")){return Err(LoaderError::Unsupported{line:0});}
+                        let colors=if let Some(c)=g.attributes.get("color"){
+                            if c.item_size()!=3{return Err(LoaderError::Unsupported{line:0});}
+                            index.iter().map(|&i|crate::Color::from_buffer_attribute(c,i as usize).map_err(|_|LoaderError::Malformed{line:0})).collect::<Result<Vec<_>,_>>()?
+                        }else{Vec::new()};
+                        Some(crate::Points::new(crate::PointsGeometry{positions:index.iter().map(|&i|points[i as usize]).collect(),colors},mat).map_err(|_|LoaderError::Malformed{line:0})?.into())
+                    }else{
+                        if g.attributes.keys().any(|key|key!="position"){return Err(LoaderError::Unsupported{line:0});}
+                        match kind{
+                            "LineSegments"=>Some(crate::LineSegments::new(crate::LineGeometry{positions:points,indices:index},mat).map_err(|_|LoaderError::Malformed{line:0})?.into()),
+                            "Line"=>Some(crate::Line::new(index.iter().map(|&i|points[i as usize]).collect(),mat).map_err(|_|LoaderError::Malformed{line:0})?.into()),
+                            _=>Some(crate::LineLoop::new(index.iter().map(|&i|points[i as usize]).collect(),mat).map_err(|_|LoaderError::Malformed{line:0})?.into()),
+                        }
+                    }
+                }
+                "Sprite"=>{
+                    let(materials,multi)=material_list(j,mats)?;if multi{return Err(LoaderError::Unsupported{line:0});}
+                    let mut sprite=crate::Sprite::new(materials.into_iter().next().ok_or(LoaderError::Malformed{line:0})?);
+                    if let Some(center)=j.get("center"){let[x,y]=floats(center)?;sprite.center=Vector2::new(x,y);}
+                    Some(sprite.into())
+                }
+                "PerspectiveCamera"=>{
+                    let mut camera=crate::PerspectiveCamera::try_new(number(j,"fov",50.0)?,number(j,"aspect",1.0)?,number(j,"near",0.1)?,number(j,"far",2000.0)?).map_err(|_|LoaderError::Malformed{line:0})?;
+                    camera.zoom=number(j,"zoom",1.0)?;camera.focus=number(j,"focus",10.0)?;camera.film_gauge=number(j,"filmGauge",35.0)?;camera.film_offset=number(j,"filmOffset",0.0)?;camera.view=offset(j)?;
+                    camera.update_projection_matrix().map_err(|_|LoaderError::Malformed{line:0})?;Some(camera.into())
+                }
+                "OrthographicCamera"=>{
+                    let mut camera=crate::OrthographicCamera::try_new(number(j,"left",-1.0)?,number(j,"right",1.0)?,number(j,"top",1.0)?,number(j,"bottom",-1.0)?,number(j,"near",0.1)?,number(j,"far",2000.0)?).map_err(|_|LoaderError::Malformed{line:0})?;
+                    camera.zoom=number(j,"zoom",1.0)?;camera.view=offset(j)?;camera.update_projection_matrix().map_err(|_|LoaderError::Malformed{line:0})?;Some(camera.into())
+                }
+                "AmbientLight"|"DirectionalLight"|"HemisphereLight"|"PointLight"|"SpotLight"|"RectAreaLight"=>{
+                    let light_kind=match kind{"AmbientLight"=>crate::LightKind::Ambient,"DirectionalLight"=>crate::LightKind::Directional,"HemisphereLight"=>crate::LightKind::Hemisphere,"PointLight"=>crate::LightKind::Point,"SpotLight"=>crate::LightKind::Spot,_=>crate::LightKind::RectArea};
+                    let mut light=crate::Light::new(light_kind,color(j,"color",crate::Color::WHITE)?,number(j,"intensity",1.0)?);
+                    light.ground_color=color(j,"groundColor",crate::Color::BLACK)?;light.distance=number(j,"distance",0.0)?;light.decay=number(j,"decay",2.0)?;light.angle=number(j,"angle",std::f32::consts::FRAC_PI_3)?;light.penumbra=number(j,"penumbra",0.0)?;
+                    light.area_size=Vector2::new(number(j,"width",10.0)?,number(j,"height",10.0)?);light.cast_shadow=o.cast_shadow;
+                    if let Some(target)=j.get("target"){let point=target_positions.get(target.string()?).ok_or(LoaderError::Malformed{line:0})?;
+                        light.target=parent.inverted().and_then(|m|m.transform_point(*point)).map_err(|_|LoaderError::Malformed{line:0})?;}
+                    if light.intensity<0.0||light.distance<0.0||light.decay<0.0||light.angle<=0.0||!(0.0..=1.0).contains(&light.penumbra)||light.area_size.x<=0.0||light.area_size.y<=0.0{return Err(LoaderError::Malformed{line:0});}
+                    Some(crate::Node::Light(light))
+                }
+                "Scene"|"Group"|"Object3D"=>None,
                 _=>return Err(LoaderError::Unsupported{line:0}),
+            };
+            if let Some(mut node)=drawable{
+                if children.is_empty(){*node.object_mut()=o;return Ok(node);}
+                // A transform group retains the drawable and original children
+                // with identity-local drawable; camera/light-specific target
+                // references involving children are not silently rebased.
+                if matches!(&node,crate::Node::Camera(_)|crate::Node::Light(_)){return Err(LoaderError::Unsupported{line:0});}
+                let mut group=crate::Group::new();group.object=o.clone();node.object_mut().name=o.name.clone();group.add(node);
+                for child in children{group.add(walk(child,geometry,mats,depth+1,budget,world,target_positions)?);}return Ok(group.into());
             }
-            for child in children{group.add(walk(child,geometry,mats,depth+1,budget)?);}
-            Ok(group.into())
+            let mut group=crate::Group::new();group.object=o;for child in children{group.add(walk(child,geometry,mats,depth+1,budget,world,target_positions)?);}Ok(group.into())
         }
         let root=required_json(&doc,"object")?;let mut scene=Scene::new();
-        if let Some(background)=root.get("background"){let color=background.uint()?;if color>0xffffff{return Err(LoaderError::Malformed{line:0});}scene.background=Some(crate::Color::hex(color as u32));}
-        if root.get("environment").is_some()||root.get("fog").is_some(){return Err(LoaderError::Unsupported{line:0});}
-        let mut budget=0;scene.add(walk(root,&geometry,&mats,0,&mut budget)?);Ok(scene)
+        if let Some(background)=root.get("background"){
+            if let Ok(color)=background.uint(){if color>0xffffff{return Err(LoaderError::Malformed{line:0});}scene.background=Some(crate::Color::hex(color as u32));}
+            else{scene.background_texture=Some(textures.get(background.string()?).cloned().ok_or(LoaderError::Malformed{line:0})?);}
+        }
+        if let Some(environment)=root.get("environment"){scene.environment=Some(textures.get(environment.string()?).cloned().ok_or(LoaderError::Malformed{line:0})?);}
+        if let Some(fog)=root.get("fog"){
+            let c=color(fog,"color",crate::Color::WHITE)?;
+            scene.fog=Some(match required_json(fog,"type")?.string()?{
+                "Fog"=>crate::FogMode::Linear(crate::Fog::new(c,number(fog,"near",1.0)?,number(fog,"far",1000.0)?)),
+                "FogExp2"=>crate::FogMode::Exponential(crate::FogExp2::new(c,number(fog,"density",0.00025)?)),
+                _=>return Err(LoaderError::Unsupported{line:0}),
+            });
+        }
+        let mut target_positions=BTreeMap::new();targets(root,crate::Matrix4::new(),0,&mut target_positions)?;
+        let mut budget=0;scene.add(walk(root,&geometry,&mats,0,&mut budget,crate::Matrix4::new(),&target_positions)?);Ok(scene)
     }
 }
 impl Loader for ObjectLoader{type Output=Scene;fn parse(&self,bytes:&[u8])->Result<Self::Output,LoaderError>{ObjectLoader::parse(self,bytes)}}
@@ -606,5 +777,198 @@ impl CubeTextureLoader{
         for face in faces{let image=loader.parse_png(face)?;total=total.checked_add(image.width as usize*image.height as usize*image.format.channels()).filter(|&n|n<=MAX_BYTES).ok_or(LoaderError::Limit)?;data.push(image);}
         let faces:[crate::TextureImage;6]=data.try_into().map_err(|_|LoaderError::Malformed{line:0})?;
         let mut t=crate::CubeTexture::new(faces).map_err(|_|LoaderError::Malformed{line:0})?;t.color_space=self.color_space;Ok(t)
+    }
+}
+
+// Native Three.js r188 constructor records. Parameters are top-level camelCase
+// fields, as consumed by ObjectLoader.parseGeometries and each class's fromJSON.
+// Reference: ef8cc6431ec0caea30aa9326dcf5d55d83f77391 src/loaders/ObjectLoader.js,
+// src/geometries/{Box,Plane,Sphere,Circle,Ring,Cylinder,Cone,Torus,Capsule,
+// Tetrahedron,Octahedron,Icosahedron,Dodecahedron,TorusKnot,Lathe,Polyhedron}Geometry.js.
+// Reconstruct with the crate's existing bounded constructors; this is not
+// bit-identical to JavaScript tessellation, especially seams and UV conventions.
+
+fn record_attribute_error(error:crate::AttributeError)->LoaderError{
+    match error{
+        crate::AttributeError::Limit=>LoaderError::Limit,
+        crate::AttributeError::Geometry(e)=>LoaderError::Geometry(e),
+        crate::AttributeError::UnsupportedLegacy=>LoaderError::Unsupported{line:0},
+        _=>LoaderError::Malformed{line:0},
+    }
+}
+fn record_f32(value:&crate::json::Json)->Result<f32,LoaderError>{
+    let n=value.number()? as f32;
+    if !n.is_finite(){return Err(LoaderError::NonFinite{line:0})}Ok(n)
+}
+fn record_typed(geometry:impl Into<crate::BufferGeometry>)->Result<crate::BufferGeometryData,LoaderError>{
+    use crate::{BufferGeometry,BufferGeometryData,BufferAttribute};
+    let g=geometry.into();g.validate()?;
+    let BufferGeometry{positions,normals,uvs,colors,indices}=g;
+    let mut out=BufferGeometryData::new();
+    let a=BufferAttribute::new(positions.into_iter().flat_map(|v|[v.x,v.y,v.z]).collect(),3,false).map_err(record_attribute_error)?;
+    out.set_attribute("position",a).map_err(record_attribute_error)?;
+    if !normals.is_empty(){
+        let a=BufferAttribute::new(normals.into_iter().flat_map(|v|[v.x,v.y,v.z]).collect(),3,false).map_err(record_attribute_error)?;
+        out.set_attribute("normal",a).map_err(record_attribute_error)?;
+    }
+    if !uvs.is_empty(){
+        let a=BufferAttribute::new(uvs.into_iter().flat_map(|v|[v.x,v.y]).collect(),2,false).map_err(record_attribute_error)?;
+        out.set_attribute("uv",a).map_err(record_attribute_error)?;
+    }
+    if !colors.is_empty(){
+        let a=BufferAttribute::new(colors.into_iter().flat_map(|v|v.to_array()).collect(),3,false).map_err(record_attribute_error)?;
+        out.set_attribute("color",a).map_err(record_attribute_error)?;
+    }
+    out.set_index(Some(indices)).map_err(record_attribute_error)?;
+    out.validate().map_err(record_attribute_error)?;Ok(out)
+}
+fn record_fields(j:&crate::json::Json,fields:&[&str])->Result<(),LoaderError>{
+    for key in j.object()?.keys(){
+        if !matches!(key.as_str(),"type"|"metadata"|"uuid"|"name"|"userData")&&!fields.contains(&key.as_str()){
+            return Err(LoaderError::Unsupported{line:0})
+        }
+    }
+    // These fields describe record identity, not geometry parameters. The
+    // containing ObjectLoader is responsible for UUID lookup and naming.
+    if let Some(value)=j.get("uuid"){value.string()?;}
+    if let Some(value)=j.get("name"){value.string()?;}
+    if let Some(value)=j.get("metadata"){value.object()?;}
+    // BufferGeometryData has no arbitrary userData channel. Refuse dropping it.
+    if let Some(value)=j.get("userData"){if !value.object()?.is_empty(){return Err(LoaderError::Unsupported{line:0})}}
+    Ok(())
+}
+fn record_lathe_points(j:&crate::json::Json)->Result<Vec<crate::Vector2>,LoaderError>{
+    let Some(value)=j.get("points") else{
+        return Ok(vec![crate::Vector2::new(0.0,-0.5),crate::Vector2::new(0.5,0.0),crate::Vector2::new(0.0,0.5)])
+    };
+    let points=value.array()?;
+    if points.len()>1_000_000{return Err(LoaderError::Limit)}
+    points.iter().map(|p|{
+        if p.object()?.len()!=2{return Err(LoaderError::Malformed{line:0})}
+        Ok(crate::Vector2::new(record_f32(required_json(p,"x")?)?,record_f32(required_json(p,"y")?)?))
+    }).collect()
+}
+fn record_polyhedron(j:&crate::json::Json)->Result<(Vec<crate::Vector3>,Vec<u32>),LoaderError>{
+    // Native defaults are empty arrays, which cannot produce the crate's
+    // supported closed polyhedron. Require authored data rather than a fallback.
+    let vertices=required_json(j,"vertices")?.array()?;
+    let indices=required_json(j,"indices")?.array()?;
+    if vertices.len()>3_000_000||indices.len()>1_000_000{return Err(LoaderError::Limit)}
+    if vertices.is_empty()||indices.is_empty()||vertices.len()%3!=0||indices.len()%3!=0{
+        return Err(LoaderError::Malformed{line:0})
+    }
+    let points=vertices.chunks_exact(3).map(|p|{
+        Ok(crate::Vector3::new(record_f32(&p[0])?,record_f32(&p[1])?,record_f32(&p[2])?))
+    }).collect::<Result<Vec<_>,LoaderError>>()?;
+    let indices=indices.iter().map(|i|u32::try_from(i.uint()?).map_err(|_|LoaderError::Malformed{line:0})).collect::<Result<Vec<_>,LoaderError>>()?;
+    Ok((points,indices))
+}
+
+/// Parse a single native Three.js ordinary primitive geometry record or a raw
+/// BufferGeometry record. Defaults are r188 constructor defaults; Rust integer
+/// segment/detail parameters are checked, not floored. Unknown classes and
+/// unsupported parameters fail instead of silently substituting a primitive.
+pub(crate) fn parse_geometry_record(j:&crate::json::Json)->Result<crate::BufferGeometryData,crate::LoaderError>{
+    use crate::{
+        BoxGeometry,PlaneGeometry,SphereGeometry,CircleGeometry,RingGeometry,CylinderGeometry,
+        TorusGeometry,CapsuleGeometry,TetrahedronGeometry,OctahedronGeometry,IcosahedronGeometry,
+        DodecahedronGeometry,TorusKnotGeometry,LatheGeometry,PolyhedronGeometry,
+    };
+    use std::f32::consts::{PI,TAU};
+    let kind=required_json(j,"type")?.string()?;
+    let num=|name:&str,def:f32|->Result<f32,LoaderError>{j.get(name).map(record_f32).transpose().map(|n|n.unwrap_or(def))};
+    let integer=|name:&str,def:usize|->Result<usize,LoaderError>{Ok(j.get(name).map(|n|n.uint()).transpose()?.unwrap_or(def))};
+    let boolean=|name:&str,def:bool|->Result<bool,LoaderError>{Ok(j.get(name).map(|n|n.boolean()).transpose()?.unwrap_or(def))};
+    match kind{
+        "BufferGeometry"=>{
+            // Current raw loader still performs its attribute/index/group and
+            // unsupported interleaved/indirect checks. Native constructor
+            // records cannot sneak a raw data payload into a different class.
+            record_fields(j,&["data","attributes","index","groups","morphAttributes","morphTargetsRelative","drawRange"])?;
+            BufferGeometryLoader::parse_value(j)
+        }
+        "BoxGeometry"=>{
+            record_fields(j,&["width","height","depth","widthSegments","heightSegments","depthSegments"])?;
+            BoxGeometry::with_segments_grouped(num("width",1.0)?,num("height",1.0)?,num("depth",1.0)?,
+                integer("widthSegments",1)?,integer("heightSegments",1)?,integer("depthSegments",1)?)
+                .map_err(record_attribute_error)
+        }
+        "PlaneGeometry"=>{
+            record_fields(j,&["width","height","widthSegments","heightSegments"])?;
+            record_typed(PlaneGeometry::with_segments(num("width",1.0)?,num("height",1.0)?,
+                integer("widthSegments",1)?,integer("heightSegments",1)?)?)
+        }
+        "SphereGeometry"=>{
+            record_fields(j,&["radius","widthSegments","heightSegments","phiStart","phiLength","thetaStart","thetaLength"])?;
+            record_typed(SphereGeometry::with_angles(num("radius",1.0)?,integer("widthSegments",32)?,integer("heightSegments",16)?,
+                num("phiStart",0.0)?,num("phiLength",TAU)?,num("thetaStart",0.0)?,num("thetaLength",PI)?)?)
+        }
+        "CircleGeometry"=>{
+            record_fields(j,&["radius","segments","thetaStart","thetaLength"])?;
+            record_typed(CircleGeometry::with_angles(num("radius",1.0)?,integer("segments",32)?,
+                num("thetaStart",0.0)?,num("thetaLength",TAU)?)?)
+        }
+        "RingGeometry"=>{
+            record_fields(j,&["innerRadius","outerRadius","thetaSegments","phiSegments","thetaStart","thetaLength"])?;
+            record_typed(RingGeometry::with_angles(num("innerRadius",0.5)?,num("outerRadius",1.0)?,
+                integer("thetaSegments",32)?,integer("phiSegments",1)?,num("thetaStart",0.0)?,num("thetaLength",TAU)?)?)
+        }
+        "CylinderGeometry"=>{
+            record_fields(j,&["radiusTop","radiusBottom","height","radialSegments","heightSegments","openEnded","thetaStart","thetaLength"])?;
+            CylinderGeometry::with_angles_grouped(num("radiusTop",1.0)?,num("radiusBottom",1.0)?,num("height",1.0)?,
+                integer("radialSegments",32)?,integer("heightSegments",1)?,boolean("openEnded",false)?,
+                num("thetaStart",0.0)?,num("thetaLength",TAU)?).map_err(record_attribute_error)
+        }
+        "ConeGeometry"=>{
+            record_fields(j,&["radius","height","radialSegments","heightSegments","openEnded","thetaStart","thetaLength"])?;
+            // Cone's native constructor delegates to the cylinder with top radius 0.
+            // Preserve side slot 0 and bottom slot 2; slot 1 is absent.
+            CylinderGeometry::with_angles_grouped(0.0,num("radius",1.0)?,num("height",1.0)?,
+                integer("radialSegments",32)?,integer("heightSegments",1)?,boolean("openEnded",false)?,
+                num("thetaStart",0.0)?,num("thetaLength",TAU)?).map_err(record_attribute_error)
+        }
+        "TorusGeometry"=>{
+            record_fields(j,&["radius","tube","radialSegments","tubularSegments","arc","thetaStart","thetaLength"])?;
+            record_typed(TorusGeometry::with_angles(num("radius",1.0)?,num("tube",0.4)?,integer("radialSegments",12)?,
+                integer("tubularSegments",48)?,num("arc",TAU)?,num("thetaStart",0.0)?,num("thetaLength",TAU)?)?)
+        }
+        "CapsuleGeometry"=>{
+            // r188 renamed the straight section parameter height, not total tip-to-tip length.
+            record_fields(j,&["radius","height","capSegments","radialSegments","heightSegments"])?;
+            record_typed(CapsuleGeometry::with_height_segments(num("radius",1.0)?,num("height",1.0)?,
+                integer("capSegments",4)?,integer("radialSegments",8)?,integer("heightSegments",1)?)?)
+        }
+        "TetrahedronGeometry"=>{
+            record_fields(j,&["radius","detail"])?;
+            record_typed(TetrahedronGeometry::with_three_detail(num("radius",1.0)?,integer("detail",0)?)?)
+        }
+        "OctahedronGeometry"=>{
+            record_fields(j,&["radius","detail"])?;
+            record_typed(OctahedronGeometry::with_three_detail(num("radius",1.0)?,integer("detail",0)?)?)
+        }
+        "IcosahedronGeometry"=>{
+            record_fields(j,&["radius","detail"])?;
+            record_typed(IcosahedronGeometry::with_three_detail(num("radius",1.0)?,integer("detail",0)?)?)
+        }
+        "DodecahedronGeometry"=>{
+            record_fields(j,&["radius","detail"])?;
+            record_typed(DodecahedronGeometry::with_three_detail(num("radius",1.0)?,integer("detail",0)?)?)
+        }
+        "TorusKnotGeometry"=>{
+            record_fields(j,&["radius","tube","tubularSegments","radialSegments","p","q"])?;
+            record_typed(TorusKnotGeometry::try_new(num("radius",1.0)?,num("tube",0.4)?,
+                integer("tubularSegments",64)?,integer("radialSegments",8)?,integer("p",2)?,integer("q",3)?)?)
+        }
+        "LatheGeometry"=>{
+            record_fields(j,&["points","segments","phiStart","phiLength"])?;
+            let points=record_lathe_points(j)?;
+            record_typed(LatheGeometry::try_new(&points,integer("segments",12)?,num("phiStart",0.0)?,num("phiLength",TAU)?)?)
+        }
+        "PolyhedronGeometry"=>{
+            record_fields(j,&["vertices","indices","radius","detail"])?;
+            let (vertices,indices)=record_polyhedron(j)?;
+            record_typed(PolyhedronGeometry::try_new(&vertices,&indices,num("radius",1.0)?,integer("detail",0)?)?)
+        }
+        _=>Err(LoaderError::Unsupported{line:0}),
     }
 }
