@@ -1,7 +1,7 @@
 //! Two compatible material pipelines in one ordinary native color pass.
 use lutinrs_gpu::{Backend, Extent2d, BufferDescriptor, BufferUsage, TextureDescriptor, TextureFormat, TextureUsage,
     api::{ColorTargetState, CullMode, DrawRange, FrontFace, DepthState, CompareFunction, StencilState, StencilFace, StencilOperation, PrimitiveTopology, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode},
-    native_device::{NativeDevice, DrawRequest, DepthTarget, PipelineDraw, VertexBufferBinding},
+    native_device::{NativeDevice, DrawRequest, DepthTarget, IndirectDrawArguments, PipelineDraw, PipelineIndirectDraw, VertexBufferBinding},
     render_plan::GraphRenderDescriptor, shader::{Float4, Graph}};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend = if cfg!(any(target_os = "macos", target_os = "ios")) { Backend::Metal } else { Backend::Vulkan };
@@ -48,10 +48,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let request = DrawRequest { vertex_buffers: &bindings, index: None, range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 1 }, base_vertex: 0,
         stencil_reference: None, blend_constant: None, bindings: &[], depth: depth.as_ref().map(|texture| DepthTarget { texture, mip: 0, clear: 1.0, stencil_clear: 0 }), second_color: None, additional_colors: &[], resolve: multisample.as_ref().map(|_| (&target, 0)), viewport: None, scissor: None };
     if preserve { device.draw_graph(&initial_pipeline, &target, 0, request, [0.0,0.0,1.0,1.0])?; }
-    device.draw_graph_sequence(multisample.as_ref().unwrap_or(&target), 0, &[
-        PipelineDraw { pipeline: &green_pipeline, request },
-        PipelineDraw { pipeline: &red_pipeline, request: DrawRequest { range: if with_stencil { DrawRange { first: 0, count: 6 } } else { DrawRange { first: 3, count: 3 } }, ..request } },
-    ], [0.0,0.0,0.0,1.0])?;
+    let second = DrawRequest { range: if with_stencil { DrawRange { first: 0,count:6 } } else { DrawRange { first:3,count:3 } },..request };
+    if std::env::args().any(|arg| arg == "--indirect") {
+        let args = |request:DrawRequest<'_>| IndirectDrawArguments { range:request.range,instances:request.instances,base_vertex:request.base_vertex };
+        let left = device.create_indirect_draws(&[args(request),args(request)],false)?;
+        let right = device.create_indirect_draws(&[args(second),args(second)],false)?;
+        device.draw_graph_indirect_sequence(multisample.as_ref().unwrap_or(&target),0,&[
+            PipelineIndirectDraw { pipeline:&green_pipeline,request,arguments:&left },
+            PipelineIndirectDraw { pipeline:&red_pipeline,request:second,arguments:&right },
+        ],[0.0,0.0,0.0,1.0])?;
+    } else {
+        device.draw_graph_sequence(multisample.as_ref().unwrap_or(&target), 0, &[
+            PipelineDraw { pipeline: &green_pipeline, request },
+            PipelineDraw { pipeline: &red_pipeline, request:second },
+        ], [0.0,0.0,0.0,1.0])?;
+    }
     let mut pixels = [0u8;512];
     device.read_texture(&target, 0, &mut pixels)?;
     let pixels = pixels.as_chunks::<4>().0;

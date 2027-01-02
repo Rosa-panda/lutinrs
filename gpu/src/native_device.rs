@@ -233,6 +233,10 @@ pub struct DrawSpan<'a> {
 #[derive(Clone, Copy)]
 pub struct PipelineDraw<'a> { pub pipeline: &'a NativeRenderPipeline, pub request: DrawRequest<'a> }
 
+/// One material pipeline and its sealed ordinary indirect draw arguments.
+#[derive(Clone, Copy)]
+pub struct PipelineIndirectDraw<'a> { pub pipeline: &'a NativeRenderPipeline, pub request: DrawRequest<'a>, pub arguments: &'a NativeIndirectDraws }
+
 #[derive(Clone, Copy)]
 pub struct DrawGeometry<'a> {
     pub vertex_buffers: &'a [VertexBufferBinding<'a>],
@@ -1796,7 +1800,7 @@ impl NativeDevice {
     /// be initialized; every attachment and mip must match. Each material and geometry
     /// may differ; all are validated before beginning the native pass.
     pub fn draw_graph_sequence(&self, target: &NativeTexture, mip: u32, draws: &[PipelineDraw<'_>], clear: [f32;4]) -> Result<(), GpuError> {
-        self.draw_graph_sequence_inner(target,mip,draws,clear,false)
+        self.draw_graph_sequence_inner(target,mip,draws,clear,false,None)
     }
 
     /// Render 1..64 compatible depth-only pipelines in one native pass.
@@ -1806,10 +1810,20 @@ impl NativeDevice {
             return Err(GpuError::InvalidDescriptor("depth sequence requires compatible depth-only pipelines without extra attachment requests"));
         }
         let prepared: Vec<_> = draws.iter().map(|draw| PipelineDraw { pipeline:draw.pipeline,request:DrawRequest { depth:Some(depth),..draw.request } }).collect();
-        self.draw_graph_sequence_inner(depth.texture,depth.mip,&prepared,[depth.clear,0.0,0.0,0.0],true)
+        self.draw_graph_sequence_inner(depth.texture,depth.mip,&prepared,[depth.clear,0.0,0.0,0.0],true,None)
     }
 
-    fn draw_graph_sequence_inner(&self,target:&NativeTexture,mip:u32,draws:&[PipelineDraw<'_>],clear:[f32;4],depth_only:bool) -> Result<(),GpuError> {
+    /// Native indirect material groups in one ordinary offscreen color pass.
+    /// At most 64 groups and 4096 total immutable typed packets.
+    pub fn draw_graph_indirect_sequence(&self,target:&NativeTexture,mip:u32,draws:&[PipelineIndirectDraw<'_>],clear:[f32;4]) -> Result<(),GpuError> {
+        if draws.is_empty() || draws.len()>64 || draws.iter().map(|draw| draw.arguments.commands.len()).sum::<usize>()>4096 { return Err(GpuError::InvalidDescriptor("indirect sequence group or packet limit")); }
+        let mut direct = Vec::with_capacity(draws.len());
+        let mut arguments = Vec::with_capacity(draws.len());
+        for draw in draws { let (request, spans)=self.indirect_request(draw.request,draw.arguments)?; direct.push(PipelineDraw { pipeline:draw.pipeline,request }); arguments.push((draw.arguments,spans)); }
+        self.draw_graph_sequence_inner(target,mip,&direct,clear,false,Some(&arguments))
+    }
+
+    fn draw_graph_sequence_inner<'a>(&self,target:&NativeTexture,mip:u32,draws:&[PipelineDraw<'a>],clear:[f32;4],depth_only:bool,indirects:Option<&[(&NativeIndirectDraws,Vec<DrawSpan<'a>>)]>) -> Result<(),GpuError> {
         if draws.is_empty() || draws.len() > 64 { return Err(GpuError::InvalidDescriptor("graph sequence requires 1..64 draws")); }
         let first_request = draws[0].request;
         let first_resolve = draws[0].request.resolve;
@@ -1819,11 +1833,11 @@ impl NativeDevice {
         let first_depth = draws[0].request.depth;
         let uses_stencil = draws[0].pipeline.plan.stencil().is_some();
         let mut areas = Vec::with_capacity(draws.len());
-        for draw in draws {
+        for (number,draw) in draws.iter().enumerate() {
             let plan = &draw.pipeline.plan;
             let request = draw.request;
             if plan.is_depth_only() != depth_only || plan.preserve_color() != preserve_color || plan.preserve_depth() != preserve_depth || plan.samples() != samples || plan.stencil().is_some() != uses_stencil
-                || request.stencil_reference.is_some() && !uses_stencil || request.blend_constant.is_some_and(|constant| constant.iter().any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))) {
+                || request.stencil_reference.is_some() && !uses_stencil || request.blend_constant.is_some_and(|constant| depth_only || constant.iter().any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))) {
                 return Err(GpuError::InvalidDescriptor("graph sequence requires compatible color pipelines with matching attachment load actions"));
             }
             let first_colors = first_request.second_color.iter().chain(first_request.additional_colors);
@@ -1846,14 +1860,16 @@ impl NativeDevice {
                 _ => false,
             };
             if !shared_depth { return Err(GpuError::InvalidDescriptor("graph sequence requires a matching shared depth/stencil attachment")); }
-            let (extent, _) = self.validate_draw(draw.pipeline, target, mip, request, &[], clear)?;
+            let additional = indirects.map_or(&[][..],|groups| groups[number].1.as_slice());
+            let (extent, _) = self.validate_draw(draw.pipeline, target, mip, request, additional, clear)?;
+            for span in additional { self.validate_geometry(draw.pipeline, DrawRequest { range:span.range,instances:span.instances,base_vertex:span.base_vertex,..request })?; }
             let (viewport, scissor) = crate::render_plan::validate_draw_area(extent, request.viewport, request.scissor)?;
             areas.push((extent, viewport, scissor));
         }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
         {
             let mut prepared = Vec::with_capacity(draws.len());
-            for (draw, (extent, viewport, scissor)) in draws.iter().zip(areas) {
+            for (number,(draw, (extent, viewport, scissor))) in draws.iter().zip(areas).enumerate() {
                 use crate::render_plan::{PreparedBinding, PreparedResource, PreparedDraw};
                 let pipeline = draw.pipeline;
                 let request = draw.request;
@@ -1875,8 +1891,8 @@ impl NativeDevice {
                 let draw = PreparedDraw { target: &target.vulkan, mip, extent, clear, depth, second_color, additional_colors, resolve: request.resolve.map(|(resolve, level)| (&resolve.vulkan, level)), viewport, scissor,
                     vertices: request.vertex_buffers.iter().map(|binding| (&binding.buffer.vulkan, binding.offset)).collect(),
                     index: request.index.map(|binding| (&binding.buffer.vulkan, binding.offset, binding.format)), range: request.range, instances: request.instances,
-                    base_vertex: request.base_vertex, stencil_reference: request.stencil_reference, blend_constant: request.blend_constant, bindings, additional: &[],
-                    span_geometry: Vec::new(), span_bindings: Vec::new(), indirect: None };
+                    base_vertex: request.base_vertex, stencil_reference: request.stencil_reference, blend_constant: request.blend_constant, bindings, additional: indirects.map_or(&[][..],|groups| groups[number].1.as_slice()),
+                    span_geometry: Vec::new(), span_bindings: Vec::new(), indirect: indirects.map(|groups| (&groups[number].0.buffer.vulkan,groups[number].0.stride)) };
                 prepared.push((&pipeline.vulkan, pipeline.plan.as_ref(), draw));
             }
             self.vulkan.draw_graph_sequence(&prepared)
@@ -1884,7 +1900,7 @@ impl NativeDevice {
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
             let mut prepared = Vec::with_capacity(draws.len());
-            for (draw, (extent, viewport, scissor)) in draws.iter().zip(areas) {
+            for (number,(draw, (extent, viewport, scissor))) in draws.iter().zip(areas).enumerate() {
                 use crate::render_plan::{PreparedBinding, PreparedResource, PreparedDraw};
                 let pipeline = draw.pipeline;
                 let request = draw.request;
@@ -1906,8 +1922,8 @@ impl NativeDevice {
                 let draw = PreparedDraw { target: &target.metal, mip, extent, clear, depth, second_color, additional_colors, resolve: request.resolve.map(|(resolve, level)| (&resolve.metal, level)), viewport, scissor,
                     vertices: request.vertex_buffers.iter().map(|binding| (&binding.buffer.metal, binding.offset)).collect(),
                     index: request.index.map(|binding| (&binding.buffer.metal, binding.offset, binding.format)), range: request.range, instances: request.instances,
-                    base_vertex: request.base_vertex, stencil_reference: request.stencil_reference, blend_constant: request.blend_constant, bindings, additional: &[],
-                    span_geometry: Vec::new(), span_bindings: Vec::new(), indirect: None };
+                    base_vertex: request.base_vertex, stencil_reference: request.stencil_reference, blend_constant: request.blend_constant, bindings, additional: indirects.map_or(&[][..],|groups| groups[number].1.as_slice()),
+                    span_geometry: Vec::new(), span_bindings: Vec::new(), indirect: indirects.map(|groups| (&groups[number].0.buffer.metal,groups[number].0.stride)) };
                 prepared.push((&pipeline.metal, pipeline.plan.as_ref(), draw));
             }
             self.metal.draw_graph_sequence(&prepared)

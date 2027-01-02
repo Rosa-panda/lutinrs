@@ -1470,7 +1470,7 @@ mod native {
                 self.same(&pipeline.pipeline)?;
                 if !Rc::ptr_eq(draw.target, first.target) || draw.mip != first.mip || draw.extent != first.extent
                     || plan.preserve_depth() != preserve_depth || plan.stencil().is_some() != uses_stencil || plan.samples() != samples || plan.is_depth_only() != depth_only || plan.preserve_color() != preserve_color
-                    || !draw.additional.is_empty() || draw.indirect.is_some() {
+                    || (!draw.additional.is_empty() && draw.indirect.is_none()) {
                     return Err(GpuError::InvalidDescriptor("incompatible Metal color graph sequence"));
                 }
                 let first_colors = first.second_color.iter().chain(&first.additional_colors);
@@ -1499,6 +1499,12 @@ mod native {
                 };
                 if !shared_depth { return Err(GpuError::InvalidDescriptor("incompatible Metal graph sequence depth attachment")); }
                 owners.push(&pipeline.pipeline);
+                if let Some((buffer,stride)) = draw.indirect {
+                    self.same(buffer)?;
+                    let expected=if draw.index.is_some(){20}else{16};
+                    if stride!=expected || send!(buffer.ptr(),c"length",usize)<(draw.additional.len()+1).checked_mul(stride as usize).ok_or(GpuError::SizeOverflow)? { return Err(GpuError::InvalidDescriptor("Metal sequence indirect buffer size or stride")); }
+                    owners.push(buffer);
+                }
                 for (buffer, _) in &draw.vertices { self.same(buffer)?; owners.push(*buffer); }
                 if let Some((buffer, _, _)) = draw.index { self.same(buffer)?; owners.push(buffer); }
                 for binding in &draw.bindings {
@@ -1632,7 +1638,16 @@ mod native {
                     }
                 }
                 let primitive = match plan.topology() { PrimitiveTopology::PointList => 0, PrimitiveTopology::LineList => 1, PrimitiveTopology::LineStrip => 2, PrimitiveTopology::TriangleList => 3, PrimitiveTopology::TriangleStrip => 4 };
-                if let Some((buffer, offset, format)) = draw.index {
+                if let Some((args,stride)) = draw.indirect {
+                    let selector=unsafe { sel_registerName(if draw.index.is_some() { c"drawIndexedPrimitives:indexType:indexBuffer:indexBufferOffset:indirectBuffer:indirectBufferOffset:".as_ptr() } else { c"drawPrimitives:indirectBuffer:indirectBufferOffset:".as_ptr() }) };
+                    if send!(encoder.as_ptr(),c"respondsToSelector:",i8,Sel=>selector)==0 { send!(encoder.as_ptr(),c"endEncoding",()); return Err(GpuError::NotImplemented(Backend::Metal)); }
+                    for slot in 0..=draw.additional.len() {
+                        let offset=slot.checked_mul(stride as usize).ok_or(GpuError::SizeOverflow)?;
+                        if let Some((buffer,start,format))=draw.index {
+                            send!(encoder.as_ptr(),c"drawIndexedPrimitives:indexType:indexBuffer:indexBufferOffset:indirectBuffer:indirectBufferOffset:",(),usize=>primitive,usize=>if format==IndexFormat::Uint16 {0}else{1},Object=>buffer.ptr(),usize=>usize::try_from(start).map_err(|_|GpuError::SizeOverflow)?,Object=>args.ptr(),usize=>offset);
+                        } else { send!(encoder.as_ptr(),c"drawPrimitives:indirectBuffer:indirectBufferOffset:",(),usize=>primitive,Object=>args.ptr(),usize=>offset); }
+                    }
+                } else if let Some((buffer, offset, format)) = draw.index {
                     let offset = u64::from(draw.range.first).checked_mul(format.bytes()).and_then(|start| start.checked_add(offset)).ok_or(GpuError::SizeOverflow)?;
                     let offset = usize::try_from(offset).map_err(|_| GpuError::SizeOverflow)?;
                     send!(encoder.as_ptr(), c"drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:", (),

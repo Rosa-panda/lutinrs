@@ -2108,7 +2108,7 @@ impl PersistentDevice {
         for (pipeline, plan, draw) in draws {
             if !Rc::ptr_eq(&pipeline.context, &self.0) || !Rc::ptr_eq(draw.target, first.target) || draw.mip != first.mip || draw.extent != first.extent
                 || plan.preserve_depth() != preserve_depth || plan.stencil().is_some() != uses_stencil || plan.samples() != samples
-                || plan.is_depth_only() != depth_only || plan.preserve_color() != preserve_color || !draw.additional.is_empty() || draw.indirect.is_some() {
+                || plan.is_depth_only() != depth_only || plan.preserve_color() != preserve_color || (!draw.additional.is_empty() && draw.indirect.is_none()) {
                 return Err(GpuError::InvalidDescriptor("incompatible graph sequence pass"));
             }
             let first_colors = first.second_color.iter().chain(&first.additional_colors);
@@ -2142,8 +2142,14 @@ impl PersistentDevice {
             } else { None };
             let pipe = pipeline.pipeline.as_ref().ok_or(GpuError::InvalidNativeHandle("sequence pipeline"))?.handle;
             let layout = pipeline.layout.as_ref().ok_or(GpuError::InvalidNativeHandle("sequence pipeline layout"))?.handle;
+            let indirect = if let Some((buffer,stride)) = draw.indirect {
+                let expected = if index.is_some() {20} else {16};
+                if stride!=expected { return Err(GpuError::InvalidDescriptor("sequence indirect stride mismatch")); }
+                self.check(buffer,0,(draw.additional.len()+1).checked_mul(stride as usize).ok_or(GpuError::SizeOverflow)?)?;
+                Some((buffer.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("sequence indirect buffer"))?.handle,stride,self.0.multi_draw_indirect))
+            } else { None };
             let descriptors = self.prepare_graph_descriptors(pipeline, draw, &draw.bindings)?;
-            prepared.push((pipe, layout, vertices, index, descriptors));
+            prepared.push((pipe, layout, vertices, index, descriptors,indirect));
         }
         let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
         let color = if depth_only { None } else { Some(first.target.transition(first.mip, COLOR_ATTACHMENT)?) };
@@ -2152,7 +2158,7 @@ impl PersistentDevice {
         let session = CommandSession::begin(&self.0)?;
         let mut sampled_seen = std::collections::BTreeSet::new();
         let mut shaped_seen = std::collections::BTreeSet::new();
-        for (_, _, _, _, descriptors) in &prepared {
+        for (_, _, _, _, descriptors, _) in &prepared {
             if let Some(descriptors) = descriptors {
                 for sampled in &descriptors.sampled {
                     if sampled_seen.insert((Rc::as_ptr(sampled.texture), sampled.index)) {
@@ -2184,17 +2190,19 @@ impl PersistentDevice {
             // SAFETY: same owned depth/stencil attachment for entire compatible pass.
             unsafe { barrier(session.command, *stage, DEPTH_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (transition as *const ImageBarrier).cast()) };
         }
-        for (number, ((_, plan, draw), (pipeline, layout, buffers, index, descriptors))) in draws.iter().zip(&prepared).enumerate() {
+        for (number, ((_, plan, draw), (pipeline, layout, buffers, index, descriptors,indirect))) in draws.iter().zip(&prepared).enumerate() {
             // All admitted render passes have the same ordered color formats and
             // sample count and optional common depth/resolve formats; render-pass compatibility
             // permits switching the graphics pipeline within the first pass.
+            let span_geometry = (0..draw.additional.len()).map(|_| None).collect::<Vec<_>>();
+            let span_sets = vec![None; draw.additional.len()];
             offscreen::triangle::record_graph(library, session.command, offscreen::triangle::GraphDrawCommands {
                 pipeline: *pipeline, render_pass: first_render_pass, framebuffer: framebuffer_handle, layout: *layout,
                 descriptor_set: descriptors.as_ref().map(|d| d.set), extent: draw.extent, clear: draw.clear,
                 depth_clear: draw.depth.as_ref().map(|depth| depth.clear), extra_clears: &extra_clears, stencil_clear: draw.depth.as_ref().map_or(0, |depth| depth.stencil_clear), depth_only, viewport: draw.viewport, scissor: draw.scissor,
                 buffers, index: *index, range: draw.range, instances: draw.instances, base_vertex: draw.base_vertex,
                 stencil_reference: draw.stencil_reference, default_stencil_reference: plan.stencil().map(|state| state.references()), blend_constant: (!depth_only).then(|| draw.blend_constant.unwrap_or(plan.blend_constant())),
-                additional: &[], span_geometry: &[], span_sets: &[], indirect: None, begin_pass: number == 0, end_pass: number + 1 == draws.len(),
+                additional: draw.additional, span_geometry: &span_geometry, span_sets: &span_sets, indirect: *indirect, begin_pass: number == 0, end_pass: number + 1 == draws.len(),
             })?;
         }
         #[cfg(any(target_os = "android", target_os = "windows"))]
@@ -2218,6 +2226,7 @@ impl PersistentDevice {
             for (pipeline, _, draw) in draws {
                 std::mem::forget(Rc::clone(pipeline));
                 for (buffer, _) in &draw.vertices { std::mem::forget(Rc::clone(buffer)); }
+                if let Some((buffer,_)) = draw.indirect { std::mem::forget(Rc::clone(buffer)); }
                 if let Some((buffer, _, _)) = draw.index { std::mem::forget(Rc::clone(buffer)); }
                 for binding in &draw.bindings {
                     use crate::render_plan::PreparedResource;
@@ -2229,7 +2238,7 @@ impl PersistentDevice {
                     }
                 }
             }
-            for (_, _, _, _, descriptors) in &prepared {
+            for (_, _, _, _, descriptors, _) in &prepared {
                 if let Some(descriptors) = descriptors { std::mem::forget(Rc::clone(&descriptors.pool)); }
             }
             std::mem::forget(Rc::clone(&self.0));
@@ -2239,7 +2248,7 @@ impl PersistentDevice {
         if let (Some(depth), Some((index, _, _))) = (&first.depth, depth_transition) { depth.texture.set_layout(index, if completed.is_ok() { DEPTH_ATTACHMENT } else { UNKNOWN }); }
         for (color,(index,_,_)) in extras.iter().zip(&extra_transitions) { color.texture.set_layout(*index,if completed.is_ok() { COLOR_ATTACHMENT } else { UNKNOWN }); }
         for ((resolve,_),(index,_,_)) in extras.iter().filter_map(|color| color.resolve).zip(&extra_resolve_transitions) { resolve.set_layout(*index,if completed.is_ok() { COLOR_ATTACHMENT } else { UNKNOWN }); }
-        for (_, _, _, _, descriptors) in prepared {
+        for (_, _, _, _, descriptors, _) in prepared {
             if let Some(descriptors) = descriptors {
                 for sampled in descriptors.sampled { sampled.texture.set_layout(sampled.index, if completed.is_ok() { SHADER_READ } else { UNKNOWN }); }
                 for sampled in descriptors.shaped { sampled.image.layouts[sampled.index].set(if completed.is_ok() { SHADER_READ } else { UNKNOWN }); }
