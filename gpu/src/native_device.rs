@@ -554,6 +554,11 @@ pub enum DepthMipReduction{Minimum,Maximum}
 pub enum DepthResolveMode{SampleZero,Minimum,Maximum}
 #[derive(Clone,Copy)]
 pub struct NativeDepthResolve<'a>{pub source:&'a NativeTexture,pub destination:&'a NativeTexture,pub destination_mip:u32,pub mode:DepthResolveMode}
+#[derive(Clone,Copy)]
+pub enum DepthResolveDestination<'a>{Texture(&'a NativeTexture,u32),Shaped(&'a NativeImage,u32,u32)}
+#[derive(Clone,Copy)]
+pub struct NativeDepthResolveTarget<'a>{pub source:&'a NativeTexture,pub destination:DepthResolveDestination<'a>,pub mode:DepthResolveMode}
+
 
 /// Component-wise native color mip reduction in shader-visible color space.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -1750,6 +1755,33 @@ impl NativeDevice {
         {self.metal.resolve_depth_textures(&resolves.iter().map(|r|(&r.source.metal,&r.destination.metal,r.destination_mip,r.mode)).collect::<Vec<_>>())}
         #[cfg(not(any(target_os="macos",target_os="ios")))]
         {Err(GpuError::NotImplemented(self.backend))}
+    }
+
+    /// Native Metal depth resolve directly into ordinary or selected owned
+    /// pure depth array/cube layer, no intermediate 2D copy. Source remains a
+    /// regular initialized multisampled depth texture.
+    pub fn resolve_depth_targets(&self,resolves:&[NativeDepthResolveTarget<'_>])->Result<(),GpuError>{
+        if resolves.is_empty()||resolves.len()>64{return Err(GpuError::InvalidDescriptor("depth resolve target batch requires 1..64 pairs"));}
+        if !self.supports_depth_resolve(){return Err(GpuError::NotImplemented(self.backend));}
+        let mut accepted:Vec<(&NativeImage,usize)>=Vec::with_capacity(resolves.len());let mut proxies=Vec::with_capacity(resolves.len());
+        for resolve in resolves{
+            let proxy=match resolve.destination{
+                DepthResolveDestination::Texture(..)=>None,
+                DepthResolveDestination::Shaped(image,mip,layer)=>{
+                    if image.descriptor.format().depth_texture_format().is_none()||image.descriptor.samples()!=1{return Err(GpuError::InvalidDescriptor("resolved shaped target requires single-sample pure depth format"));}
+                    let (proxy,index)=self.shaped_attachment_proxy(image,mip,layer,true)?;
+                    if accepted.iter().any(|(prior,slot)|Rc::ptr_eq(&prior.initialized,&image.initialized)&&*slot==index){return Err(GpuError::InvalidDescriptor("depth resolve repeats shaped destination"));}
+                    accepted.push((image,index));Some(proxy)
+                }
+            };
+            proxies.push(proxy);
+        }
+        let prepared:Result<Vec<_>,GpuError>=resolves.iter().zip(&proxies).map(|(resolve,proxy)|{
+            let (destination,destination_mip)=match resolve.destination{DepthResolveDestination::Texture(texture,mip)=>(texture,mip),DepthResolveDestination::Shaped(..)=>(proxy.as_ref().ok_or(GpuError::InvalidDescriptor("missing shaped depth resolve proxy"))?,0)};
+            Ok(NativeDepthResolve{source:resolve.source,destination,destination_mip,mode:resolve.mode})
+        }).collect();
+        let result=self.resolve_depth_textures(&prepared?);
+        for (image,index) in accepted{image.initialized[index].set(result.is_ok());}result
     }
 
     /// Copy one complete initialized depth-only mip between distinct, owned
