@@ -182,15 +182,16 @@ pub(super) fn allocate_buffer_with_usage<'a>(library: &Library, physical: Handle
 }
 
 pub(super) fn allocate_buffer_with_limit<'a>(library: &Library, physical: Handle, device: DeviceRef<'a>, size: u64, usage: u32, limit: u64) -> Result<BufferAllocation<'a>, GpuError> {
-    allocate_buffer_config(library, physical, device, size, usage, limit, false,crate::native_device::HostBufferPreference::Default)
+    allocate_buffer_config(library, physical, device, size, usage, limit,MemoryPolicy::Host(crate::native_device::HostBufferPreference::Default))
 }
 pub(super) fn allocate_device_buffer<'a>(library: &Library, physical: Handle, device: DeviceRef<'a>, size: u64, usage: u32) -> Result<BufferAllocation<'a>, GpuError> {
-    allocate_buffer_config(library, physical, device, size, usage, u64::MAX, true,crate::native_device::HostBufferPreference::Default)
+    allocate_buffer_config(library, physical, device, size, usage, u64::MAX,MemoryPolicy::DeviceLocal)
 }
 pub(super) fn allocate_host_buffer_preferred<'a>(library:&Library,physical:Handle,device:DeviceRef<'a>,size:u64,usage:u32,limit:u64,preference:crate::native_device::HostBufferPreference)->Result<BufferAllocation<'a>,GpuError>{
-    allocate_buffer_config(library,physical,device,size,usage,limit,false,preference)
+    allocate_buffer_config(library,physical,device,size,usage,limit,MemoryPolicy::Host(preference))
 }
-fn allocate_buffer_config<'a>(library: &Library, physical: Handle, device: DeviceRef<'a>, size: u64, usage: u32, limit: u64, local: bool,preference:crate::native_device::HostBufferPreference) -> Result<BufferAllocation<'a>, GpuError> {
+enum MemoryPolicy{DeviceLocal,Host(crate::native_device::HostBufferPreference)}
+fn allocate_buffer_config<'a>(library: &Library, physical: Handle, device: DeviceRef<'a>, size: u64, usage: u32, limit: u64, policy:MemoryPolicy) -> Result<BufferAllocation<'a>, GpuError> {
     let create = direct_command!(library, c"vkCreateBuffer", "vkCreateBuffer", CreateBuffer);
     let destroy = direct_command!(library, c"vkDestroyBuffer", "vkDestroyBuffer", DestroyResource);
     let requirements = direct_command!(library, c"vkGetBufferMemoryRequirements", "vkGetBufferMemoryRequirements", GetRequirements);
@@ -217,9 +218,9 @@ fn allocate_buffer_config<'a>(library: &Library, physical: Handle, device: Devic
     let mut properties = MemoryProperties::default();
     // SAFETY: physical device belongs to the live instance; exact writable C structure.
     unsafe { memory_properties(physical, &mut properties) };
-    let ty = if local {
-        choose_type(&properties, required.memory_type_bits, required.size, 1).ok_or(GpuError::InvalidDescriptor("no compatible device-local buffer memory"))?
-    } else {
+    let ty = match policy{
+        MemoryPolicy::DeviceLocal=>choose_type(&properties,required.memory_type_bits,required.size,1).ok_or(GpuError::InvalidDescriptor("no compatible device-local buffer memory"))?,
+        MemoryPolicy::Host(preference)=>{
         use crate::native_device::HostBufferPreference;
         let preferred=match preference{
             HostBufferPreference::Default=>None,
@@ -227,6 +228,7 @@ fn allocate_buffer_config<'a>(library: &Library, physical: Handle, device: Devic
             HostBufferPreference::PreferUpload=>choose_type_without(&properties,required.memory_type_bits,required.size,HOST_VISIBLE_COHERENT,0x8),
         };
         match preferred{Some(index)=>index,None=>choose_memory_type(&properties,required.memory_type_bits,required.size)?}
+        }
     };
     let allocation = MemoryAllocateInfo {
         s_type: 5, p_next: ptr::null(), allocation_size: required.size, memory_type_index: ty,

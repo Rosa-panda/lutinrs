@@ -92,6 +92,7 @@ pub(crate) struct PersistentBuffer {
     buffer: Option<RawResource>,
     memory: Option<RawResource>,
     size: usize,
+    memory_flags:u32,
     context: Rc<Context>,
 }
 
@@ -216,7 +217,7 @@ impl PersistentDevice {
         let buffer = allocation.buffer.into_raw();
         let memory = allocation.memory.into_raw();
         Ok((Rc::new(PersistentBuffer { mapping: Some((mapped, unmap)), buffer: Some(buffer), memory: Some(memory),
-            size, context: Rc::clone(&self.0) }),flags))
+            size,memory_flags:flags, context: Rc::clone(&self.0) }),flags))
     }
 
     pub(crate) fn create_device_buffer(&self, descriptor: BufferDescriptor) -> Result<Rc<PersistentBuffer>, GpuError> {
@@ -225,12 +226,18 @@ impl PersistentDevice {
         if size > isize::MAX as usize { return Err(GpuError::SizeOverflow); }
         let allocation = buffer::allocate_device_buffer(&self.0.library, self.0.physical, self.0.reference(),
             descriptor.size(), buffer_usage(descriptor.usage()))?;
+        let flags=allocation.memory_flags;
         let resource = Rc::new(PersistentBuffer { mapping: None, buffer: Some(allocation.buffer.into_raw()),
-            memory: Some(allocation.memory.into_raw()), size, context: Rc::clone(&self.0) });
+            memory: Some(allocation.memory.into_raw()), size,memory_flags:flags, context: Rc::clone(&self.0) });
         self.zero_device_buffer(&resource, descriptor.size())?;
         Ok(resource)
     }
 
+    pub(crate) fn host_buffer_cache_mode(&self,buffer:&PersistentBuffer)->Result<crate::native_device::HostBufferCacheMode,GpuError>{
+        self.check(buffer,0,0)?;
+        if buffer.mapping.is_none(){return Err(GpuError::InvalidDescriptor("device-local buffer has no host cache mode"));}
+        Ok(if buffer.memory_flags&0x8!=0{crate::native_device::HostBufferCacheMode::VulkanCoherentCached}else{crate::native_device::HostBufferCacheMode::VulkanCoherentUncached})
+    }
     pub(crate) fn owns_buffer(&self,buffer:&PersistentBuffer)->Result<bool,GpuError>{
         self.0.active()?;Ok(Rc::ptr_eq(&self.0,&buffer.context))
     }

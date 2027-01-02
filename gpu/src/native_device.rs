@@ -1135,6 +1135,38 @@ impl NativeDevice {
         self.create_buffer_with_placement(descriptor,placement)
     }
 
+    /// Prefer pooled host buffers with actual selected cache mode matching
+    /// the requested CPU access pattern. Mismatched pooled entries remain
+    /// available for other callers; if no match, fresh allocation may report
+    /// the compatible fallback selected by the native driver.
+    pub fn acquire_pooled_host_buffer_with_preference(&self,pool:&mut NativeBufferPool,descriptor:BufferDescriptor,preference:HostBufferPreference)->Result<HostBufferAllocation,GpuError>{
+        for index in (0..pool.entries.len()).rev(){
+            let entry=&pool.entries[index].0;
+            if entry.descriptor!=descriptor||entry.placement!=BufferPlacement::HostVisible||!self.owns_native_buffer(entry)?{continue;}
+            let Some(mode)=self.host_buffer_cache_mode(entry)?else{continue;};
+            let matches=match preference{
+                HostBufferPreference::Default=>true,
+                HostBufferPreference::PreferReadCached=>matches!(mode,HostBufferCacheMode::VulkanCoherentCached|HostBufferCacheMode::MetalDefaultCache),
+                HostBufferPreference::PreferUpload=>matches!(mode,HostBufferCacheMode::VulkanCoherentUncached|HostBufferCacheMode::MetalWriteCombined),
+            };
+            if matches{let (buffer,bytes)=pool.entries.remove(index);pool.cached_bytes-=bytes;return Ok(HostBufferAllocation{buffer,cache_mode:mode});}
+        }
+        self.create_host_buffer_with_preference(descriptor,preference)
+    }
+
+    /// Query actual cache mode of this host-visible app-owned buffer,
+    /// including default and pooled allocations; device-local yields None.
+    pub fn host_buffer_cache_mode(&self,buffer:&NativeBuffer)->Result<Option<HostBufferCacheMode>,GpuError>{
+        if !self.owns_native_buffer(buffer)?{return Err(GpuError::InvalidDescriptor("foreign buffer cache query"));}
+        if buffer.placement!=BufferPlacement::HostVisible{return Ok(None);}
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {self.vulkan.host_buffer_cache_mode(&buffer.vulkan).map(Some)}
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        {self.metal.host_buffer_cache_mode(&buffer.metal).map(Some)}
+        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows",target_os="macos",target_os="ios")))]
+        {Err(GpuError::NotImplemented(self.backend))}
+    }
+
     /// Consume an exclusive mutable graphics buffer and zero its entire
     /// described range before caching; private buffers use a normal native
     /// fill. This is ordinary reinitialization, not a secure-erasure claim.
