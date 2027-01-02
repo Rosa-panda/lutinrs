@@ -456,7 +456,7 @@ fn collect_mesh_channels(
     Ok(())
 }
 #[derive(Clone,Copy)]
-struct LinearPrimitive { a:Vector3,b:Vector3,color:Color,width:f32,alpha:f32,transparent:bool,fog:bool,tone_mapped:bool,screen_point:bool,attenuation:bool,dash:Option<(f32,f32,f32,f32,f32)>,point_material:Option<usize> }
+struct LinearPrimitive { a:Vector3,b:Vector3,color:Color,color_b:Option<Color>,width:f32,alpha:f32,transparent:bool,fog:bool,tone_mapped:bool,screen_point:bool,attenuation:bool,dash:Option<(f32,f32,f32,f32,f32)>,point_material:Option<usize> }
 #[derive(Default)]
 struct StudioExtras{linear:Vec<LinearPrimitive>,sprites:Vec<(crate::Sprite,Affine)>,point_materials:Vec<PointMaterial>}
 struct PointMaterial{map:Option<std::sync::Arc<crate::Texture>>,alpha_map:Option<std::sync::Arc<crate::Texture>>,alpha_test:f32}
@@ -469,7 +469,7 @@ fn validate_linear(mat:&MeshStandardMaterial,point:bool)->Result<(),StudioError>
 }
 fn collect_line(line:&crate::LineObject,world:Affine,extra:&mut StudioExtras)->Result<(),StudioError>{
     let mat=&line.material;validate_linear(mat,false)?;if !mat.options.visible{return Ok(());}
-    line.geometry.validate()?;if line.line_distances.len()!=line.geometry.segment_count(){return Err(StudioError::InvalidScene);}
+    line.geometry.validate()?;line.validate_colors().map_err(|_|StudioError::InvalidScene)?;if line.line_distances.len()!=line.geometry.segment_count(){return Err(StudioError::InvalidScene);}
     let (width,dash)=match mat.model{crate::MaterialModel::LineBasic{linewidth}=>(linewidth,None),crate::MaterialModel::LineDashed{linewidth,scale,dash_size,gap_size}=>{
         if !scale.is_finite()||scale<=0.0||!dash_size.is_finite()||dash_size<=0.0||!gap_size.is_finite()||gap_size<0.0{return Err(StudioError::InvalidScene);}
         (linewidth,Some((scale,dash_size,gap_size)))
@@ -478,8 +478,10 @@ fn collect_line(line:&crate::LineObject,world:Affine,extra:&mut StudioExtras)->R
     if extra.linear.len().checked_add(line.geometry.segment_count()).is_none_or(|n|n>1_000_000){return Err(StudioError::TooLarge);}
     let linear_start=extra.linear.len();
     for (i,&[a,b]) in line.geometry.indices.as_chunks::<2>().0.iter().enumerate(){
+        let color=|index:u32|material_color(mat,if mat.vertex_colors{line.colors.get(index as usize).copied().unwrap_or(Color::WHITE)}else{Color::WHITE});
+        let c=color(a);let color_b=(!line.colors.is_empty()&&mat.vertex_colors).then(||color(b));
         let a=world.point(line.geometry.positions[a as usize]);let b=world.point(line.geometry.positions[b as usize]);
-        extra.linear.push(LinearPrimitive{a,b,color:mat.color,width,alpha:mat.opacity,transparent:mat.transparent,fog:mat.options.fog,tone_mapped:mat.options.tone_mapped,screen_point:false,attenuation:false,dash:dash.map(|(scale,on,off)|(scale,on,off,line.line_distances[i][0],line.line_distances[i][1])),point_material:None});
+        extra.linear.push(LinearPrimitive{a,b,color:c,color_b,width,alpha:mat.opacity,transparent:mat.transparent,fog:mat.options.fog,tone_mapped:mat.options.tone_mapped,screen_point:false,attenuation:false,dash:dash.map(|(scale,on,off)|(scale,on,off,line.line_distances[i][0],line.line_distances[i][1])),point_material:None});
     }
     if !mat.options.clipping_planes.is_empty(){
         let input=extra.linear.split_off(linear_start);
@@ -500,7 +502,7 @@ fn collect_points(points:&crate::Points,world:Affine,extra:&mut StudioExtras)->R
         let i=extra.point_materials.len();extra.point_materials.push(PointMaterial{map:mat.maps.map.clone(),alpha_map:mat.maps.alpha_map.clone(),alpha_test:mat.options.alpha_test});Some(i)
     }else{None};
     for (i,&p) in points.geometry.positions.iter().enumerate(){let p=world.point(p);let color=material_color(mat,if mat.vertex_colors{points.geometry.colors.get(i).copied().unwrap_or(Color::WHITE)}else{Color::WHITE});
-        extra.linear.push(LinearPrimitive{a:p,b:p,color,width:size,alpha:mat.opacity,transparent:mat.transparent,fog:mat.options.fog,tone_mapped:mat.options.tone_mapped,screen_point:true,attenuation,dash:None,point_material});
+        extra.linear.push(LinearPrimitive{a:p,b:p,color,color_b:None,width:size,alpha:mat.opacity,transparent:mat.transparent,fog:mat.options.fog,tone_mapped:mat.options.tone_mapped,screen_point:true,attenuation,dash:None,point_material});
     }
     if !mat.options.clipping_planes.is_empty(){
         let input=extra.linear.split_off(linear_start);
@@ -508,8 +510,9 @@ fn collect_points(points:&crate::Points,world:Affine,extra:&mut StudioExtras)->R
     }
     Ok(())
 }
-fn point_fragment(primitive:&LinearPrimitive,extras:&StudioExtras,prepared:&PreparedEnvironment,delta:crate::Vector2,radius:f32)->Result<Option<([f32;3],f32)>,StudioError>{
-    let mut color=primitive.color.to_array();let mut alpha=primitive.alpha;
+fn linear_color(p:&LinearPrimitive,t:f32)->Color{if let Some(b)=p.color_b{let a=p.color;Color::linear(a.r+(b.r-a.r)*t,a.g+(b.g-a.g)*t,a.b+(b.b-a.b)*t)}else{p.color}}
+fn point_fragment(primitive:&LinearPrimitive,extras:&StudioExtras,prepared:&PreparedEnvironment,delta:crate::Vector2,radius:f32,world_t:f32)->Result<Option<([f32;3],f32)>,StudioError>{
+    let mut color=linear_color(primitive,world_t).to_array();let mut alpha=primitive.alpha;
     if let Some(index)=primitive.point_material{
         let material=extras.point_materials.get(index).ok_or(StudioError::InvalidScene)?;
         if material.map.is_some()||material.alpha_map.is_some(){
@@ -601,7 +604,7 @@ fn clip_line(p:LinearPrimitive,plane:crate::Plane,positive:bool)->Result<Option<
     let inside=|d:f32|if positive{d>=0.0}else{d>0.0};
     if inside(a)&&inside(b){return Ok(Some(p));}if !inside(a)&&!inside(b){return Ok(None);}
     let t=(a/(a-b)).clamp(0.0,1.0);let q=p.a+(p.b-p.a)*t;let mut out=p;
-    if !inside(a){out.a=q;}else{out.b=q;}
+    if !inside(a){out.a=q;if p.color_b.is_some(){out.color=linear_color(&p,t);}}else{out.b=q;if p.color_b.is_some(){out.color_b=Some(linear_color(&p,t));}}
     if let Some((s,on,off,start,end))=p.dash{let d=start+(end-start)*t;out.dash=Some((s,on,off,if !inside(a){d}else{start},if !inside(a){end}else{d}));}
     Ok(Some(out))
 }
@@ -2363,7 +2366,7 @@ fn rasterize(
                 if let Some((scale,on,off,start,end))=primitive.dash{if ((start+(end-start)*t)*scale).rem_euclid(on+off)>on{continue;}}
                 let z=a.z+(b.z-a.z)*t;let i=y as usize*width as usize+x as usize;
                 if z<zbuffer[i]{continue;}
-                let Some((raw,alpha))=point_fragment(primitive,extras,style.prepared_environment,delta,radius)? else{continue;};
+                let Some((raw,alpha))=point_fragment(primitive,extras,style.prepared_environment,delta,radius,t)? else{continue;};
                 let mut color=linear_primitive_tone(raw,primitive.tone_mapped,style.display)?;
                 if primitive.fog{if let Some(fog)=style.fog{let amount=fog.factor((hi.z-z).max(0.0)).map_err(|_|StudioError::InvalidScene)?;let fc=fog.color().to_array();color=std::array::from_fn(|i|color[i]*(1.0-amount)+fc[i]*amount);}}
                 if transparent{
@@ -2833,7 +2836,7 @@ fn render_camera_internal(scene:&Scene,camera:&crate::CameraNode,width:u32,heigh
                 let world_t=lo+(hi-lo)*linear;let z=pa.z+(pb.z-pa.z)*t;let pixel=y as usize*width as usize+x as usize;
                 if z<depths[pixel]{continue;}
                 if let Some((scale,on,off,start,end))=primitive.dash{if ((start+(end-start)*world_t)*scale).rem_euclid(on+off)>on{continue;}}
-                let Some((raw,alpha))=point_fragment(primitive,extras,style.prepared_environment,delta,radius)? else{continue;};
+                let Some((raw,alpha))=point_fragment(primitive,extras,style.prepared_environment,delta,radius,world_t)? else{continue;};
                 let mut color=linear_primitive_tone(raw,primitive.tone_mapped,style.display)?;
                 if primitive.fog{if let Some(fog)=style.fog{let point=primitive.a+(primitive.b-primitive.a)*world_t;let d=(-view.transform_point(point).map_err(|_|StudioError::InvalidScene)?.z).max(0.0);let amount=fog.factor(d).map_err(|_|StudioError::InvalidScene)?;let fc=fog.color().to_array();color=std::array::from_fn(|i|color[i]*(1.0-amount)+fc[i]*amount);}}
                 if transparent{if fragments.len()>=MAX_FRAGMENTS{return Err(StudioError::TooLarge);}if alpha>0.0{fragments.push(Fragment{pixel,z,color,alpha});}}

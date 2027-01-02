@@ -11,10 +11,22 @@ impl fmt::Display for ObjectError{fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::
 impl Error for ObjectError{}
 
 #[derive(Clone,Debug,PartialEq)]
-pub struct LineObject{pub object:Object3D,pub geometry:LineGeometry,pub material:MeshStandardMaterial,pub line_distances:Vec<[f32;2]>}
+pub struct LineObject{pub object:Object3D,pub geometry:LineGeometry,pub material:MeshStandardMaterial,pub line_distances:Vec<[f32;2]>,pub colors:Vec<Color>}
 impl LineObject{
     pub(crate) fn new(geometry:LineGeometry,material:MeshStandardMaterial,continuous:bool)->Result<Self,ObjectError>{
-        geometry.validate()?;let mut out=Self{object:Object3D::new(),geometry,material,line_distances:Vec::new()};out.compute_line_distances(continuous)?;Ok(out)
+        geometry.validate()?;let mut out=Self{object:Object3D::new(),geometry,material,line_distances:Vec::new(),colors:Vec::new()};out.compute_line_distances(continuous)?;Ok(out)
+    }
+    /// Optional linear RGB per geometry position, multiplied by the material
+    /// only with vertex_colors enabled. Empty restores uniform line color.
+    pub fn set_colors(&mut self,colors:Vec<Color>)->Result<&mut Self,ObjectError>{
+        if !colors.is_empty()&&colors.len()!=self.geometry.positions.len()||colors.iter().any(|c|!c.is_finite()){
+            return Err(ObjectError::InvalidParameter);
+        }
+        self.colors=colors;Ok(self)
+    }
+    pub fn validate_colors(&self)->Result<(),ObjectError>{
+        if !self.colors.is_empty()&&self.colors.len()!=self.geometry.positions.len()||self.colors.iter().any(|c|!c.is_finite()){return Err(ObjectError::InvalidParameter);}
+        Ok(())
     }
     #[doc(alias="computeLineDistances")]
     pub fn compute_line_distances(&mut self,continuous:bool)->Result<(),ObjectError>{

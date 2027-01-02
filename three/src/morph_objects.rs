@@ -54,14 +54,14 @@ fn draw_indices(data:&BufferGeometryData,count:usize)->Result<Vec<u32>,ObjectErr
 pub struct TypedLine{pub object:Object3D,pub geometry:BufferGeometryData,pub material:MeshStandardMaterial,pub topology:LineTopology,pub morphs:StaticMorphState}
 impl TypedLine{
     pub fn new(geometry:BufferGeometryData,material:impl Into<MeshStandardMaterial>,topology:LineTopology)->Result<Self,ObjectError>{
-        check(&geometry,&["position"])?;let morphs=StaticMorphState::new(&geometry)?;
+        check(&geometry,&["position","color"])?;let morphs=StaticMorphState::new(&geometry)?;
         Ok(Self{object:Object3D::new(),geometry,material:material.into(),topology,morphs})
     }
     #[doc(alias="updateMorphTargets")]
-    pub fn update_morph_targets(&mut self)->Result<(),ObjectError>{check(&self.geometry,&["position"])?;self.morphs=StaticMorphState::new(&self.geometry)?;Ok(())}
+    pub fn update_morph_targets(&mut self)->Result<(),ObjectError>{check(&self.geometry,&["position","color"])?;self.morphs=StaticMorphState::new(&self.geometry)?;Ok(())}
     pub fn get_vertex_position(&self,index:usize)->Result<Vector3,ObjectError>{self.geometry.get_vertex_position(index,&self.morphs.weights).map_err(|_|ObjectError::InvalidParameter)}
     pub fn to_node(&self)->Result<Node,ObjectError>{
-        check(&self.geometry,&["position"])?;let data=self.morphs.bake(&self.geometry)?;
+        check(&self.geometry,&["position","color"])?;let data=self.morphs.bake(&self.geometry)?;
         let p=positions(&data)?;let drawn=draw_indices(&data,p.len())?;
         if drawn.len()<2||self.topology==LineTopology::Loop&&drawn.len()<3{return Err(ObjectError::InvalidParameter);}
         let indices=match self.topology{
@@ -74,6 +74,16 @@ impl TypedLine{
         };
         let g=LineGeometry{positions:p,indices};g.validate()?;
         let mut line=LineObject::new(g,self.material.clone(),self.topology!=LineTopology::Segments)?;line.object=self.object.clone();
+        if let Some(color)=data.get_attribute("color"){
+            if !matches!(color.item_size(),3|4)||color.count()!=line.geometry.positions.len(){return Err(ObjectError::InvalidParameter);}
+            let mut colors=Vec::with_capacity(color.count());
+            for i in 0..color.count(){
+                let c=|k|color.get_component(i,k).map(|v|v as f32).map_err(|_|ObjectError::InvalidParameter);
+                if color.item_size()==4&&c(3)?!=1.0{return Err(ObjectError::UnsupportedFeature("nonopaque vertex alpha in native line view"));}
+                colors.push(Color::linear(c(0)?,c(1)?,c(2)?));
+            }
+            line.set_colors(colors)?;
+        }
         Ok(match self.topology{LineTopology::Strip=>Line(line).into(),LineTopology::Loop=>LineLoop(line).into(),LineTopology::Segments=>LineSegments(line).into()})
     }
 }

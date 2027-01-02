@@ -824,7 +824,7 @@ impl<'a> Reader<'a> {
         if mode>3{return Err(ImportError::UnsupportedFeature(format!("primitive mode {mode}")));}
         require_absent(p,&["targets","extensions"])?;
         let attrs=required(p,"attributes")?;
-        for k in attrs.object()?.keys(){if k!="POSITION"&&!(mode==0&&k=="COLOR_0"){return Err(ImportError::UnsupportedFeature(format!("attribute {k}")));}}
+        for k in attrs.object()?.keys(){if k!="POSITION"&&k!="COLOR_0"{return Err(ImportError::UnsupportedFeature(format!("attribute {k}")));}}
         let position_index=required(attrs,"POSITION")?.uint()?;
         let position_accessor=self.accessor(position_index)?;self.quantized_attribute("POSITION",&position_accessor,false)?;
         let positions:Vec<_>=self.floats::<3>(position_index)?.into_iter().map(v3).collect();
@@ -840,7 +840,7 @@ impl<'a> Reader<'a> {
             let geometry=crate::PointsGeometry{positions:indices.iter().map(|&i|positions[i as usize]).collect(),colors:if colors.is_empty(){Vec::new()}else{indices.iter().map(|&i|colors[i as usize]).collect()}};
             return crate::Points::new(geometry,mat).map(Into::into).map_err(|_|ImportError::InvalidAttribute);
         }
-        mat.model=crate::MaterialModel::LineBasic{linewidth:1.0};
+        mat.model=crate::MaterialModel::LineBasic{linewidth:1.0};mat.vertex_colors=!colors.is_empty();
         let pairs=if mode==1{if !indices.len().is_multiple_of(2){return Err(ImportError::InvalidAttribute);}indices}else{
             if indices.len()<2 || mode==2&&indices.len()<3{return Err(ImportError::InvalidAttribute);}
             self.account(indices.len(),8)?;
@@ -848,7 +848,8 @@ impl<'a> Reader<'a> {
             for edge in indices.windows(2){pairs.extend_from_slice(edge);}
             if mode==2{pairs.extend([indices[indices.len()-1],indices[0]]);}pairs
         };
-        crate::LineSegments::new(crate::LineGeometry{positions,indices:pairs},mat).map(Into::into).map_err(|_|ImportError::InvalidAttribute)
+        let mut line=crate::LineSegments::new(crate::LineGeometry{positions,indices:pairs},mat).map_err(|_|ImportError::InvalidAttribute)?;
+        line.set_colors(colors).map_err(|_|ImportError::InvalidAttribute)?;Ok(line.into())
     }
     /// Static EXT_mesh_gpu_instancing transforms. No GPU submission is
     /// implied; ordinary primitives retain one geometry with matrix instances.

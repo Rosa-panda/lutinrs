@@ -795,7 +795,8 @@ impl Writer {
                 crate::AdditionalObject::Sprite(_) => return Err(ExportError::UnsupportedFeature("sprite billboard")),
                 crate::AdditionalObject::Line(l) | crate::AdditionalObject::LineLoop(l) | crate::AdditionalObject::LineSegments(l) => {
                     l.geometry.validate().map_err(|_|ExportError::InvalidAttribute)?;
-                    format!(",\"mesh\":{}",self.linear_mesh(&l.name,&l.geometry.positions,Some(&l.geometry.indices),&[],&l.material,1)?)
+                    l.validate_colors().map_err(|_|ExportError::InvalidAttribute)?;
+                    format!(",\"mesh\":{}",self.linear_mesh(&l.name,&l.geometry.positions,Some(&l.geometry.indices),&l.colors,&l.material,1)?)
                 }
                 crate::AdditionalObject::Points(p) => {
                     p.geometry.validate().map_err(|_|ExportError::InvalidAttribute)?;
