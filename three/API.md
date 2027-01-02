@@ -811,3 +811,5 @@ Multi-scene native import: `lutinrs_three::GltfSceneBundle`, `lutinrs_three::imp
 `lutinrs_three::InstanceAttributeRecord`, `lutinrs_three::InstancedGeometryRecord` — [src/instanced_geometry_record.rs](src/instanced_geometry_record.rs), instance-rate typed geometry JSON via BufferGeometryLoader::parse_instanced_record and native packed output.
 
 `lutinrs_three::ImageDataUrlEncoding` — [src/image_data_url.rs](src/image_data_url.rs), ImageUtils::get_data_url encodes native U8 gray/RGB/RGBA through existing local PNG/JPEG codecs and returns a bounded inline string.
+
+`lutinrs_three::LocalAssetMatch`, `lutinrs_three::LocalAssetHandlerId`, `lutinrs_three::LocalAssetHandlerRegistry` — [src/local_asset_handlers.rs](src/local_asset_handlers.rs), typed explicit local parser routing and standalone native material/geometry type factories.

@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 638,
+  "count": 641,
   "examples": [
     {
       "name": "model",
@@ -6425,6 +6425,36 @@
       "source_path": "src/image_data_url.rs",
       "source_line": 18,
       "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "LocalAssetMatch",
+      "rust_path": "lutinrs_three::LocalAssetMatch",
+      "category": "local asset parsing",
+      "source_path": "src/local_asset_handlers.rs",
+      "source_line": 29,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "LocalAssetHandlerId",
+      "rust_path": "lutinrs_three::LocalAssetHandlerId",
+      "category": "local asset parsing",
+      "source_path": "src/local_asset_handlers.rs",
+      "source_line": 52,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "LocalAssetHandlerRegistry",
+      "rust_path": "lutinrs_three::LocalAssetHandlerRegistry",
+      "category": "local asset parsing",
+      "source_path": "src/local_asset_handlers.rs",
+      "source_line": 60,
+      "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
     }
