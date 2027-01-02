@@ -74,6 +74,8 @@ pub struct NativeRenderPipeline {
     plan: Rc<RenderPlan>,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     metal: Rc<crate::metal::PersistentResource>,
+    #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+    vulkan: Rc<crate::loader::PersistentRenderPipeline>,
 }
 
 impl NativeRenderPipeline {
@@ -320,8 +322,7 @@ impl NativeDevice {
     }
 
     /// Create a reusable color-only pipeline from immutable typed graph stages.
-    /// Currently the persistent Metal implementation is connected; Vulkan
-    /// general pipeline creation is the next backend stage.
+    /// Both native backends support this bounded color-only path.
     pub fn create_graph_pipeline(&self, descriptor: GraphRenderDescriptor<'_>) -> Result<NativeRenderPipeline, GpuError> {
         let plan = Rc::new(descriptor.validate()?);
         #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -329,7 +330,12 @@ impl NativeDevice {
             let metal = self.metal.create_graph_pipeline(descriptor, &plan)?;
             Ok(NativeRenderPipeline { backend: self.backend, plan, metal })
         }
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        {
+            let vulkan = self.vulkan.create_graph_pipeline(descriptor, &plan)?;
+            Ok(NativeRenderPipeline { backend: self.backend, plan, vulkan })
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { let _ = plan; Err(GpuError::NotImplemented(self.backend)) }
     }
 
@@ -384,7 +390,15 @@ impl NativeDevice {
                 vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex };
             self.metal.draw_graph(&pipeline.metal, &pipeline.plan, draw)
         }
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        {
+            let vertices = request.vertex_buffers.iter().map(|binding| (&binding.buffer.vulkan, binding.offset)).collect();
+            let index = request.index.map(|binding| (&binding.buffer.vulkan, binding.offset, binding.format));
+            let draw = crate::render_plan::PreparedDraw { target: &target.vulkan, mip, extent, clear,
+                vertices, index, range: request.range, instances: request.instances, base_vertex: request.base_vertex };
+            self.vulkan.draw_graph(&pipeline.vulkan, &pipeline.plan, draw)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { let _ = extent; Err(GpuError::NotImplemented(self.backend)) }
     }
 

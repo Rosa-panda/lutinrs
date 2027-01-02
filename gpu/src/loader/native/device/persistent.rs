@@ -458,6 +458,9 @@ type ClearImage = unsafe extern "system" fn(Handle, Resource, i32, *const [f32; 
 const UNDEFINED: i32 = 0;
 const TRANSFER_SRC: i32 = 6;
 const TRANSFER_DST: i32 = 7;
+const COLOR_ATTACHMENT: i32 = 2;
+const COLOR_STAGE: u32 = 0x400;
+const COLOR_WRITE: u32 = 0x100;
 const UNKNOWN: i32 = -1;
 const TRANSFER_READ: u32 = 0x800;
 const TRANSFER_WRITE: u32 = 0x1000;
@@ -484,12 +487,13 @@ impl PersistentTexture {
             UNDEFINED => (1, 0),
             TRANSFER_DST => (TRANSFER_STAGE, TRANSFER_WRITE),
             TRANSFER_SRC => (TRANSFER_STAGE, TRANSFER_READ),
+            COLOR_ATTACHMENT => (COLOR_STAGE, COLOR_WRITE),
             _ => return Err(GpuError::InvalidDescriptor("texture layout unknown after failed submission")),
         };
         if next == TRANSFER_SRC && previous == UNDEFINED {
             return Err(GpuError::InvalidDescriptor("cannot read uninitialized texture mip"));
         }
-        let destination_access = if next == TRANSFER_SRC { TRANSFER_READ } else { TRANSFER_WRITE };
+        let destination_access = match next { TRANSFER_SRC => TRANSFER_READ, COLOR_ATTACHMENT => COLOR_WRITE, _ => TRANSFER_WRITE };
         Ok((index, stage, ImageBarrier {
             s_type: 45, next: ptr::null(), src_access: access, dst_access: destination_access,
             old_layout: previous, new_layout: next, src_family: u32::MAX, dst_family: u32::MAX,
@@ -779,5 +783,108 @@ impl PersistentDevice {
             std::mem::forget(Rc::clone(&objects));
             std::mem::forget(Rc::clone(&self.0));
         })
+    }
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct FormatProperties { linear: u32, optimal: u32, buffer: u32 }
+type GetFormatProperties = unsafe extern "system" fn(Handle, i32, *mut FormatProperties);
+
+pub(crate) struct PersistentRenderPipeline {
+    pipeline: Option<RawResource>,
+    layout: Option<RawResource>,
+    render_pass: Option<RawResource>,
+    context: Rc<Context>,
+}
+
+impl Drop for PersistentRenderPipeline {
+    fn drop(&mut self) {
+        let device = self.context.device.as_ptr();
+        // SAFETY: synchronous accepted operations complete before releasing
+        // these owners; ambiguous commands retain the entire pipeline owner.
+        if let Some(pipeline) = self.pipeline.take() { unsafe { pipeline.release(device) }; }
+        if let Some(layout) = self.layout.take() { unsafe { layout.release(device) }; }
+        if let Some(render_pass) = self.render_pass.take() { unsafe { render_pass.release(device) }; }
+    }
+}
+
+impl PersistentDevice {
+    pub(crate) fn create_graph_pipeline(&self, descriptor: crate::render_plan::GraphRenderDescriptor<'_>,
+        plan: &crate::render_plan::RenderPlan) -> Result<Rc<PersistentRenderPipeline>, GpuError> {
+        self.0.active()?;
+        let get_format = direct_command!(&self.0.library, c"vkGetPhysicalDeviceFormatProperties", "vkGetPhysicalDeviceFormatProperties", GetFormatProperties);
+        let mut props = FormatProperties::default();
+        // SAFETY: live physical device and writable exact Vulkan structure.
+        unsafe { get_format(self.0.physical, offscreen::native_format(plan.color.format), &mut props) };
+        if props.optimal & 0x80 == 0 || (plan.color.blend.is_some() && props.optimal & 0x100 == 0) {
+            return Err(GpuError::InvalidDescriptor("native color target lacks required attachment/blend features"));
+        }
+        for layout in &plan.vertex_buffers {
+            for attribute in &layout.attributes {
+                use crate::api::VertexFormat;
+                let format = match attribute.format {
+                    VertexFormat::Float32 => 100, VertexFormat::Float32x2 => 103, VertexFormat::Float32x3 => 106,
+                    VertexFormat::Float32x4 => 109, VertexFormat::Unorm8x4 => 37, VertexFormat::Snorm8x4 => 38,
+                    _ => return Err(GpuError::InvalidDescriptor("unsupported native graph vertex attribute")),
+                };
+                let mut props = FormatProperties::default();
+                unsafe { get_format(self.0.physical, format, &mut props) };
+                if props.buffer & 0x40 == 0 { return Err(GpuError::InvalidDescriptor("native format lacks vertex buffer support")); }
+            }
+        }
+        let resources = offscreen::triangle::create_graph_pipeline(&self.0.library, self.0.reference(), descriptor, plan)?;
+        Ok(Rc::new(PersistentRenderPipeline {
+            pipeline: Some(resources.pipeline.into_raw()), layout: Some(resources.layout.into_raw()),
+            render_pass: Some(resources.render_pass.into_raw()), context: Rc::clone(&self.0),
+        }))
+    }
+
+    pub(crate) fn draw_graph(&self, pipeline: &Rc<PersistentRenderPipeline>, _plan: &crate::render_plan::RenderPlan,
+        draw: crate::render_plan::PreparedDraw<'_, PersistentTexture, PersistentBuffer>) -> Result<(), GpuError> {
+        self.texture_owner(draw.target)?;
+        if !Rc::ptr_eq(&self.0, &pipeline.context) {
+            return Err(GpuError::InvalidDescriptor("pipeline belongs to another Vulkan device owner"));
+        }
+        let mut vertices = Vec::with_capacity(draw.vertices.len());
+        for (buffer, offset) in &draw.vertices {
+            self.check(buffer, *offset, 0)?;
+            let handle = buffer.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("vertex buffer"))?.handle;
+            vertices.push((handle, *offset));
+        }
+        let index = if let Some((buffer, offset, format)) = draw.index {
+            self.check(buffer, offset, 0)?;
+            let handle = buffer.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("index buffer"))?.handle;
+            Some((handle, offset, format))
+        } else { None };
+        let pipeline_handle = pipeline.pipeline.as_ref().ok_or(GpuError::InvalidNativeHandle("graph pipeline"))?.handle;
+        let render_pass = pipeline.render_pass.as_ref().ok_or(GpuError::InvalidNativeHandle("graph render pass"))?.handle;
+        let (layout_index, source_stage, image_barrier) = draw.target.transition(draw.mip, COLOR_ATTACHMENT)?;
+        let view = self.create_view(draw.target, draw.target.descriptor, TextureViewDescriptor {
+            base_mip: draw.mip, mip_count: 1, aspect: TextureAspect::Color,
+        })?;
+        let library = &self.0.library;
+        let framebuffer = Rc::new(offscreen::triangle::graph_framebuffer(library, self.0.reference(), render_pass, view.handle()?, draw.extent)?);
+        let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
+        let session = CommandSession::begin(&self.0)?;
+        // SAFETY: tracked layout transition into the render-pass color attachment.
+        unsafe { barrier(session.command, source_stage, COLOR_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
+            (&image_barrier as *const ImageBarrier).cast()) };
+        offscreen::triangle::record_graph(library, session.command, offscreen::triangle::GraphDrawCommands {
+            pipeline: pipeline_handle, render_pass, framebuffer: framebuffer.handle, extent: draw.extent,
+            clear: draw.clear, buffers: &vertices, index, range: draw.range, instances: draw.instances,
+            base_vertex: draw.base_vertex,
+        })?;
+        let completed = session.finish(&self.0, || {
+            std::mem::forget(Rc::clone(pipeline));
+            std::mem::forget(Rc::clone(draw.target));
+            std::mem::forget(Rc::clone(&framebuffer));
+            std::mem::forget(Rc::clone(&view));
+            for (buffer, _) in &draw.vertices { std::mem::forget(Rc::clone(buffer)); }
+            if let Some((buffer, _, _)) = draw.index { std::mem::forget(Rc::clone(buffer)); }
+            std::mem::forget(Rc::clone(&self.0));
+        });
+        draw.target.set_layout(layout_index, if completed.is_ok() { COLOR_ATTACHMENT } else { UNKNOWN });
+        completed
     }
 }

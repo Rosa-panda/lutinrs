@@ -6,7 +6,7 @@ use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-mod triangle;
+pub(super) mod triangle;
 
 pub(super) const WIDTH: u32 = 8;
 pub(super) const HEIGHT: u32 = 8;

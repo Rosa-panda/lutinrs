@@ -5,7 +5,7 @@ use crate::{BufferDescriptor, BufferUsage, Extent2d, GpuError, TextureDescriptor
 use crate::api::{ColorTargetState, CullMode, DrawRange, FrontFace, IndexFormat, PrimitiveTopology, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode};
 use crate::shader::{FragmentShader, ValueKind, VertexShader, validate_link};
 use std::collections::BTreeMap;
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows"))]
 use std::rc::Rc;
 
 #[derive(Clone, Copy)]
@@ -53,6 +53,13 @@ impl GraphRenderDescriptor<'_> {
         if !self.vertex.bindings().is_empty() || !self.fragment.bindings().is_empty() {
             return Err(invalid("color-only native graph pipeline does not yet bind shader resources"));
         }
+        if self.vertex.varyings().iter().any(|v| v.location >= 16)
+            || self.fragment.inputs().iter().any(|v| v.location >= 16) {
+            return Err(invalid("graph varying locations exceed portable 16-slot baseline"));
+        }
+        if self.topology == PrimitiveTopology::PointList {
+            return Err(invalid("graph point-size output is not yet implemented"));
+        }
         if self.color.format.is_depth() || self.color.write_mask & !0xf != 0 {
             return Err(invalid("invalid graph color target"));
         }
@@ -95,7 +102,11 @@ impl RenderPlan {
             || clear.iter().any(|value| !value.is_finite()) {
             return Err(invalid("render target format/sample/mip/usage/clear mismatch"));
         }
-        target.extent().mip(mip)
+        let extent = target.extent().mip(mip)?;
+        if extent.width() > 4096 || extent.height() > 4096 {
+            return Err(invalid("native graph target exceeds portable viewport baseline"));
+        }
+        Ok(extent)
     }
 
     pub(crate) fn validate_vertex_range(&self, slot: usize, buffer: BufferDescriptor, offset: u64,
@@ -156,7 +167,7 @@ pub fn scan_index_chunk(bytes: &[u8], format: IndexFormat, base_vertex: i32) -> 
 
 /// Fully checked draw inputs, keeping concrete native owners borrowed through
 /// synchronous submission. Backend adapters still check device identity.
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows"))]
 pub(crate) struct PreparedDraw<'a, T, B> {
     pub target: &'a Rc<T>,
     pub mip: u32,

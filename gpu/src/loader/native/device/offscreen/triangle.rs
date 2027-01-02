@@ -284,6 +284,180 @@ impl<'a> Triangle<'a> {
     }
 }
 
+
+#[repr(C)]
+struct DynamicState {
+    s_type: i32, next: *const c_void, flags: u32, count: u32, states: *const i32,
+}
+
+pub(in crate::loader::native::device) struct GraphPipelineResources<'a> {
+    pub(in crate::loader::native::device) pipeline: OwnedResource<'a>,
+    pub(in crate::loader::native::device) layout: OwnedResource<'a>,
+    pub(in crate::loader::native::device) render_pass: OwnedResource<'a>,
+}
+
+pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
+    library: &Library, device: DeviceRef<'a>, descriptor: crate::render_plan::GraphRenderDescriptor<'_>,
+    plan: &crate::render_plan::RenderPlan,
+) -> Result<GraphPipelineResources<'a>, GpuError> {
+    use crate::api::{BlendFactor, BlendOperation, CullMode, FrontFace, PrimitiveTopology, VertexFormat, VertexStepMode};
+    let format = super::native_format(plan.color.format);
+    let attachment = AttachmentDescription {
+        flags: 0, format, samples: 1, load_op: 1, store_op: 0, stencil_load_op: 2, stencil_store_op: 1,
+        initial_layout: COLOR_LAYOUT, final_layout: COLOR_LAYOUT,
+    };
+    let color = AttachmentReference { attachment: 0, layout: COLOR_LAYOUT };
+    let subpass = SubpassDescription { flags: 0, bind_point: 0, input_count: 0, inputs: ptr::null(),
+        color_count: 1, colors: &color, resolves: ptr::null(), depth: ptr::null(), preserve_count: 0, preserves: ptr::null() };
+    let pass = RenderPassInfo {
+        s_type: 38, next: ptr::null(), flags: 0, attachment_count: 1, attachments: &attachment,
+        subpass_count: 1, subpasses: &subpass, dependency_count: 0, dependencies: ptr::null(),
+    };
+    let render_pass = create!(library, device, pass, RenderPassInfo, c"vkCreateRenderPass", "vkCreateRenderPass", c"vkDestroyRenderPass", "vkDestroyRenderPass");
+    let shader = |words: &[u32]| ShaderInfo { s_type: 16, next: ptr::null(), flags: 0,
+        code_size: std::mem::size_of_val(words), code: words.as_ptr() };
+    let vertex_shader = create!(library, device, shader(descriptor.vertex.spirv()), ShaderInfo, c"vkCreateShaderModule", "vkCreateShaderModule", c"vkDestroyShaderModule", "vkDestroyShaderModule");
+    let fragment_shader = create!(library, device, shader(descriptor.fragment.spirv()), ShaderInfo, c"vkCreateShaderModule", "vkCreateShaderModule", c"vkDestroyShaderModule", "vkDestroyShaderModule");
+    let layout_info = LayoutInfo { s_type: 30, next: ptr::null(), flags: 0, set_count: 0,
+        set_layouts: ptr::null(), push_count: 0, push_ranges: ptr::null() };
+    let layout = create!(library, device, layout_info, LayoutInfo, c"vkCreatePipelineLayout", "vkCreatePipelineLayout", c"vkDestroyPipelineLayout", "vkDestroyPipelineLayout");
+    let stage = |stage, module, name| ShaderStage {
+        s_type: 18, next: ptr::null(), flags: 0, stage, module, name, specialization: ptr::null(),
+    };
+    let stages = [stage(1, vertex_shader.handle, c"gpu_vertex".as_ptr()), stage(0x10, fragment_shader.handle, c"gpu_fragment".as_ptr())];
+    let mut bindings = Vec::with_capacity(plan.vertex_buffers.len());
+    let mut attributes = Vec::new();
+    for (slot, buffer) in plan.vertex_buffers.iter().enumerate() {
+        bindings.push(VertexBinding { binding: slot as u32, stride: buffer.stride,
+            input_rate: if buffer.step == VertexStepMode::Vertex { 0 } else { 1 } });
+        for attribute in &buffer.attributes {
+            let format = match attribute.format {
+                VertexFormat::Float32 => 100, VertexFormat::Float32x2 => 103, VertexFormat::Float32x3 => 106,
+                VertexFormat::Float32x4 => 109, VertexFormat::Unorm8x4 => 37, VertexFormat::Snorm8x4 => 38,
+                _ => return Err(GpuError::InvalidDescriptor("unsupported Vulkan graph vertex format")),
+            };
+            attributes.push(VertexAttribute { location: attribute.location, binding: slot as u32, format, offset: attribute.offset });
+        }
+    }
+    let vertex = VertexState { s_type: 19, next: ptr::null(), flags: 0,
+        binding_count: bindings.len() as u32, bindings: bindings.as_ptr(),
+        attribute_count: attributes.len() as u32, attributes: attributes.as_ptr() };
+    let topology = match plan.topology() {
+        PrimitiveTopology::PointList => 0, PrimitiveTopology::LineList => 1, PrimitiveTopology::LineStrip => 2,
+        PrimitiveTopology::TriangleList => 3, PrimitiveTopology::TriangleStrip => 4,
+    };
+    let assembly = AssemblyState { s_type: 20, next: ptr::null(), flags: 0, topology, primitive_restart: 0 };
+    let viewport = ViewportState { s_type: 22, next: ptr::null(), flags: 0, viewport_count: 1,
+        viewports: ptr::null(), scissor_count: 1, scissors: ptr::null() };
+    let dynamic_states = [0, 1]; // viewport, scissor
+    let dynamic = DynamicState { s_type: 27, next: ptr::null(), flags: 0, count: 2, states: dynamic_states.as_ptr() };
+    let raster = RasterState {
+        s_type: 23, next: ptr::null(), flags: 0, depth_clamp: 0, discard: 0, polygon_mode: 0,
+        cull_mode: match plan.cull_mode() { CullMode::None => 0, CullMode::Front => 1, CullMode::Back => 2 },
+        front_face: if plan.front_face() == FrontFace::Clockwise { 1 } else { 0 },
+        depth_bias: 0, bias_constant: 0.0, bias_clamp: 0.0, bias_slope: 0.0, line_width: 1.0,
+    };
+    let multisample = MultisampleState { s_type: 24, next: ptr::null(), flags: 0, samples: 1, sample_shading: 0,
+        min_sample_shading: 0.0, sample_mask: ptr::null(), alpha_to_coverage: 0, alpha_to_one: 0 };
+    let factor = |f| match f {
+        BlendFactor::Zero => 0, BlendFactor::One => 1, BlendFactor::SrcColor => 2, BlendFactor::OneMinusSrcColor => 3,
+        BlendFactor::DstColor => 4, BlendFactor::OneMinusDstColor => 5, BlendFactor::SrcAlpha => 6,
+        BlendFactor::OneMinusSrcAlpha => 7, BlendFactor::DstAlpha => 8, BlendFactor::OneMinusDstAlpha => 9,
+    };
+    let operation = |op| match op {
+        BlendOperation::Add => 0, BlendOperation::Subtract => 1, BlendOperation::ReverseSubtract => 2,
+        BlendOperation::Min => 3, BlendOperation::Max => 4,
+    };
+    let blend_attachment = if let Some(blend) = plan.color.blend {
+        BlendAttachment { blend: 1, source_color: factor(blend.color.source), dest_color: factor(blend.color.destination),
+            color_op: operation(blend.color.operation), source_alpha: factor(blend.alpha.source),
+            dest_alpha: factor(blend.alpha.destination), alpha_op: operation(blend.alpha.operation), write_mask: u32::from(plan.color.write_mask) }
+    } else { BlendAttachment { blend: 0, source_color: 1, dest_color: 0, color_op: 0,
+        source_alpha: 1, dest_alpha: 0, alpha_op: 0, write_mask: u32::from(plan.color.write_mask) } };
+    let blend = BlendState { s_type: 26, next: ptr::null(), flags: 0, logic_enable: 0, logic_op: 0,
+        attachment_count: 1, attachments: &blend_attachment, constants: [0.0; 4] };
+    let info = PipelineInfo {
+        s_type: 28, next: ptr::null(), flags: 0, stage_count: 2, stages: stages.as_ptr(),
+        vertex: &vertex, assembly: &assembly, tessellation: ptr::null(), viewport: &viewport,
+        raster: &raster, multisample: &multisample, depth: ptr::null(), blend: &blend,
+        dynamic: (&dynamic as *const DynamicState).cast(), layout: layout.handle, render_pass: render_pass.handle,
+        subpass: 0, base: NULL_RESOURCE, base_index: -1,
+    };
+    let create_pipeline = direct_command!(library, c"vkCreateGraphicsPipelines", "vkCreateGraphicsPipelines", CreatePipelines);
+    let destroy_pipeline = direct_command!(library, c"vkDestroyPipeline", "vkDestroyPipeline", DestroyResource);
+    let mut pipeline = NULL_RESOURCE;
+    // SAFETY: exact native pipeline ABI and all validated descriptor/graph
+    // modules and borrowed pipeline members remain live for creation.
+    let code = unsafe { create_pipeline(device.as_ptr(), NULL_RESOURCE, 1, &info, ptr::null(), &mut pipeline) };
+    if code != 0 {
+        if pipeline != NULL_RESOURCE { unsafe { destroy_pipeline(device.as_ptr(), pipeline, ptr::null()) }; }
+        return Err(GpuError::NativeError(code));
+    }
+    let pipeline = OwnedResource::new(pipeline, destroy_pipeline, device, "vkCreateGraphicsPipelines")?;
+    // Shader modules can be destroyed after a successful pipeline creation.
+    Ok(GraphPipelineResources { pipeline, layout, render_pass })
+}
+
+pub(in crate::loader::native::device) fn graph_framebuffer<'a>(library: &Library, device: DeviceRef<'a>,
+    pass: Resource, view: Resource, extent: crate::Extent2d) -> Result<OwnedResource<'a>, GpuError> {
+    let info = FramebufferInfo { s_type: 37, next: ptr::null(), flags: 0,
+        render_pass: pass, attachment_count: 1, attachments: &view, width: extent.width(), height: extent.height(), layers: 1 };
+    Ok(create!(library, device, info, FramebufferInfo, c"vkCreateFramebuffer", "vkCreateFramebuffer", c"vkDestroyFramebuffer", "vkDestroyFramebuffer"))
+}
+
+pub(in crate::loader::native::device) struct GraphDrawCommands<'a> {
+    pub pipeline: Resource,
+    pub render_pass: Resource,
+    pub framebuffer: Resource,
+    pub extent: crate::Extent2d,
+    pub clear: [f32; 4],
+    pub buffers: &'a [(Resource, u64)],
+    pub index: Option<(Resource, u64, crate::api::IndexFormat)>,
+    pub range: crate::api::DrawRange,
+    pub instances: crate::api::DrawRange,
+    pub base_vertex: i32,
+}
+
+type SetViewport = unsafe extern "system" fn(Handle, u32, u32, *const Viewport);
+type SetScissor = unsafe extern "system" fn(Handle, u32, u32, *const Rect2d);
+type BindIndex = unsafe extern "system" fn(Handle, Resource, u64, i32);
+type DrawIndexed = unsafe extern "system" fn(Handle, u32, u32, u32, i32, u32);
+
+pub(in crate::loader::native::device) fn record_graph(library: &Library, command: Handle, draw: GraphDrawCommands<'_>) -> Result<(), GpuError> {
+    let begin = direct_command!(library, c"vkCmdBeginRenderPass", "vkCmdBeginRenderPass", BeginRender);
+    let bind_pipeline = direct_command!(library, c"vkCmdBindPipeline", "vkCmdBindPipeline", BindPipeline);
+    let bind_vertices = direct_command!(library, c"vkCmdBindVertexBuffers", "vkCmdBindVertexBuffers", BindVertices);
+    let bind_index = direct_command!(library, c"vkCmdBindIndexBuffer", "vkCmdBindIndexBuffer", BindIndex);
+    let set_viewport = direct_command!(library, c"vkCmdSetViewport", "vkCmdSetViewport", SetViewport);
+    let set_scissor = direct_command!(library, c"vkCmdSetScissor", "vkCmdSetScissor", SetScissor);
+    let draw_vertices = direct_command!(library, c"vkCmdDraw", "vkCmdDraw", Draw);
+    let draw_indexed = direct_command!(library, c"vkCmdDrawIndexed", "vkCmdDrawIndexed", DrawIndexed);
+    let end = direct_command!(library, c"vkCmdEndRenderPass", "vkCmdEndRenderPass", EndRender);
+    let width = draw.extent.width();
+    let height = draw.extent.height();
+    let pass = RenderBegin { s_type: 43, next: ptr::null(), render_pass: draw.render_pass, framebuffer: draw.framebuffer,
+        area: Rect2d { x: 0, y: 0, width, height }, clear_count: 1, clear_values: &draw.clear };
+    let viewport = Viewport { x: 0.0, y: 0.0, width: width as f32, height: height as f32, min_depth: 0.0, max_depth: 1.0 };
+    let scissor = Rect2d { x: 0, y: 0, width, height };
+    let (buffers, offsets): (Vec<_>, Vec<_>) = draw.buffers.iter().copied().unzip();
+    // SAFETY: resource owners and command pool remain alive until completion;
+    // target layout and vertex/index/instance ranges were checked by caller.
+    unsafe {
+        begin(command, &pass, 0);
+        bind_pipeline(command, 0, draw.pipeline);
+        set_viewport(command, 0, 1, &viewport);
+        set_scissor(command, 0, 1, &scissor);
+        if !buffers.is_empty() { bind_vertices(command, 0, buffers.len() as u32, buffers.as_ptr(), offsets.as_ptr()); }
+        if let Some((buffer, offset, format)) = draw.index {
+            bind_index(command, buffer, offset, if format == crate::api::IndexFormat::Uint16 { 0 } else { 1 });
+            draw_indexed(command, draw.range.count, draw.instances.count, draw.range.first, draw.base_vertex, draw.instances.first);
+        } else {
+            draw_vertices(command, draw.range.count, draw.instances.count, draw.range.first, draw.instances.first);
+        }
+        end(command);
+    }
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     use super::*;

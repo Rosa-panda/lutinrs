@@ -211,3 +211,21 @@ indexed/non-indexed instanced draws to owned texture mips, and keeps resources
 through command completion. Actual index bytes are scanned in bounded scratch
 before non-robust draw submission (index buffer requires copy-source usage).
 Persistent Vulkan graph pipelines, shader bind groups and depth remain pending.
+
+The corresponding persistent Vulkan graph pipeline reuses the fixed probe's
+native render-pass, shader, image-view/framebuffer and graphics pipeline ABI.
+Dynamic viewport/scissor permit varying target extents; indexed and instanced
+draws use the same CPU-side bounds validation as Metal. Tracked image layouts
+include color attachments and transition to transfer readback after drawing.
+This color-only graph path currently rejects external shader bindings, depth,
+multisample attachments and point-list point-size output; those are not claimed.
+
+Initial graph rendering limits remain conservative: at most 8 vertex buffers,
+16 attribute/varying locations, 2048-byte stride, and 4096×4096 viewport.
+Vulkan queries actual color-attachment/blend and vertex format support before
+building pipelines; point-size output remains explicitly unsupported.
+
+For local acceptance, `cargo run -p lutinrs-gpu --example graph_render`
+creates typed vertex/fragment graphs, native persistent vertex/index buffers and
+an 8×8 target, submits an indexed instanced draw, and checks packed readback.
+The example is a consumer, not a claim that it was run on each platform.

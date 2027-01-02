@@ -15,7 +15,7 @@ mod native {
 
     struct Library(NonNull<c_void>);
     mod device;
-    pub(crate) use device::persistent::{PersistentBuffer, PersistentDevice, PersistentTexture, PersistentResource};
+    pub(crate) use device::persistent::{PersistentBuffer, PersistentDevice, PersistentTexture, PersistentResource, PersistentRenderPipeline};
 
     #[cfg(any(target_os = "android", target_os = "linux"))]
     mod system {
@@ -199,4 +199,4 @@ pub(crate) fn offscreen_triangle(output: &mut Vec<u8>) -> Result<GraphicsDeviceI
 }
 
 #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-pub(crate) use native::{PersistentBuffer, PersistentDevice, PersistentTexture, PersistentResource};
+pub(crate) use native::{PersistentBuffer, PersistentDevice, PersistentTexture, PersistentResource, PersistentRenderPipeline};
