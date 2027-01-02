@@ -8,11 +8,13 @@
 
 mod arena;
 mod attributes;
+mod bc_decode;
 mod cameras;
 mod color_style;
 mod core;
 mod convex;
 mod curves;
+mod dds;
 mod fog;
 mod exporters;
 mod geometry;
@@ -55,6 +57,7 @@ pub use cameras::{ArrayCamera, Camera, CameraNode, CubeCamera, OrthographicCamer
 pub use curves::{Curve, Curve2, Curve3, Curve3Ext, FrenetFrames, CurveError, CurvePoint, CurvePath, CurvePath2, CurvePath3, LineCurve, LineCurve3, QuadraticBezierCurve, QuadraticBezierCurve3, CubicBezierCurve, CubicBezierCurve3, EllipseCurve, ArcCurve, SplineCurve, ShapePath};
 pub use convex::{ConvexError,ConvexClipPlane,ConvexFaceStyle,ConvexSolid,ConvexMesh};
 pub use core::{Intersection, Layers, NodePath, RayCameraFrame, RaycastError, Raycaster};
+pub use dds::{DDSLoader,DdsError,DdsFormat,DdsKind,DdsAlphaMode,DdsData,DdsTexture};
 pub use exporters::{AssetExportError,GLTFExporter,GltfExportOptions,GltfOutput,OBJExporter,STLExporter};
 pub use fog::{Fog, FogExp2, FogMode};
 pub use geometry::{Bounds, BufferGeometry, GeometryError, GeometryReport};

@@ -261,3 +261,17 @@ The native PNG decoder accepts legal grayscale/indexed/RGB/gray-alpha/RGBA bit-d
 ### Local TGA codec
 
 `TGALoader` decodes raw/RLE 24/32-bit truecolor, 8-bit grayscale and indexed 8/16-bit palette entries, converts BGR(A), handles origin directions and declared alpha, validates bounded palette/packets and v2 footer extension/developer metadata. Output top-left RGBA8; caller may choose texture color space. Unsupported interleaving, premultiplied alpha, other bit depths/profiles return explicit errors. No cloud tests.
+
+### CPU BC block decoding
+
+CompressedMip::decode_bc decodes bounded unsigned BC1/2/3/4/5 blocks, including optional BC1 transparent mode, explicit/interpolated alpha, red/RG channels and edge crop. Texture::decode_bc_mip explicitly chooses image/array/volume/cube interpretation, preserving caller texture state and marking BC*-SRGB color space where encoded. No invented BC5 normal Z, signed BC4/5, BC6H/BC7, ETC/ASTC, implicit GPU mip uploads or exact decoder hardware rounding parity. Source-only.
+
+### BatchedMesh per-instance authoring
+
+BatchedMesh adds stable geometry slot replacement under total vertex/index capacity, count/free-buffer queries, matrix/visibility/geometry/color getters and bounded affine setters, local instance bounds. Linear RGB instance factors flow through CPU and derived Group; GLB shares geometry/accessors across colored material descriptors. Native instance GPU multi-draw sorting/culling and exact batch import regrouping remain renderer/local work. No cloud tests.
+
+Native JSON output also expands BatchedMesh to ordinary shared-geometry/material records with its per-instance linear RGB variants; array instance IDs are not preserved as BatchedMesh on import.
+
+### Local DDS compressed texture resources
+
+`DDSLoader` supports legacy DXT1/3/5, ATI1/ATI2 and DX10 explicit unsigned BC1–5 including SRGB suffixes, 2D, complete six-face cube and DX10 2D arrays. Repackages face-major disk mip chains into per-level layer-major compressed data with exact sizes/metadata/byte bounds; `DdsData::decode_mip` or `DdsTexture::decode_mip` invokes the independent CPU BC subset when requested. Cube arrays, signed/typeless BC, premultiplied/custom alpha and uncompressed/volume DDS remain unsupported; alpha hint is not rewritten. No automatic GPU resource. Source-only, not cloud tested.

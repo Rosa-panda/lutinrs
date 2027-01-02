@@ -538,10 +538,16 @@ fn collect(
                 if let Some(child)=lod_level(lod,world,eye){collect(child,world,depth+1,triangles,override_material,extras,camera_layers,eye)?;}
             }
             crate::AdditionalObject::Batched(batch) => {
+                if !batch.layers.test(camera_layers){return Ok(());}
                 for instance in batch.instances.iter().flatten(){
                     if !instance.object.visible{continue;}
                     let g=batch.geometries.get(instance.geometry_id).and_then(Option::as_ref).ok_or(StudioError::InvalidScene)?;
-                    collect_mesh(g,override_material.unwrap_or(&batch.material),world.child(&instance.object)?,triangles,batch.cast_shadow||instance.object.cast_shadow,batch.receive_shadow||instance.object.receive_shadow)?;
+                    if !instance.color.is_finite(){return Err(StudioError::InvalidScene);}
+                    let base=override_material.unwrap_or(&batch.material);
+                    let tinted;let material=if instance.color==Color::WHITE{base}else{
+                        tinted={let mut m=base.clone();m.color=Color::linear(m.color.r*instance.color.r,m.color.g*instance.color.g,m.color.b*instance.color.b);m};&tinted
+                    };
+                    collect_mesh(g,material,world.child(&instance.object)?,triangles,batch.cast_shadow||instance.object.cast_shadow,batch.receive_shadow||instance.object.receive_shadow)?;
                 }
             }
             crate::AdditionalObject::Clipping(group) => {

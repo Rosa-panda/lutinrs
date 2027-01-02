@@ -131,7 +131,7 @@ impl DerefMut for Lod{fn deref_mut(&mut self)->&mut Object3D{&mut self.object}}
 impl From<Lod> for Node{fn from(v:Lod)->Node{Node::Additional(Box::new(AdditionalObject::Lod(v)))}}
 
 #[derive(Clone,Debug,PartialEq)]
-pub struct BatchInstance{pub geometry_id:usize,pub object:Object3D}
+pub struct BatchInstance{pub geometry_id:usize,pub object:Object3D,pub color:Color}
 #[derive(Clone,Debug,PartialEq)]
 pub struct BatchedMesh{
     pub object:Object3D,pub material:MeshStandardMaterial,
@@ -152,15 +152,55 @@ impl BatchedMesh{
     }
     pub fn add_instance(&mut self,geometry_id:usize)->Result<usize,ObjectError>{
         if self.geometries.get(geometry_id).and_then(Option::as_ref).is_none(){return Err(ObjectError::InvalidReference);}
-        let v=Some(BatchInstance{geometry_id,object:Object3D::new()});
+        let v=Some(BatchInstance{geometry_id,object:Object3D::new(),color:Color::WHITE});
         if let Some(i)=self.instances.iter().position(Option::is_none){self.instances[i]=v;return Ok(i);}
         if self.instances.len()>=self.max_instances{return Err(ObjectError::TooLarge);}
         let i=self.instances.len();self.instances.push(v);Ok(i)
     }
     pub fn set_matrix_at(&mut self,id:usize,matrix:Matrix4)->Result<(),ObjectError>{
-        if matrix.elements.iter().any(|v|!v.is_finite()){return Err(ObjectError::InvalidParameter);}
+        if matrix.elements.iter().any(|v|!v.is_finite())||matrix.elements[3]!=0.0||matrix.elements[7]!=0.0||matrix.elements[11]!=0.0||matrix.elements[15]!=1.0{return Err(ObjectError::InvalidParameter);}
         let v=self.instances.get_mut(id).and_then(Option::as_mut).ok_or(ObjectError::InvalidReference)?;
         v.object.matrix=matrix;v.object.matrix_auto_update=false;Ok(())
+    }
+    pub fn instance_count(&self)->usize{self.instances.iter().flatten().count()}
+    pub fn geometry_count(&self)->usize{self.geometries.iter().flatten().count()}
+    pub fn unused_vertex_count(&self)->Result<usize,ObjectError>{
+        let used=self.geometries.iter().flatten().try_fold(0usize,|n,g|n.checked_add(g.positions.len())).ok_or(ObjectError::TooLarge)?;
+        self.max_vertices.checked_sub(used).ok_or(ObjectError::TooLarge)
+    }
+    pub fn unused_index_count(&self)->Result<usize,ObjectError>{
+        let used=self.geometries.iter().flatten().try_fold(0usize,|n,g|n.checked_add(g.indices.len())).ok_or(ObjectError::TooLarge)?;
+        self.max_indices.checked_sub(used).ok_or(ObjectError::TooLarge)
+    }
+    pub fn get_matrix_at(&self,id:usize)->Result<Matrix4,ObjectError>{Ok(self.instances.get(id).and_then(Option::as_ref).ok_or(ObjectError::InvalidReference)?.object.local_matrix()?)}
+    pub fn get_visible_at(&self,id:usize)->Result<bool,ObjectError>{Ok(self.instances.get(id).and_then(Option::as_ref).ok_or(ObjectError::InvalidReference)?.object.visible)}
+    pub fn get_geometry_id_at(&self,id:usize)->Result<usize,ObjectError>{Ok(self.instances.get(id).and_then(Option::as_ref).ok_or(ObjectError::InvalidReference)?.geometry_id)}
+    pub fn get_color_at(&self,id:usize)->Result<Color,ObjectError>{let c=self.instances.get(id).and_then(Option::as_ref).ok_or(ObjectError::InvalidReference)?.color;if !c.is_finite(){return Err(ObjectError::InvalidParameter);}Ok(c)}
+    pub fn set_color_at(&mut self,id:usize,color:impl Into<Color>)->Result<(),ObjectError>{
+        let color=color.into();if !color.is_finite(){return Err(ObjectError::InvalidParameter);}
+        self.instances.get_mut(id).and_then(Option::as_mut).ok_or(ObjectError::InvalidReference)?.color=color;Ok(())
+    }
+    /// Replace geometry while retaining referenced stable slots and enforcing
+    /// total buffer budgets before committing the replacement.
+    pub fn set_geometry_at(&mut self,id:usize,geometry:BufferGeometry)->Result<(),ObjectError>{
+        geometry.validate()?;
+        let old=self.geometries.get(id).and_then(Option::as_ref).ok_or(ObjectError::InvalidReference)?;
+        if geometry.positions.len()>self.unused_vertex_count()?.checked_add(old.positions.len()).ok_or(ObjectError::TooLarge)?
+            ||geometry.indices.len()>self.unused_index_count()?.checked_add(old.indices.len()).ok_or(ObjectError::TooLarge)?{return Err(ObjectError::TooLarge);}
+        self.geometries[id]=Some(geometry);Ok(())
+    }
+    /// Local batch bounds (all active instances, including invisible ones).
+    pub fn compute_bounding_box(&self)->Result<Option<crate::Box3>,ObjectError>{
+        let mut out=crate::Box3::default();let mut local=std::collections::BTreeMap::new();
+        for i in self.instances.iter().flatten(){
+            let bounds=if let Some(&b)=local.get(&i.geometry_id){b}else{
+                let g=self.geometries.get(i.geometry_id).and_then(Option::as_ref).ok_or(ObjectError::InvalidReference)?;
+                let b=g.compute_bounding_box().ok_or(ObjectError::InvalidParameter)?;
+                let b=crate::Box3::new(b.min,b.max);local.insert(i.geometry_id,b);b
+            };
+            out.union(bounds.transformed(i.object.local_matrix()?)?);
+        }
+        Ok((!out.is_empty()).then_some(out))
     }
     pub fn set_visible_at(&mut self,id:usize,visible:bool)->Result<(),ObjectError>{self.instances.get_mut(id).and_then(Option::as_mut).ok_or(ObjectError::InvalidReference)?.object.visible=visible;Ok(())}
     pub fn set_geometry_id_at(&mut self,id:usize,geometry_id:usize)->Result<(),ObjectError>{
@@ -175,7 +215,7 @@ impl BatchedMesh{
         let mut total=0usize;
         for i in self.instances.iter().flatten(){let g=self.geometries.get(i.geometry_id).and_then(Option::as_ref).ok_or(ObjectError::InvalidReference)?;total=total.checked_add(g.positions.len()).filter(|&n|n<=4_000_000).ok_or(ObjectError::TooLarge)?;}
         let mut group=Group::new();group.object=self.object.clone();
-        for i in self.instances.iter().flatten(){let g=self.geometries.get(i.geometry_id).and_then(Option::as_ref).ok_or(ObjectError::InvalidReference)?;let mut mesh=Mesh::new(g.clone(),self.material.clone());mesh.object=i.object.clone();group.add(mesh);}
+        for i in self.instances.iter().flatten(){let g=self.geometries.get(i.geometry_id).and_then(Option::as_ref).ok_or(ObjectError::InvalidReference)?;let mut material=self.material.clone();if !i.color.is_finite(){return Err(ObjectError::InvalidParameter);}material.color=Color::linear(material.color.r*i.color.r,material.color.g*i.color.g,material.color.b*i.color.b);let mut mesh=Mesh::new(g.clone(),material);mesh.object=i.object.clone();mesh.layers=self.layers;mesh.cast_shadow=self.cast_shadow||i.object.cast_shadow;mesh.receive_shadow=self.receive_shadow||i.object.receive_shadow;group.add(mesh);}
         Ok(group)
     }
 }

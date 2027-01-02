@@ -168,6 +168,24 @@ impl Writer{
                     let mut data=geometry.to_typed()?;data.groups=groups;data.validate()?;
                     self.mesh(&id,&m.object,&data,&materials,None)
                 }
+                crate::AdditionalObject::Batched(batch)=>{
+                    let mut geometry_ids=BTreeMap::<usize,String>::new();let mut material_ids=BTreeMap::<[u32;3],String>::new();let mut children=Vec::new();
+                    for instance in batch.instances.iter().flatten(){
+                        if !instance.color.is_finite(){return Err(ThreeJsonError::Invalid);}
+                        let geometry=if let Some(id)=geometry_ids.get(&instance.geometry_id){id.clone()}else{
+                            let g=batch.geometries.get(instance.geometry_id).and_then(Option::as_ref).ok_or(ThreeJsonError::Invalid)?;
+                            let id=self.geometry(&g.to_typed()?)?;geometry_ids.insert(instance.geometry_id,id.clone());id
+                        };
+                        let key=instance.color.to_array().map(f32::to_bits);
+                        let material=if let Some(id)=material_ids.get(&key){id.clone()}else{
+                            let mut mat=batch.material.clone();mat.color=Color::linear(mat.color.r*instance.color.r,mat.color.g*instance.color.g,mat.color.b*instance.color.b);
+                            let id=self.material(&mat)?;material_ids.insert(key,id.clone());id
+                        };
+                        let mut o=instance.object.clone();o.layers=batch.layers;o.cast_shadow=batch.cast_shadow||o.cast_shadow;o.receive_shadow=batch.receive_shadow||o.receive_shadow;
+                        let child=self.id()?;children.push(self.finish_object(&child,"Mesh",&o,&format!(",\"geometry\":{},\"material\":{}",quote(&geometry),quote(&material)),&[])?);
+                    }
+                    self.finish_object(&id,"Group",&batch.object,"",&children)
+                }
                 crate::AdditionalObject::Line(l)=>self.line(&id,l,"Line"),
                 crate::AdditionalObject::LineLoop(l)=>self.line(&id,l,"LineLoop"),
                 crate::AdditionalObject::LineSegments(l)=>self.line(&id,l,"LineSegments"),

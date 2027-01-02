@@ -29,15 +29,15 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## CPU preview
 
-`lutinrs_three::inspect_studio` — [src/studio.rs](src/studio.rs#L1678)  
-`lutinrs_three::render_camera` — [src/studio.rs](src/studio.rs#L1787)  
-`lutinrs_three::render_four_views` — [src/studio.rs](src/studio.rs#L1604)  
-`lutinrs_three::render_four_views_with_settings` — [src/studio.rs](src/studio.rs#L1613)  
-`lutinrs_three::render_studio` — [src/studio.rs](src/studio.rs#L1224)  
-`lutinrs_three::render_studio_with_settings` — [src/studio.rs](src/studio.rs#L1233)  
+`lutinrs_three::inspect_studio` — [src/studio.rs](src/studio.rs#L1684)  
+`lutinrs_three::render_camera` — [src/studio.rs](src/studio.rs#L1793)  
+`lutinrs_three::render_four_views` — [src/studio.rs](src/studio.rs#L1610)  
+`lutinrs_three::render_four_views_with_settings` — [src/studio.rs](src/studio.rs#L1619)  
+`lutinrs_three::render_studio` — [src/studio.rs](src/studio.rs#L1230)  
+`lutinrs_three::render_studio_with_settings` — [src/studio.rs](src/studio.rs#L1239)  
 `lutinrs_three::StudioError` — [src/studio.rs](src/studio.rs#L12)  
 `lutinrs_three::StudioImage` — [src/studio.rs](src/studio.rs#L61)  
-`lutinrs_three::StudioReport` — [src/studio.rs](src/studio.rs#L1672)  
+`lutinrs_three::StudioReport` — [src/studio.rs](src/studio.rs#L1678)  
 `lutinrs_three::StudioSettings` — [src/studio.rs](src/studio.rs#L46)  
 `lutinrs_three::StudioView` — [src/studio.rs](src/studio.rs#L34)
 
@@ -213,7 +213,7 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 `lutinrs_three::Plane` — [src/math_extended.rs](src/math_extended.rs#L269)  
 `lutinrs_three::Quaternion` — [src/math.rs](src/math.rs#L110)  
 `lutinrs_three::Ray` — [src/math_extended.rs](src/math_extended.rs#L289)  
-`lutinrs_three::SeededRandom` — [src/lib.rs](src/lib.rs#L104)  
+`lutinrs_three::SeededRandom` — [src/lib.rs](src/lib.rs#L107)  
 `lutinrs_three::Sphere` — [src/math_extended.rs](src/math_extended.rs#L249)  
 `lutinrs_three::Spherical` — [src/math_extended.rs](src/math_extended.rs#L327)  
 `lutinrs_three::SphericalHarmonics3` — [src/math_extended.rs](src/math_extended.rs#L338)  
@@ -311,10 +311,10 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## scene objects
 
-`lutinrs_three::AdditionalObject` — [src/objects.rs](src/objects.rs#L199)  
+`lutinrs_three::AdditionalObject` — [src/objects.rs](src/objects.rs#L239)  
 `lutinrs_three::BatchedMesh` — [src/objects.rs](src/objects.rs#L136)  
 `lutinrs_three::BatchInstance` — [src/objects.rs](src/objects.rs#L134)  
-`lutinrs_three::ClippingGroup` — [src/objects.rs](src/objects.rs#L187)  
+`lutinrs_three::ClippingGroup` — [src/objects.rs](src/objects.rs#L227)  
 `lutinrs_three::Line` — [src/objects.rs](src/objects.rs)  
 `lutinrs_three::LineLoop` — [src/objects.rs](src/objects.rs)  
 `lutinrs_three::LineObject` — [src/objects.rs](src/objects.rs#L14)  
@@ -322,20 +322,20 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 `lutinrs_three::Lod` — [src/objects.rs](src/objects.rs#L105)  
 `lutinrs_three::LOD` — [src/objects.rs](src/objects.rs#L107)  
 `lutinrs_three::LodLevel` — [src/objects.rs](src/objects.rs#L103)  
-`lutinrs_three::MeshPrimitive` — [src/objects.rs](src/objects.rs#L209)  
-`lutinrs_three::MultiMesh` — [src/objects.rs](src/objects.rs#L212)  
+`lutinrs_three::MeshPrimitive` — [src/objects.rs](src/objects.rs#L249)  
+`lutinrs_three::MultiMesh` — [src/objects.rs](src/objects.rs#L252)  
 `lutinrs_three::ObjectError` — [src/objects.rs](src/objects.rs#L7)  
 `lutinrs_three::Points` — [src/objects.rs](src/objects.rs#L68)  
 `lutinrs_three::PointsGeometry` — [src/objects.rs](src/objects.rs#L58)  
 `lutinrs_three::Sprite` — [src/objects.rs](src/objects.rs#L78)  
-`lutinrs_three::TypedMesh` — [src/objects.rs](src/objects.rs#L286)
+`lutinrs_three::TypedMesh` — [src/objects.rs](src/objects.rs#L326)
 
 ## static glTF export
 
-`lutinrs_three::export_glb` — [src/glb.rs](src/glb.rs#L780)  
-`lutinrs_three::export_gltf_json` — [src/glb.rs](src/glb.rs#L888)  
+`lutinrs_three::export_glb` — [src/glb.rs](src/glb.rs#L792)  
+`lutinrs_three::export_gltf_json` — [src/glb.rs](src/glb.rs#L900)  
 `lutinrs_three::ExportError` — [src/glb.rs](src/glb.rs#L12)  
-`lutinrs_three::GltfDocument` — [src/glb.rs](src/glb.rs#L887)
+`lutinrs_three::GltfDocument` — [src/glb.rs](src/glb.rs#L899)
 
 ## static glTF import
 
@@ -424,7 +424,7 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 
 ## native Three JSON assets
 
-`lutinrs_three::export_three_json` — [src/three_json.rs](src/three_json.rs#L192)  
+`lutinrs_three::export_three_json` — [src/three_json.rs](src/three_json.rs#L210)  
 `lutinrs_three::ThreeJsonError` — [src/three_json.rs](src/three_json.rs#L10)
 
 ## local image codecs
@@ -433,3 +433,13 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 `lutinrs_three::RGBELoader` — [src/hdr.rs](src/hdr.rs#L11)  
 `lutinrs_three::TGALoader` — [src/tga.rs](src/tga.rs#L131)  
 `lutinrs_three::TgaError` — [src/tga.rs](src/tga.rs#L18)
+
+## local compressed texture codecs
+
+`lutinrs_three::DDSLoader` — [src/dds.rs](src/dds.rs#L182)  
+`lutinrs_three::DdsError` — [src/dds.rs](src/dds.rs#L28)  
+`lutinrs_three::DdsFormat` — [src/dds.rs](src/dds.rs#L43)  
+`lutinrs_three::DdsKind` — [src/dds.rs](src/dds.rs#L71)  
+`lutinrs_three::DdsAlphaMode` — [src/dds.rs](src/dds.rs#L80)  
+`lutinrs_three::DdsData` — [src/dds.rs](src/dds.rs#L88)  
+`lutinrs_three::DdsTexture` — [src/dds.rs](src/dds.rs#L163)

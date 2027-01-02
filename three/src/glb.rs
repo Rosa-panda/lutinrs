@@ -697,16 +697,27 @@ impl Writer {
                 crate::AdditionalObject::TypedMesh(m)=>format!(",\"mesh\":{}",self.typed_mesh(&m.name,m)?),
                 crate::AdditionalObject::MultiMesh(m)=>format!(",\"mesh\":{}",self.multi_mesh(&m.name,m)?),
                 crate::AdditionalObject::Batched(batch) => {
-                    let mut meshes=HashMap::new();
+                    let mut shared=HashMap::<usize,(String,usize)>::new();
+                    let mut meshes=HashMap::<(usize,[u32;3]),usize>::new();
                     let mut children=Vec::new();
                     for instance in batch.instances.iter().flatten() {
-                        let geometry=batch.geometries.get(instance.geometry_id).and_then(Option::as_ref).ok_or(ExportError::InvalidAttribute)?;
-                        let mesh=if let Some(&mesh)=meshes.get(&instance.geometry_id){mesh}else{
-                            let mesh=self.mesh(&batch.name,geometry,&batch.material)?;
-                            meshes.insert(instance.geometry_id,mesh);mesh
+                        if !instance.color.is_finite(){return Err(ExportError::InvalidMaterial);}
+                        let geometry_id=instance.geometry_id;let key=(geometry_id,instance.color.to_array().map(f32::to_bits));
+                        let mesh=if let Some(&mesh)=meshes.get(&key){mesh}else{
+                            if !shared.contains_key(&geometry_id){
+                                let g=batch.geometries.get(geometry_id).and_then(Option::as_ref).ok_or(ExportError::InvalidAttribute)?;
+                                let flat;let g=if batch.material.flat_shading{flat=g.to_flat_shaded()?;&flat}else{g};
+                                shared.insert(geometry_id,self.geometry(g,&batch.material)?);
+                            }
+                            let(attrs,indices)=shared.get(&geometry_id).ok_or(ExportError::InvalidAttribute)?;
+                            let mut material=batch.material.clone();material.color=Color::linear(material.color.r*instance.color.r,material.color.g*instance.color.g,material.color.b*instance.color.b);
+                            let material=self.material(&material)?;let mesh=self.meshes.len();
+                            let json=format!("{{\"name\":{},\"primitives\":[{{\"attributes\":{{{attrs}}},\"indices\":{indices},\"material\":{material},\"mode\":4}}]}}",quote(&batch.name));
+                            self.account_json(json.len())?;self.meshes.push(json);meshes.insert(key,mesh);mesh
                         };
                         let child=self.reserve_node(depth+1)?;
-                        self.store_node(child,&instance.object,&format!(",\"mesh\":{mesh}"))?;
+                        let mut o=instance.object.clone();o.layers=batch.layers;o.cast_shadow=batch.cast_shadow||o.cast_shadow;o.receive_shadow=batch.receive_shadow||o.receive_shadow;
+                        self.store_node(child,&o,&format!(",\"mesh\":{mesh}"))?;
                         children.push(child);
                     }
                     if children.is_empty(){String::new()}else{format!(",\"children\":{}",ids(&children))}
@@ -760,7 +771,8 @@ impl Writer {
                             mesh
                         };
                         let child = self.reserve_node(depth + 1)?;
-                        self.store_node(child, transform, &format!(",\"mesh\":{mesh}"))?;
+                        let mut object=transform.clone();object.layers=m.layers;object.cast_shadow=m.cast_shadow||object.cast_shadow;object.receive_shadow=m.receive_shadow||object.receive_shadow;
+                        self.store_node(child, &object, &format!(",\"mesh\":{mesh}"))?;
                         children.push(child);
                     }
                     format!(",\"children\":{}", ids(&children))
