@@ -151,10 +151,16 @@ pub struct NativeBufferComputePass<'a> {
     pub elements:u32,
 }
 
+/// A bounded typed stream range begins at an aligned offset in an owned buffer.
+#[derive(Clone,Copy)]
+pub struct NativeBufferComputeSlicePass<'a>{pub pipeline:&'a NativeComputePipeline,pub source:(&'a NativeBuffer,u64),pub second:Option<(&'a NativeBuffer,u64)>,pub destination:(&'a NativeBuffer,u64),pub elements:u32}
+/// Conservative portable storage descriptor offset alignment.
+pub const COMPUTE_STORAGE_ALIGNMENT:u64=256;
+
 #[cfg(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows"))]
 pub(crate) struct PreparedBufferComputePass<'a,P,T> {
     pub pipeline:&'a Rc<P>,pub source:&'a Rc<T>,pub second:Option<&'a Rc<T>>,pub destination:&'a Rc<T>,pub count:&'a Rc<T>,
-    pub elements:u32,pub groups:[u32;3],pub threads:u32,pub strides:[u64;3],
+    pub elements:u32,pub groups:[u32;3],pub threads:u32,pub strides:[u64;3],pub offsets:[u64;3],
 }
 
 /// Reusable native same-coordinate typed RGBA storage-image pipeline.
@@ -965,34 +971,47 @@ impl NativeDevice {
     /// native command submission. Each pass consumes the caller's initialized
     /// buffer contents or previous outputs. Per-pass count uniforms are immutable
     /// for the submission; identical counts reuse one private buffer.
-    pub fn execute_buffer_compute_passes(&self,passes:&[NativeBufferComputePass<'_>]) -> Result<(),GpuError> {
+    pub fn execute_buffer_compute_passes(&self,passes:&[NativeBufferComputePass<'_>])->Result<(),GpuError>{
+        if passes.is_empty()||passes.len()>64{return Err(GpuError::InvalidDescriptor("buffer compute sequence requires 1..64 passes"));}
+        self.execute_buffer_compute_slice_passes(&passes.iter().map(|p|NativeBufferComputeSlicePass{pipeline:p.pipeline,source:(p.source,0),second:p.second.map(|buffer|(buffer,0)),destination:(p.destination,0),elements:p.elements}).collect::<Vec<_>>())
+    }
+
+    /// Up to 64 ordered compute passes on aligned bounded owned-buffer slices.
+    /// Count and stride determine each exact byte range; no arbitrary pointers.
+    pub fn execute_buffer_compute_slice_passes(&self,passes:&[NativeBufferComputeSlicePass<'_>])->Result<(),GpuError>{
         if passes.is_empty() || passes.len()>64 { return Err(GpuError::InvalidDescriptor("buffer compute sequence requires 1..64 passes")); }
         let count_descriptor=BufferDescriptor::new(16,BufferUsage::UNIFORM|BufferUsage::COPY_DESTINATION)?;
         let mut groups=Vec::with_capacity(passes.len());
+        let same_buffer=|a:&NativeBuffer,b:&NativeBuffer|{
+            #[cfg(any(target_os="macos",target_os="ios"))]
+            {Rc::ptr_eq(&a.metal,&b.metal)}
+            #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+            {Rc::ptr_eq(&a.vulkan,&b.vulkan)}
+            #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
+            {let _=(a,b);false}
+        };
         for pass in passes {
-            let NativeBufferComputePass { pipeline,source,second,destination,elements }=*pass;
-            self.require_backend(pipeline.backend)?;self.require_backend(source.backend)?;self.require_backend(destination.backend)?;
+            let NativeBufferComputeSlicePass{pipeline,source,second,destination,elements}=*pass;
+            self.require_backend(pipeline.backend)?;self.require_backend(source.0.backend)?;self.require_backend(destination.0.backend)?;
+            let shaders=&pipeline.shader;
             if let Some(second)=second {
-                self.require_backend(second.backend)?;
-                #[cfg(any(target_os="macos",target_os="ios"))]
-                let aliased=[source,second].iter().any(|value|Rc::ptr_eq(&value.metal,&destination.metal));
-                #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
-                let aliased=[source,second].iter().any(|value|Rc::ptr_eq(&value.vulkan,&destination.vulkan));
-                #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
-                let aliased=false;
-                if aliased { return Err(GpuError::InvalidDescriptor("zip map destination must be distinct from inputs")); }
-                pipeline.shader.validate_zip_buffers(elements,[source.descriptor,second.descriptor],destination.descriptor,count_descriptor)?;
-            } else {
-                #[cfg(any(target_os="macos",target_os="ios"))]
-                let aliased=Rc::ptr_eq(&source.metal,&destination.metal);
-                #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
-                let aliased=Rc::ptr_eq(&source.vulkan,&destination.vulkan);
-                #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
-                let aliased=false;
-                if aliased&&pipeline.shader.source_kind()!=pipeline.shader.element_kind(){return Err(GpuError::InvalidDescriptor("mixed stream types require distinct source and destination"));}
-                pipeline.shader.validate_buffers(elements,source.descriptor,destination.descriptor,count_descriptor)?;
+                self.require_backend(second.0.backend)?;
+                shaders.validate_zip_buffers(elements,[source.0.descriptor,second.0.descriptor],destination.0.descriptor,count_descriptor)?;
+            } else {shaders.validate_buffers(elements,source.0.descriptor,destination.0.descriptor,count_descriptor)?;}
+            let dst_len=u64::from(elements)*shaders.element_stride();
+            let src_len=u64::from(elements)*shaders.source_stride();
+            let second_len=u64::from(elements)*shaders.second_stride();
+            for (slice,len) in [(Some(source),src_len),(Some(destination),dst_len),(second,second_len)]{
+                if let Some((buffer,offset))=slice {
+                    if !offset.is_multiple_of(COMPUTE_STORAGE_ALIGNMENT){return Err(GpuError::InvalidDescriptor("compute storage slice offset must be 256-byte aligned"));}
+                    buffer.descriptor.validate_range(offset,len)?;
+                }
             }
-            groups.push(pipeline.shader.dispatch_groups(elements)?);
+            let overlaps=|slice:(&NativeBuffer,u64),len:u64|same_buffer(slice.0,destination.0)&&slice.1<destination.1+dst_len&&destination.1<slice.1+len;
+            if overlaps(source,src_len) && (second.is_some()||source.1!=destination.1||shaders.source_kind()!=shaders.element_kind()) || second.is_some_and(|slice|overlaps(slice,second_len)){
+                return Err(GpuError::InvalidDescriptor("compute slice output overlaps an incompatible input"));
+            }
+            groups.push(shaders.dispatch_groups(elements)?);
         }
         let mut counts=std::collections::BTreeMap::new();
         for pass in passes {
@@ -1003,16 +1022,20 @@ impl NativeDevice {
         #[cfg(any(target_os="macos",target_os="ios"))]
         {
             let native:Vec<_>=passes.iter().zip(groups).map(|(pass,groups)|PreparedBufferComputePass {
-                pipeline:&pass.pipeline.metal,source:&pass.source.metal,second:pass.second.map(|buffer|&buffer.metal),
-                destination:&pass.destination.metal,count:&counts[&pass.elements].metal,elements:pass.elements,groups,threads:pass.pipeline.shader.workgroup_size(),strides:[pass.pipeline.shader.source_stride(),pass.pipeline.shader.element_stride(),pass.pipeline.shader.second_stride()],
+                pipeline:&pass.pipeline.metal,source:&pass.source.0.metal,second:pass.second.map(|(buffer,_)|&buffer.metal),
+                destination:&pass.destination.0.metal,count:&counts[&pass.elements].metal,elements:pass.elements,groups,threads:pass.pipeline.shader.workgroup_size(),
+                strides:[pass.pipeline.shader.source_stride(),pass.pipeline.shader.element_stride(),pass.pipeline.shader.second_stride()],
+                offsets:[pass.source.1,pass.destination.1,pass.second.map_or(0,|(_,offset)|offset)],
             }).collect();
             self.metal.dispatch_compute_passes(&native)
         }
         #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
         {
             let native:Vec<_>=passes.iter().zip(groups).map(|(pass,groups)|PreparedBufferComputePass {
-                pipeline:&pass.pipeline.vulkan,source:&pass.source.vulkan,second:pass.second.map(|buffer|&buffer.vulkan),
-                destination:&pass.destination.vulkan,count:&counts[&pass.elements].vulkan,elements:pass.elements,groups,threads:pass.pipeline.shader.workgroup_size(),strides:[pass.pipeline.shader.source_stride(),pass.pipeline.shader.element_stride(),pass.pipeline.shader.second_stride()],
+                pipeline:&pass.pipeline.vulkan,source:&pass.source.0.vulkan,second:pass.second.map(|(buffer,_)|&buffer.vulkan),
+                destination:&pass.destination.0.vulkan,count:&counts[&pass.elements].vulkan,elements:pass.elements,groups,threads:pass.pipeline.shader.workgroup_size(),
+                strides:[pass.pipeline.shader.source_stride(),pass.pipeline.shader.element_stride(),pass.pipeline.shader.second_stride()],
+                offsets:[pass.source.1,pass.destination.1,pass.second.map_or(0,|(_,offset)|offset)],
             }).collect();
             self.vulkan.dispatch_compute_passes(&native)
         }

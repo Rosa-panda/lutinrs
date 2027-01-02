@@ -1384,7 +1384,7 @@ mod native {
             for pass in passes {
                 self.same(pass.pipeline)?;self.same(pass.source)?;self.same(pass.destination)?;self.same(pass.count)?;
                 if let Some(second)=pass.second { self.same(second)?; }
-                let bytes=pass.strides.map(|stride|u64::from(pass.elements)*stride);
+                let bytes=std::array::from_fn::<_,3,_>(|i|pass.offsets[i]+u64::from(pass.elements)*pass.strides[i]);
                 if pass.threads==0 || pass.groups[0]!=pass.elements.div_ceil(pass.threads) || [pass.source,pass.destination].into_iter().chain(pass.second).zip(bytes).any(|(buffer,size)|(send!(buffer.ptr(),c"length",usize) as u64)<size) || send!(pass.count.ptr(),c"length",usize)<16 {
                     return Err(GpuError::InvalidDescriptor("Metal buffer compute sequence binding range or groups"));
                 }
@@ -1396,10 +1396,10 @@ mod native {
             for pass in passes {
                 let encoder=object(send!(command.as_ptr(),c"computeCommandEncoder",Object),"computeCommandEncoder")?;
                 send!(encoder.as_ptr(),c"setComputePipelineState:",(),Object=>pass.pipeline.ptr());
-                send!(encoder.as_ptr(),c"setBuffer:offset:atIndex:",(),Object=>pass.source.ptr(),usize=>0,usize=>0);
-                send!(encoder.as_ptr(),c"setBuffer:offset:atIndex:",(),Object=>pass.destination.ptr(),usize=>0,usize=>1);
+                send!(encoder.as_ptr(),c"setBuffer:offset:atIndex:",(),Object=>pass.source.ptr(),usize=>pass.offsets[0] as usize,usize=>0);
+                send!(encoder.as_ptr(),c"setBuffer:offset:atIndex:",(),Object=>pass.destination.ptr(),usize=>pass.offsets[1] as usize,usize=>1);
                 send!(encoder.as_ptr(),c"setBuffer:offset:atIndex:",(),Object=>pass.count.ptr(),usize=>0,usize=>2);
-                if let Some(second)=pass.second { send!(encoder.as_ptr(),c"setBuffer:offset:atIndex:",(),Object=>second.ptr(),usize=>0,usize=>3); }
+                if let Some(second)=pass.second { send!(encoder.as_ptr(),c"setBuffer:offset:atIndex:",(),Object=>second.ptr(),usize=>pass.offsets[2] as usize,usize=>3); }
                 let group_size=Size { width:pass.groups[0] as usize,height:1,depth:1 };
                 let threads_per_group=Size { width:pass.threads as usize,height:1,depth:1 };
                 send!(encoder.as_ptr(),c"dispatchThreadgroups:threadsPerThreadgroup:",(),Size=>group_size,Size=>threads_per_group);
