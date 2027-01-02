@@ -32,6 +32,7 @@ struct Context {
     sampler_anisotropy: bool,
     compressed_textures: [bool; 3],
     state: Cell<DeviceState>,
+    idle_command_pool: RefCell<Option<IdleCommandPool>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -47,6 +48,16 @@ impl Context {
     }
     fn reference(&self) -> DeviceRef<'_> {
         DeviceRef { pointer: self.device.pointer, _library: &self.library }
+    }
+}
+
+impl Drop for Context {
+    fn drop(&mut self) {
+        if let Some(idle) = self.idle_command_pool.get_mut().take() {
+            // SAFETY: only a known idle command pool can enter the cache.
+            // Parent device is still alive before its field destructor.
+            unsafe { idle.pool.release(self.device.as_ptr()) };
+        }
     }
 }
 
@@ -96,7 +107,7 @@ fn buffer_usage(usage: BufferUsage) -> u32 {
 impl PersistentDevice {
     pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32, graphics_options: (u32, bool, bool, bool, bool, bool, [bool; 3])) -> Self {
         let (queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures) = graphics_options;
-        Self(Rc::new(Context { device, #[cfg(any(target_os = "windows", target_os = "android"))] presentation: None, #[cfg(any(target_os = "windows", target_os = "android"))] presentation_claimed: Cell::new(false), _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, state: Cell::new(DeviceState::Active) }))
+        Self(Rc::new(Context { device, #[cfg(any(target_os = "windows", target_os = "android"))] presentation: None, #[cfg(any(target_os = "windows", target_os = "android"))] presentation_claimed: Cell::new(false), _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, state: Cell::new(DeviceState::Active), idle_command_pool: RefCell::new(None) }))
     }
 
     #[cfg(any(target_os = "windows", target_os = "android"))]
@@ -674,6 +685,7 @@ struct BufferBarrier {
 }
 
 type CreatePool = unsafe extern "system" fn(Handle, *const CommandPoolInfo, Allocator, *mut Resource) -> i32;
+type ResetPool = unsafe extern "system" fn(Handle, Resource, u32) -> i32;
 type AllocateCommand = unsafe extern "system" fn(Handle, *const CommandAllocateInfo, *mut Handle) -> i32;
 type BeginCommand = unsafe extern "system" fn(Handle, *const CommandBeginInfo) -> i32;
 type EndCommand = unsafe extern "system" fn(Handle) -> i32;
@@ -683,25 +695,58 @@ type FillBuffer = unsafe extern "system" fn(Handle, Resource, u64, u64, u32);
 type CopyBuffer = unsafe extern "system" fn(Handle, Resource, Resource, u32, *const BufferCopy);
 type PipelineBarrier = unsafe extern "system" fn(Handle, u32, u32, u32, u32, *const c_void, u32, *const BufferBarrier, u32, *const c_void);
 
-/// One synchronous command batch. Its pool must not be destroyed until the
-/// native queue reports completion or device loss.
-struct CommandSession<'a> {
-    pool: OwnedResource<'a>,
+/// A reusable, exclusively leased primary command buffer. The context holds
+/// at most one known-idle pool; unknown submissions are never returned to it.
+struct IdleCommandPool {
+    pool: RawResource,
     command: Handle,
+    reset: ResetPool,
+    begin: BeginCommand,
     end: EndCommand,
     submit: QueueSubmit,
     queue_idle: WaitIdle,
     device_idle: WaitIdle,
 }
 
+/// One synchronous command batch. Its pool is recycled only after confirmed
+/// completion, or when recording was aborted before submitting any work.
+struct CommandSession<'a> {
+    context: &'a Context,
+    retained: Option<IdleCommandPool>,
+    command: Handle,
+}
+
 impl<'a> CommandSession<'a> {
     fn begin(context: &'a Context) -> Result<Self, GpuError> {
         context.active()?;
+        let cached = context.idle_command_pool.borrow_mut().take();
+        if let Some(idle) = cached {
+            // SAFETY: this exclusive pool was returned only after completion
+            // (or unsent recording); reset invalidates all old references.
+            let reset = unsafe { (idle.reset)(context.device.as_ptr(), idle.pool.handle, 0) };
+            if reset != 0 {
+                if reset == -4 { context.state.set(DeviceState::Lost); }
+                // SAFETY: no command was submitted from this idle pool.
+                unsafe { idle.pool.release(context.device.as_ptr()) };
+                return Err(GpuError::NativeError(reset));
+            }
+            let info = CommandBeginInfo { s_type: 42, next: ptr::null(), flags: 1, inheritance: ptr::null() };
+            // SAFETY: reset primary buffer, same queue family and one-time usage.
+            let begun = unsafe { (idle.begin)(idle.command, &info) };
+            if begun != 0 {
+                if begun == -4 { context.state.set(DeviceState::Lost); }
+                // SAFETY: this command buffer has not been submitted.
+                unsafe { idle.pool.release(context.device.as_ptr()) };
+                return Err(GpuError::NativeError(begun));
+            }
+            return Ok(Self { context, command: idle.command, retained: Some(idle) });
+        }
         let library = &context.library;
         let device = context.reference();
         let create = direct_command!(library, c"vkCreateCommandPool", "vkCreateCommandPool", CreatePool);
         let destroy = direct_command!(library, c"vkDestroyCommandPool", "vkDestroyCommandPool", DestroyResource);
         let allocate = direct_command!(library, c"vkAllocateCommandBuffers", "vkAllocateCommandBuffers", AllocateCommand);
+        let reset = direct_command!(library, c"vkResetCommandPool", "vkResetCommandPool", ResetPool);
         let begin = direct_command!(library, c"vkBeginCommandBuffer", "vkBeginCommandBuffer", BeginCommand);
         let end = direct_command!(library, c"vkEndCommandBuffer", "vkEndCommandBuffer", EndCommand);
         let submit = direct_command!(library, c"vkQueueSubmit", "vkQueueSubmit", QueueSubmit);
@@ -720,14 +765,16 @@ impl<'a> CommandSession<'a> {
         let info = CommandBeginInfo { s_type: 42, next: ptr::null(), flags: 1, inheritance: ptr::null() };
         // SAFETY: newly allocated primary buffer, one-time usage.
         result(unsafe { begin(command, &info) })?;
-        Ok(Self { pool, command, end, submit, queue_idle, device_idle })
+        Ok(Self { context, command, retained: Some(IdleCommandPool { pool: pool.into_raw(), command, reset, begin, end, submit, queue_idle, device_idle }) })
     }
 
     /// If neither native wait establishes completion, the provided closure must
     /// quarantine every referenced resource owner and the parent context.
-    fn finish(self, context: &Context, quarantine: impl FnOnce()) -> Result<(), GpuError> {
+    fn finish(mut self, context: &Context, quarantine: impl FnOnce()) -> Result<(), GpuError> {
+        if !std::ptr::eq(context, self.context) { return Err(GpuError::InvalidDescriptor("command session belongs to another device")); }
+        let idle = self.retained.as_ref().ok_or(GpuError::InvalidNativeHandle("command pool lease"))?;
         // SAFETY: all recording completed; no work submitted yet.
-        let ended = unsafe { (self.end)(self.command) };
+        let ended = unsafe { (idle.end)(self.command) };
         if ended == -4 { context.state.set(DeviceState::Lost); }
         result(ended)?;
         let info = SubmitInfo {
@@ -736,14 +783,16 @@ impl<'a> CommandSession<'a> {
         };
         // SAFETY: context is thread-local, queue access exclusive; command and
         // referenced resources are live until native completion is established.
-        let submitted = unsafe { (self.submit)(context.queue, 1, &info, NULL_RESOURCE) };
-        let waited = unsafe { (self.queue_idle)(context.queue) };
+        let submitted = unsafe { (idle.submit)(context.queue, 1, &info, NULL_RESOURCE) };
+        let waited = unsafe { (idle.queue_idle)(context.queue) };
         if waited != 0 && waited != -4 {
             // SAFETY: same exclusive device, no other pending submit.
-            let fallback = unsafe { (self.device_idle)(context.device.as_ptr()) };
+            let fallback = unsafe { (idle.device_idle)(context.device.as_ptr()) };
             if fallback != 0 && fallback != -4 {
                 context.state.set(DeviceState::Quarantined);
-                std::mem::forget(self.pool);
+                // The raw pool has no destructor. Remove it from the return
+                // path without resetting/freeing any unproven work.
+                let _quarantined_pool = self.retained.take();
                 quarantine();
                 return Err(GpuError::SubmissionCompletionUnknown(fallback));
             }
@@ -753,6 +802,29 @@ impl<'a> CommandSession<'a> {
         if waited == -4 || submitted == -4 { context.state.set(DeviceState::Lost); }
         result(submitted)?;
         result(waited)
+    }
+}
+
+impl Drop for CommandSession<'_> {
+    fn drop(&mut self) {
+        let Some(idle) = self.retained.take() else { return; };
+        match self.context.state.get() {
+            DeviceState::Active => {
+                let previous = self.context.idle_command_pool.replace(Some(idle));
+                if let Some(previous) = previous {
+                    // SAFETY: previous pool was already idle; keep only one.
+                    unsafe { previous.pool.release(self.context.device.as_ptr()) };
+                }
+            }
+            DeviceState::Lost => {
+                // SAFETY: known device loss, same native resource destruction policy.
+                unsafe { idle.pool.release(self.context.device.as_ptr()) };
+            }
+            DeviceState::Quarantined => {
+                // No native call on a quarantined completion path. Raw pool
+                // ownership is intentionally retained by the device.
+            }
+        }
     }
 }
 
