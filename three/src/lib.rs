@@ -27,6 +27,7 @@ mod math_ops;
 mod vector_ops;
 mod objects;
 mod png;
+mod png_decode;
 mod primitives;
 mod runtime;
 mod scene;
@@ -58,6 +59,7 @@ pub use math_ops::OrderedEuler;
 pub use math::{Color, Euler, Quaternion, Vector2, Vector3};
 pub use objects::{AdditionalObject, BatchedMesh, BatchInstance, ClippingGroup, Line, LineLoop, LineSegments, LineObject, LOD, Lod, LodLevel, ObjectError, Points, PointsGeometry, Sprite};
 pub use math_extended::{Box2, Box3, ClipSpace, ColorManagement, ColorSpace, Cylindrical, EulerOrder, Frustum, FrustumArray, Line3, MathError, MathUtils, Matrix2, Matrix3, Matrix4, Plane, Ray, Sphere, Spherical, SphericalHarmonics3, Triangle, Vector4};
+pub use png_decode::{encode_png_rgba8,decode_png_texture};
 pub use primitives::{
     BoxGeometry, CapsuleGeometry, CatmullRomCurve3, CircleGeometry, ConeGeometry, CylinderGeometry,
     DodecahedronGeometry, IcosahedronGeometry, LatheGeometry, OctahedronGeometry, PlaneGeometry,

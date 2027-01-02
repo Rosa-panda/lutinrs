@@ -85,3 +85,7 @@ RectAreaLight and LightProbe now convert into owned scene nodes and evaluate CPU
 [Individual math method source ledger](THREE_R188_MATH_METHODS.md) records direct methods and native equivalents/remaining gaps, rather than counting a class name as complete.
 
 Color named CSS sRGB keyword table (148 standard names/aliases), #RGB/#RRGGBB and opaque alpha hex, rgb/rgba and hsl/hsla numeric/percentage parser and conversion back to CSS rgb are now available. Nonopaque colors are explicitly rejected because Color has no alpha channel (material opacity is separate); CSS variables/color() syntax remains outside this parser.
+
+Native bounded PNG RGB/RGBA8 non-interlaced texture codec (RGBA encoder and RGB/RGBA decoder) with stored/fixed/dynamic DEFLATE canonical tables, CRC/Adler/length validation and scanline filters 0–4. Original implementation against standard format references; no browser ImageBitmap or arbitrary image codec, ICC transform, palette/grayscale/interlacing support. No cloud compile/test.
+
+GLB native embedded baseColorTexture uses standard PNG bufferView/image/texture/sampler, shared texture identities, sRGB RGBA8 normalized export, row orientation preservation and checked import into shared Arc textures. Texture transforms, nonzero UV sets, advanced map packing/normal/emissive/metallic maps, external URI/JPEG/KTX remain explicitly unsupported. No arbitrary PNG profile/interlace or exact float texture round-trip claim; export quantizes to RGBA8.

@@ -86,6 +86,7 @@ struct Writer {
     unlit: bool,
     lights: Vec<String>,
     cameras: Vec<String>,
+    images:Vec<String>, textures:Vec<String>, samplers:Vec<String>, texture_ids:HashMap<usize,usize>,
 }
 impl Writer {
     fn check_bytes(&self, add: usize) -> Result<(), ExportError> {
@@ -161,8 +162,37 @@ impl Writer {
         self.accessors.push(json);
         Ok(i)
     }
+    fn base_texture(&mut self,texture:&std::sync::Arc<crate::Texture>)->Result<usize,ExportError>{
+        use crate::{TextureFilter as F,Wrapping as W,SourceData as S,TextureMapping as M,ColorManagement,ColorSpace};
+        let key=std::sync::Arc::as_ptr(texture)as usize;
+        if let Some(&i)=self.texture_ids.get(&key){return Ok(i);}
+        if texture.mapping!=M::Uv||texture.offset!=crate::Vector2::default()||texture.repeat!=crate::Vector2::new(1.0,1.0)||texture.center!=crate::Vector2::default()||texture.rotation!=0.0||texture.premultiply_alpha{return Err(ExportError::UnsupportedFeature("GLB texture transform/premultiplication"));}
+        let S::Image(img)=&texture.source.data else{return Err(ExportError::UnsupportedFeature("GLB base texture must be 2D image"));};
+        if img.depth!=1||img.width>4096||img.height>4096||(img.width as usize).checked_mul(img.height as usize).is_none_or(|n|n>4_194_304){return Err(ExportError::TooLarge);}
+        img.validate().map_err(|_|ExportError::InvalidAttribute)?;
+        let mut rgba=Vec::with_capacity(img.width as usize*img.height as usize*4);
+        for y in 0..img.height{let y=if texture.flip_y{img.height-1-y}else{y};for x in 0..img.width{
+            let pixel=img.texel(x,y,0).map_err(|_|ExportError::InvalidAttribute)?;
+            let c=ColorManagement::convert(crate::Color::linear(pixel[0],pixel[1],pixel[2]),texture.color_space,ColorSpace::Srgb);
+            if c.to_array().into_iter().chain([pixel[3]]).any(|v|!v.is_finite()||!(-1e-5..=1.00001).contains(&v)){return Err(ExportError::UnsupportedFeature("base texture color outside sRGB PNG range"));}
+            rgba.extend([c.r,c.g,c.b,pixel[3]].map(|v|(v.clamp(0.0,1.0)*255.0).round()as u8));
+        }}
+        let png=crate::encode_png_rgba8(img.width,img.height,&rgba,true).map_err(|_|ExportError::InvalidAttribute)?;
+        self.check_bytes(png.len().checked_add(3).ok_or(ExportError::TooLarge)?)?;
+        while !self.bin.len().is_multiple_of(4){self.bin.push(0);}
+        let view=self.views.len();let json=format!("{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{}}}",self.bin.len(),png.len());
+        self.account_json(json.len())?;self.views.push(json);self.bin.extend(png);while !self.bin.len().is_multiple_of(4){self.bin.push(0);}
+        let image=self.images.len();let json=format!("{{\"bufferView\":{view},\"mimeType\":\"image/png\"}}");self.account_json(json.len())?;self.images.push(json);
+        let wrap=|w|match w{W::ClampToEdge=>33071,W::Repeat=>10497,W::MirroredRepeat=>33648};
+        let filter=|f|match f{F::Nearest=>9728,F::Linear=>9729,F::NearestMipmapNearest=>9984,F::LinearMipmapNearest=>9985,F::NearestMipmapLinear=>9986,F::LinearMipmapLinear=>9987};
+        if !matches!(texture.mag_filter,F::Nearest|F::Linear){return Err(ExportError::InvalidAttribute);}
+        let sampler=self.samplers.len();let json=format!("{{\"magFilter\":{},\"minFilter\":{},\"wrapS\":{},\"wrapT\":{}}}",filter(texture.mag_filter),filter(texture.min_filter),wrap(texture.wrap_s),wrap(texture.wrap_t));
+        self.account_json(json.len())?;self.samplers.push(json);
+        let i=self.textures.len();let json=format!("{{\"source\":{image},\"sampler\":{sampler}}}");self.account_json(json.len())?;self.textures.push(json);self.texture_ids.insert(key,i);Ok(i)
+    }
     fn material(&mut self, m: &MeshStandardMaterial) -> Result<usize, ExportError> {
-        if m.maps.has_any(){return Err(ExportError::UnsupportedFeature("glTF material textures"));}
+        if m.maps.alpha_map.is_some()||m.maps.has_advanced(){return Err(ExportError::UnsupportedFeature("glTF advanced material textures"));}
+        let base_texture=if let Some(map)=&m.maps.map{format!(",\"baseColorTexture\":{{\"index\":{}}}",self.base_texture(map)?)}else{String::new()};
         if m.physical!=crate::PhysicalParameters::default(){return Err(ExportError::UnsupportedFeature("advanced physical glTF extensions"));}
         if !matches!(&m.model,crate::MaterialModel::Standard|crate::MaterialModel::Physical|crate::MaterialModel::Basic){return Err(ExportError::UnsupportedFeature("non-glTF material model"));}
         if m.options.side==crate::MaterialSide::Back||m.options.wireframe||m.options.alpha_hash||m.options.stencil_write||!m.options.clipping_planes.is_empty()||m.options.blending!=crate::Blending::Normal{return Err(ExportError::UnsupportedFeature("renderer-specific glTF material state"));}
@@ -208,7 +238,7 @@ impl Writer {
         let mode = if m.transparent { "BLEND" } else if m.options.alpha_test>0.0 {"MASK"} else { "OPAQUE" };
         let alpha_cutoff=if mode=="MASK"{format!(",\"alphaCutoff\":{}",m.options.alpha_test)}else{String::new()};
         let c = m.color;
-        let json=format!("{{\"name\":{},\"pbrMetallicRoughness\":{{\"baseColorFactor\":{},\"metallicFactor\":{},\"roughnessFactor\":{}}},\"emissiveFactor\":{},\"alphaMode\":\"{mode}\"{alpha_cutoff},\"doubleSided\":{}{ext}}}",quote(&m.name),nums(&[c.r,c.g,c.b,m.opacity]),m.metalness,m.roughness,nums(&emissive),(m.double_sided||m.options.side==crate::MaterialSide::Double));
+        let json=format!("{{\"name\":{},\"pbrMetallicRoughness\":{{\"baseColorFactor\":{},\"metallicFactor\":{},\"roughnessFactor\":{}{base_texture}}},\"emissiveFactor\":{},\"alphaMode\":\"{mode}\"{alpha_cutoff},\"doubleSided\":{}{ext}}}",quote(&m.name),nums(&[c.r,c.g,c.b,m.opacity]),m.metalness,m.roughness,nums(&emissive),(m.double_sided||m.options.side==crate::MaterialSide::Double));
         if let Some(&i) = self.material_ids.get(&json) {
             return Ok(i);
         }
@@ -225,6 +255,7 @@ impl Writer {
     ) -> Result<(String, usize), ExportError> {
         g.validate()?;
         let count = g.positions.len();
+        if m.maps.map.is_some()&&g.uvs.len()!=count{return Err(ExportError::InvalidAttribute);}
         let bounds = g
             .compute_bounding_box()
             .ok_or(ExportError::InvalidAttribute)?;
@@ -263,6 +294,7 @@ impl Writer {
         if let Some(indices)=indices{if indices.is_empty()||indices.iter().any(|&i|i as usize>=positions.len()){return Err(ExportError::InvalidAttribute);}}
         let mut lo=positions[0];let mut hi=lo;
         for p in positions{lo.x=lo.x.min(p.x);lo.y=lo.y.min(p.y);lo.z=lo.z.min(p.z);hi.x=hi.x.max(p.x);hi.y=hi.y.max(p.y);hi.z=hi.z.max(p.z);}
+        if mat.maps.has_any(){return Err(ExportError::UnsupportedFeature("line/point texture attributes"));}
         let mut material=mat.clone();
         match (&material.model,mode){
             (crate::MaterialModel::LineBasic{linewidth},1) if *linewidth==1.0 => {},
@@ -575,6 +607,7 @@ pub fn export_glb(scene: &Scene) -> Result<Vec<u8>, ExportError> {
         ("cameras", &w.cameras),
         ("bufferViews", &w.views),
         ("accessors", &w.accessors),
+        ("images", &w.images), ("textures", &w.textures), ("samplers", &w.samplers),
     ] {
         if !array.is_empty() {
             json.push_str(&format!(",\"{key}\":[{}]", array.join(",")));

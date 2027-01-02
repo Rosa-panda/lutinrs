@@ -256,7 +256,7 @@ fn material(j: &Json) -> Result<MeshStandardMaterial, ImportError> {
         p.object()?;
         require_absent(
             p,
-            &["baseColorTexture", "metallicRoughnessTexture", "extensions"],
+            &["metallicRoughnessTexture", "extensions"],
         )?;
     }
     let base = pbr.map_or(Ok([1.0; 4]), |p| vector(p, "baseColorFactor", [1.0; 4]))?;
@@ -374,6 +374,7 @@ struct Reader<'a> {
     bin: &'a [u8],
     visited: Vec<bool>,
     allocated: usize,
+    texture_cache:std::collections::HashMap<usize,std::sync::Arc<crate::Texture>>,
 }
 impl<'a> Reader<'a> {
     fn account(&mut self, count: usize, element: usize) -> Result<(), ImportError> {
@@ -461,6 +462,44 @@ impl<'a> Reader<'a> {
         self.account(a.count, N * 4)?;
         a.values()
     }
+    fn base_texture(&mut self,index:usize)->Result<std::sync::Arc<crate::Texture>,ImportError>{
+        use crate::{TextureFilter as F,Wrapping as W};
+        if let Some(texture)=self.texture_cache.get(&index){return Ok(texture.clone());}
+        let texture=array(self.doc,"textures")?.get(index).ok_or(ImportError::InvalidReference)?;
+        require_absent(texture,&["extensions"])?;
+        let image=array(self.doc,"images")?.get(required(texture,"source")?.uint()?).ok_or(ImportError::InvalidReference)?;
+        require_absent(image,&["uri","extensions"])?;
+        if required(image,"mimeType")?.string()? != "image/png"{return Err(ImportError::UnsupportedFeature("non-PNG embedded texture".into()));}
+        let view=array(self.doc,"bufferViews")?.get(required(image,"bufferView")?.uint()?).ok_or(ImportError::InvalidReference)?;
+        require_absent(view,&["byteStride","extensions"])?;
+        if required(view,"buffer")?.uint()?!=0{return Err(ImportError::Unsupported);}
+        let start=uint(view,"byteOffset",0)?;let len=required(view,"byteLength")?.uint()?;
+        let bytes=self.bin.get(start..start.checked_add(len).ok_or(ImportError::TooLarge)?).ok_or(ImportError::InvalidReference)?;
+        let img=crate::decode_png_texture(bytes).map_err(|e|ImportError::UnsupportedFeature(format!("PNG texture: {e}")))?;
+        self.account(img.width as usize*img.height as usize,img.format.channels())?;
+        let mut t=crate::Texture::new(crate::Source::new(crate::SourceData::Image(img)));
+        t.color_space=crate::ColorSpace::Srgb;t.flip_y=false;t.wrap_s=W::Repeat;t.wrap_t=W::Repeat;
+        if let Some(sampler)=texture.get("sampler"){
+            let sampler=array(self.doc,"samplers")?.get(sampler.uint()?).ok_or(ImportError::InvalidReference)?;
+            require_absent(sampler,&["extensions"])?;
+            let wrap=|v|match v{33071=>Ok(W::ClampToEdge),10497=>Ok(W::Repeat),33648=>Ok(W::MirroredRepeat),_=>Err(ImportError::InvalidAttribute)};
+            let filter=|v|match v{9728=>Ok(F::Nearest),9729=>Ok(F::Linear),9984=>Ok(F::NearestMipmapNearest),9985=>Ok(F::LinearMipmapNearest),9986=>Ok(F::NearestMipmapLinear),9987=>Ok(F::LinearMipmapLinear),_=>Err(ImportError::InvalidAttribute)};
+            t.mag_filter=filter(uint(sampler,"magFilter",9729)?)?;
+            if !matches!(t.mag_filter,F::Nearest|F::Linear){return Err(ImportError::InvalidAttribute);}
+            t.min_filter=filter(uint(sampler,"minFilter",9987)?)?;t.wrap_s=wrap(uint(sampler,"wrapS",10497)?)?;t.wrap_t=wrap(uint(sampler,"wrapT",10497)?)?;
+        }
+        let texture=std::sync::Arc::new(t);self.texture_cache.insert(index,texture.clone());Ok(texture)
+    }
+    fn material_at(&mut self,index:usize)->Result<MeshStandardMaterial,ImportError>{
+        let doc=self.doc;
+        let j=array(doc,"materials")?.get(index).ok_or(ImportError::InvalidReference)?;
+        let mut m=material(j)?;
+        if let Some(info)=j.get("pbrMetallicRoughness").and_then(|p|p.get("baseColorTexture")){
+            require_absent(info,&["extensions"])?;
+            if uint(info,"texCoord",0)?!=0{return Err(ImportError::UnsupportedFeature("nonzero texture coordinate set".into()));}
+            m.maps.map=Some(self.base_texture(required(info,"index")?.uint()?)?);
+        }Ok(m)
+    }
     fn geometry(
         &mut self,
         p: &Json,
@@ -518,14 +557,11 @@ impl<'a> Reader<'a> {
                 })
             },
             |i| {
-                material(
-                    array(self.doc, "materials")?
-                        .get(i.uint()?)
-                        .ok_or(ImportError::InvalidReference)?,
-                )
+                self.material_at(i.uint()?)
             },
         )?;
         mat.vertex_colors = !colors.is_empty();
+        if mat.maps.map.is_some()&&uvs.len()!=positions.len(){return Err(ImportError::InvalidAttribute);}
         let geometry = BufferGeometry {
             positions,
             normals,
@@ -548,7 +584,8 @@ impl<'a> Reader<'a> {
         if !colors.is_empty()&&colors.len()!=positions.len(){return Err(ImportError::InvalidAttribute);}
         let indices=if let Some(a)=p.get("indices"){let a=self.accessor(a.uint()?)?;self.account(a.count,4)?;a.indices()?}else{self.account(positions.len(),4)?;(0..positions.len() as u32).collect()};
         if indices.is_empty()||indices.iter().any(|&i|i as usize>=positions.len()){return Err(ImportError::InvalidAttribute);}
-        let mut mat=p.get("material").map_or_else(||Ok(MeshStandardMaterial::default()),|i|material(array(self.doc,"materials")?.get(i.uint()?).ok_or(ImportError::InvalidReference)?))?;
+        let mut mat=p.get("material").map_or_else(||Ok(MeshStandardMaterial::default()),|i|self.material_at(i.uint()?))?;
+        if mat.maps.has_any(){return Err(ImportError::UnsupportedFeature("line/point textures".into()));}
         if mode==0{
             self.account(indices.len(),24)?;
             mat.model=crate::MaterialModel::Points{size:1.0,size_attenuation:false};mat.vertex_colors=!colors.is_empty();
@@ -678,8 +715,6 @@ pub fn import_glb(bytes: &[u8]) -> Result<Scene, ImportError> {
         &[
             "animations",
             "skins",
-            "textures",
-            "images",
         ],
     )?;
     if let Some(extensions) = doc.get("extensions") {
@@ -743,6 +778,7 @@ pub fn import_glb(bytes: &[u8]) -> Result<Scene, ImportError> {
         bin,
         visited: vec![false; nodes.len()],
         allocated: 0,
+        texture_cache:std::collections::HashMap::new(),
     };
     let mut scene = Scene::new();
     if let Some(meta)=root.get("extras").and_then(|e|e.get("lutinrsScene")){

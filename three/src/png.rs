@@ -1,7 +1,7 @@
 //! Minimal original RGB8 PNG encoder with uncompressed zlib blocks.
 use crate::{StudioError, StudioImage};
 
-fn crc32(bytes: &[u8]) -> u32 {
+pub(crate) fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = !0u32;
     for &b in bytes {
         crc ^= u32::from(b);
@@ -11,7 +11,7 @@ fn crc32(bytes: &[u8]) -> u32 {
     }
     !crc
 }
-fn adler32(bytes: &[u8]) -> u32 {
+pub(crate) fn adler32(bytes: &[u8]) -> u32 {
     let (mut a, mut b) = (1u32, 0u32);
     // At most 5552 bytes between reductions keeps both sums in u32.
     for block in bytes.chunks(5552) {
@@ -24,7 +24,7 @@ fn adler32(bytes: &[u8]) -> u32 {
     }
     (b << 16) | a
 }
-fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], bytes: &[u8]) {
+pub(crate) fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], bytes: &[u8]) {
     out.extend((bytes.len() as u32).to_be_bytes());
     let start = out.len();
     out.extend(kind);

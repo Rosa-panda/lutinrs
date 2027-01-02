@@ -127,6 +127,8 @@ The current draft has a broader portable Rust surface than the initial preview:
 - Auto-fit studio renders triangle meshes, lines/point/sprite and fog/scene
   color, with depth and basic alpha blending. GLB retains native line and
   point primitive modes as well as triangles and supported scene metadata.
+  Embedded base-color PNG maps use standard glTF image/texture/sampler records;
+  other texture formats/map types remain explicit gaps.
   Explicit perspective and orthographic camera rendering supports clipped triangle meshes,
   perspective-correct interpolation and camera-space fog. Authored cube/equirectangular
   environment texture and sampled area/SH lights provide approximate lighting.
@@ -157,7 +159,7 @@ with an independent Python stdlib decoder and produces artifacts.
 
 ## Limits / references
 
-No embedded image codec or complete GLTF texture/animation/skin import,
+No complete GLTF texture/animation/skin import (embedded RGB/RGBA8 PNG base-color maps only),
 external URIs, GPU submission, fully general scene clipping, explicit-camera
 nontriangle rasterization, exact area-light/LTC integration and filtered soft shadows,
 physically prefiltered HDR environment/PMREM or exact Three.js/Bevy visual parity. No
