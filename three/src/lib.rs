@@ -67,6 +67,8 @@ mod procedural_paths;
 mod uv_debug;
 mod arena_culling;
 mod light_probe_grid;
+mod sun_shadow_layout;
+pub use sun_shadow_layout::{SunShadowCascade,SunShadowCascadeLayout};
 pub use light_probe_grid::LightProbeGrid;
 pub use arena_culling::FrustumCullBounds;
 pub use uv_debug::{UVsDebug,UvDebugFace,UvDebugLabel,UvDebugLabelKind,UvDebugLayout};
