@@ -45,7 +45,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let values = [-0.75f32, -0.75, 0.0, 1.0, 0.0, 0.0,
         0.75, -0.75, 0.0, 1.0, 1.0, 0.0, 0.0, 0.75, 0.0, 1.0, 0.5, 1.0];
     let mut bytes = Vec::new();
-    for value in values.chunks_exact(6) {
+    for value in values.as_chunks::<6>().0 {
         bytes.extend(value.iter().copied().flat_map(f32::to_ne_bytes));
         if palette { bytes.extend_from_slice(&1u32.to_ne_bytes()); }
     }
