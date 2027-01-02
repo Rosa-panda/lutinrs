@@ -1910,13 +1910,13 @@ impl NativeDevice {
                     let same=attachments.iter().any(|(texture,mip)|same_native_texture(&view.texture,texture)&&view.descriptor.contains_mip(*mip));
                     if same { return Err(GpuError::InvalidDescriptor("graph sampling from the attached mip is unsupported")); }
                 }
-                (BindingKind::ColorTexture1d | BindingKind::ColorTexture1dArray | BindingKind::ColorTexture2d | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::ColorTextureCubeArray | BindingKind::DepthTexture2d, GraphBindingResource::ShapedTexture(view)) => {
+                (BindingKind::ColorTexture1d | BindingKind::ColorTexture1dArray | BindingKind::ColorTexture2d | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::ColorTextureCubeArray | BindingKind::DepthTexture2d | BindingKind::DepthTexture2dArray, GraphBindingResource::ShapedTexture(view)) => {
                     use crate::image::{ViewDimension, ImageUsage, ImageAspect};
                     self.require_backend(view.image.backend)?;
                     let dimension = match expected.shader.kind { BindingKind::ColorTexture1d => ViewDimension::D1, BindingKind::ColorTexture1dArray => ViewDimension::D1Array, BindingKind::ColorTexture3d => ViewDimension::D3,
                         BindingKind::ColorTexture2d | BindingKind::DepthTexture2d => ViewDimension::D2, BindingKind::ColorTextureCube => ViewDimension::Cube, BindingKind::ColorTextureCubeArray => ViewDimension::CubeArray, _ => ViewDimension::D2Array };
                     if view.descriptor.dimension != dimension || matches!(dimension, ViewDimension::D1 | ViewDimension::D1Array) && view.descriptor.mip_count != 1
-                        || view.descriptor.layer_count < expected.shader.minimum_layers || view.descriptor.aspect != if expected.shader.kind==BindingKind::DepthTexture2d{ImageAspect::Depth}else{ImageAspect::Color}
+                        || view.descriptor.layer_count < expected.shader.minimum_layers || view.descriptor.aspect != if matches!(expected.shader.kind,BindingKind::DepthTexture2d|BindingKind::DepthTexture2dArray){ImageAspect::Depth}else{ImageAspect::Color}
                         || !view.image.descriptor.usage().contains(ImageUsage::SAMPLED) {
                         return Err(GpuError::InvalidDescriptor("shaped graph view dimension/usage mismatch"));
                     }
