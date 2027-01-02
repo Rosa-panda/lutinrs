@@ -441,3 +441,8 @@ pub(crate) enum PreparedColorCommand<'a, T> {
     Clear(&'a Rc<T>, u32, [f32;4]),
     Copy(PreparedColorCopy<'a, T>),
 }
+
+pub(crate) enum PreparedBufferCommand<'a, B> {
+    Fill(&'a Rc<B>, crate::native_device::BufferFillRegion),
+    Copy(&'a Rc<B>, &'a Rc<B>, crate::native_device::BufferCopyRegion),
+}

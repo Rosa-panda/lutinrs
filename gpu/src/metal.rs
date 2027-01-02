@@ -844,6 +844,44 @@ mod native {
             self.complete(command, &[source, destination])
         }
 
+        pub(crate) fn execute_buffer_commands(&self, commands: &[crate::render_plan::PreparedBufferCommand<'_, PersistentResource>]) -> Result<(), GpuError> {
+            use crate::render_plan::PreparedBufferCommand as Command;
+            enum Recorded<'a> { Fill(&'a Rc<PersistentResource>, Range, u8), Copy(&'a Rc<PersistentResource>, usize, &'a Rc<PersistentResource>, usize, usize) }
+            let mut prepared = Vec::with_capacity(commands.len());
+            let mut owners = Vec::with_capacity(commands.len() * 2);
+            let size = |v| usize::try_from(v).map_err(|_| GpuError::SizeOverflow);
+            for command in commands {
+                match *command {
+                    Command::Fill(buffer, region) => {
+                        self.same(buffer)?;
+                        prepared.push(Recorded::Fill(buffer, Range { location: size(region.offset)?, length: size(region.size)? }, region.value));
+                        owners.push(buffer);
+                    }
+                    Command::Copy(source, destination, region) => {
+                        self.same(source)?; self.same(destination)?;
+                        if Rc::ptr_eq(source, destination) { return Err(GpuError::InvalidDescriptor("ordered buffer copy aliases source")); }
+                        prepared.push(Recorded::Copy(source, size(region.source_offset)?, destination, size(region.destination_offset)?, size(region.size)?));
+                        owners.push(source); owners.push(destination);
+                    }
+                }
+            }
+            let _pool = Pool::new()?;
+            let buffer = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
+            // Separate ordered native encoders with tracked resource hazards,
+            // one command-buffer completion for the entire dependent sequence.
+            for operation in prepared {
+                let encoder = object(send!(buffer.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder")?;
+                match operation {
+                    Recorded::Fill(buffer, range, value) =>
+                        send!(encoder.as_ptr(), c"fillBuffer:range:value:", (), Object => buffer.ptr(), Range => range, u8 => value),
+                    Recorded::Copy(source, src, destination, dst, size) =>
+                        send!(encoder.as_ptr(), c"copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:", (), Object => source.ptr(), usize => src, Object => destination.ptr(), usize => dst, usize => size),
+                }
+                send!(encoder.as_ptr(), c"endEncoding", ());
+            }
+            self.complete(buffer, &owners)
+        }
+
         pub(crate) fn copy_buffer(&self, source: &Rc<PersistentResource>, source_offset: u64,
             destination: &Rc<PersistentResource>, destination_offset: u64, size: u64) -> Result<(), GpuError> {
             self.same(source)?;
@@ -1073,8 +1111,8 @@ mod native {
             // retain their original initialization if a submission fails.
             let mut writes: Vec<(&Rc<PersistentResource>, u32)> = Vec::with_capacity(commands.len());
             let mut owners: Vec<&Rc<PersistentResource>> = Vec::with_capacity(commands.len() * 2);
-            let initialized = |writes: &[(&Rc<PersistentResource>, u32)], texture: &Rc<PersistentResource>, mip| {
-                texture.initialized_mips.get() & (1 << mip) != 0 || writes.iter().any(|(prior, level)| Rc::ptr_eq(prior, texture) && *level == mip)
+            let initialized = |writes: &[(&Rc<PersistentResource>, u32)], texture: &Rc<PersistentResource>, mip: u32| {
+                texture.initialized_mips.get() & (1u32 << mip) != 0 || writes.iter().any(|(prior, level)| Rc::ptr_eq(prior, texture) && *level == mip)
             };
             for command in commands {
                 match *command {

@@ -250,6 +250,13 @@ pub struct BufferCopyRegion { pub source_offset: u64, pub destination_offset: u6
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BufferFillRegion { pub offset: u64, pub size: u64, pub value: u8 }
 
+/// Ordered buffer operations with explicitly aligned owned ranges.
+#[derive(Clone, Copy)]
+pub enum BufferCommand<'a> {
+    Fill { buffer: &'a NativeBuffer, region: BufferFillRegion },
+    Copy { source: &'a NativeBuffer, destination: &'a NativeBuffer, region: BufferCopyRegion },
+}
+
 #[derive(Clone, Copy)]
 pub struct BufferWrite<'a> { pub offset: u64, pub bytes: &'a [u8] }
 pub struct BufferRead<'a> { pub offset: u64, pub output: &'a mut [u8] }
@@ -603,6 +610,56 @@ impl NativeDevice {
         { self.metal.fill_buffer_regions(&buffer.metal, regions) }
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
         { self.vulkan.fill_buffer_regions(&buffer.vulkan, regions) }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+        { Err(GpuError::NotImplemented(self.backend)) }
+    }
+
+    /// Execute 1..64 ordered fills and copies in one native submission.
+    /// Each operation may consume bytes previously written in this same batch.
+    /// Buffer copies are restricted to independently owned buffers.
+    pub fn execute_buffer_commands(&self, commands: &[BufferCommand<'_>]) -> Result<(), GpuError> {
+        if commands.is_empty() || commands.len() > 64 { return Err(GpuError::InvalidDescriptor("ordered buffer command count must be 1..64")); }
+        for command in commands {
+            match *command {
+                BufferCommand::Fill { buffer, region } => {
+                    self.require_backend(buffer.backend)?;
+                    if !buffer.descriptor.usage().contains(BufferUsage::COPY_DESTINATION) || region.size == 0
+                        || !region.offset.is_multiple_of(4) || !region.size.is_multiple_of(4) {
+                        return Err(GpuError::InvalidDescriptor("ordered buffer fill requires aligned destination usage"));
+                    }
+                    buffer.descriptor.validate_range(region.offset, region.size)?;
+                }
+                BufferCommand::Copy { source, destination, region } => {
+                    self.require_backend(source.backend)?; self.require_backend(destination.backend)?;
+                    #[cfg(any(target_os = "macos", target_os = "ios"))]
+                    let same = Rc::ptr_eq(&source.metal, &destination.metal);
+                    #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+                    let same = Rc::ptr_eq(&source.vulkan, &destination.vulkan);
+                    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+                    let same = false;
+                    if same || !region.size.is_multiple_of(4) || !region.source_offset.is_multiple_of(4) || !region.destination_offset.is_multiple_of(4) {
+                        return Err(GpuError::InvalidDescriptor("ordered buffer copy requires aligned distinct buffers"));
+                    }
+                    crate::command_state::validate_buffer_copy(source.descriptor, region.source_offset, destination.descriptor, region.destination_offset, region.size, false)?;
+                }
+            }
+        }
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        {
+            use crate::render_plan::PreparedBufferCommand as Prepared;
+            self.vulkan.execute_buffer_commands(&commands.iter().map(|command| match *command {
+                BufferCommand::Fill { buffer, region } => Prepared::Fill(&buffer.vulkan, region),
+                BufferCommand::Copy { source, destination, region } => Prepared::Copy(&source.vulkan, &destination.vulkan, region),
+            }).collect::<Vec<_>>())
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            use crate::render_plan::PreparedBufferCommand as Prepared;
+            self.metal.execute_buffer_commands(&commands.iter().map(|command| match *command {
+                BufferCommand::Fill { buffer, region } => Prepared::Fill(&buffer.metal, region),
+                BufferCommand::Copy { source, destination, region } => Prepared::Copy(&source.metal, &destination.metal, region),
+            }).collect::<Vec<_>>())
+        }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { Err(GpuError::NotImplemented(self.backend)) }
     }

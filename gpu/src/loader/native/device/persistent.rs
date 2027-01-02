@@ -791,6 +791,72 @@ impl PersistentDevice {
         session.finish(&self.0, || { std::mem::forget(Rc::clone(buffer)); std::mem::forget(Rc::clone(&self.0)); })
     }
 
+    pub(crate) fn execute_buffer_commands(&self, commands: &[crate::render_plan::PreparedBufferCommand<'_, PersistentBuffer>]) -> Result<(), GpuError> {
+        use crate::render_plan::PreparedBufferCommand as Command;
+        enum Recorded { Fill(Resource, u64, u64, u32), Copy(Resource, Resource, BufferCopy) }
+        let mut prepared = Vec::with_capacity(commands.len());
+        let mut owners = Vec::with_capacity(commands.len() * 2);
+        let mut writes = Vec::with_capacity(commands.len());
+        let mut dependency = Vec::with_capacity(2);
+        let checked_handle = |buffer: &PersistentBuffer, offset, size| {
+            self.check(buffer, offset, usize::try_from(size).map_err(|_| GpuError::SizeOverflow)?)?;
+            buffer.buffer.as_ref().map(|buffer| buffer.handle).ok_or(GpuError::InvalidNativeHandle("ordered command buffer resource"))
+        };
+        let publish = |buffer, offset, size, src_access, dst_access| BufferBarrier {
+            s_type: 44, next: ptr::null(), src_access, dst_access,
+            src_family: u32::MAX, dst_family: u32::MAX, buffer, offset, size
+        };
+        for command in commands {
+            match *command {
+                Command::Fill(buffer, region) => {
+                    let handle = checked_handle(buffer, region.offset, region.size)?;
+                    owners.push(buffer);
+                    writes.push(publish(handle, region.offset, region.size, TRANSFER_WRITE, 0x2000 | TRANSFER_READ | TRANSFER_WRITE | 0x2 | 0x4 | 0x8 | 0x20 | 0x40));
+                    prepared.push(Recorded::Fill(handle, region.offset, region.size, u32::from_ne_bytes([region.value;4])));
+                }
+                Command::Copy(source, destination, region) => {
+                    if Rc::ptr_eq(source, destination) { return Err(GpuError::InvalidDescriptor("ordered buffer copy aliases source")); }
+                    let source_handle = checked_handle(source, region.source_offset, region.size)?;
+                    let destination_handle = checked_handle(destination, region.destination_offset, region.size)?;
+                    owners.push(source); owners.push(destination);
+                    writes.push(publish(destination_handle, region.destination_offset, region.size, TRANSFER_WRITE, 0x2000 | TRANSFER_READ | TRANSFER_WRITE | 0x2 | 0x4 | 0x8 | 0x20 | 0x40));
+                    prepared.push(Recorded::Copy(source_handle, destination_handle, BufferCopy { source: region.source_offset, destination: region.destination_offset, size: region.size }));
+                }
+            }
+        }
+        let library = &self.0.library;
+        let fill = direct_command!(library, c"vkCmdFillBuffer", "vkCmdFillBuffer", FillBuffer);
+        let copy = direct_command!(library, c"vkCmdCopyBuffer", "vkCmdCopyBuffer", CopyBuffer);
+        let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
+        let session = CommandSession::begin(&self.0)?;
+        for operation in &prepared {
+            // SAFETY: all resource identities, ranges and operation directions
+            // validated; execution/transfer memory dependencies follow each op.
+            unsafe {
+                dependency.clear();
+                match operation {
+                    Recorded::Fill(handle, offset, size, pattern) => {
+                        fill(session.command, *handle, *offset, *size, *pattern);
+                        dependency.push(publish(*handle, *offset, *size, TRANSFER_WRITE, TRANSFER_READ | TRANSFER_WRITE));
+                    }
+                    Recorded::Copy(source, destination, region) => {
+                        copy(session.command, *source, *destination, 1, region);
+                        dependency.push(publish(*source, region.source, region.size, TRANSFER_READ, TRANSFER_WRITE));
+                        dependency.push(publish(*destination, region.destination, region.size, TRANSFER_WRITE, TRANSFER_READ | TRANSFER_WRITE));
+                    }
+                }
+                barrier(session.command, TRANSFER_STAGE, TRANSFER_STAGE, 0, 0, ptr::null(), dependency.len() as u32, dependency.as_ptr(), 0, ptr::null());
+            }
+        }
+        // SAFETY: all written ranges remain owned; publish their transfer writes
+        // for host reads and subsequent ordinary graphics/compute consumers.
+        unsafe { barrier(session.command, TRANSFER_STAGE, 0x10000 | 0x4000, 0, 0, ptr::null(), writes.len() as u32, writes.as_ptr(), 0, ptr::null()); }
+        session.finish(&self.0, || {
+            for owner in owners { std::mem::forget(Rc::clone(owner)); }
+            std::mem::forget(Rc::clone(&self.0));
+        })
+    }
+
     pub(crate) fn copy_buffer_batch(&self, source: &Rc<PersistentBuffer>, destination: &Rc<PersistentBuffer>,
         regions: &[crate::native_device::BufferCopyRegion]) -> Result<(), GpuError> {
         if Rc::ptr_eq(source, destination) { return Err(GpuError::InvalidDescriptor("aliased batch buffers")); }
