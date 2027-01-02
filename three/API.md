@@ -817,3 +817,5 @@ Multi-scene native import: `lutinrs_three::GltfSceneBundle`, `lutinrs_three::imp
 `lutinrs_three::VOXLoader`, `VoxDocument`, `VoxModel`, `VoxVoxel`, `VoxPalette`, `VoxError` — [src/vox.rs](src/vox.rs), bounded local MagicaVoxel model records and Red occupancy/RGBA volume data; no scene graph/mesh generation.
 
 `lutinrs_three::ThreeTextureFormat`, `lutinrs_three::ThreeTextureType` — [src/texture_format_size.rs](src/texture_format_size.rs). TextureUtils checked one-level byte length from pinned r188 typed/numeric constants; no GPU support/format decoding implied.
+
+`lutinrs_three::BitmapOptions`, `BitmapRegion`, `BitmapAlphaMode`, `EncodedBitmapLoader` — [src/bitmap_image.rs](src/bitmap_image.rs). Native decoded pixel crop/flip/alpha association with explicit sample-domain semantics; options replace previous settings.

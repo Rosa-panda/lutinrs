@@ -51,6 +51,7 @@ mod lights;
 mod loaders;
 mod local_asset_handlers;
 mod encoded_image;
+mod bitmap_image;
 mod materials;
 mod math;
 mod mesh_cut;
@@ -144,6 +145,7 @@ pub use lights::{
     AmbientLight, DirectionalLight, EnvironmentLight, HemisphereLight, Light, LightKind, PointLight,IESSpotLight,ProjectorLight,ShadowParameters,ShadowMapType,SpotProjection,
     SpotLight, RectAreaLight, LightProbe, LightShadow, DirectionalLightShadow, PointLightShadow, SpotLightShadow,
 };
+pub use bitmap_image::{BitmapAlphaMode,BitmapRegion,BitmapOptions,EncodedBitmapLoader};
 pub use encoded_image::{EncodedImageFormat,EncodedImageLoader,HDRCubeTextureLoader,HdrCubeDataType};
 pub use local_asset_handlers::{LocalAssetMatch,LocalAssetHandlerId,LocalAssetHandlerRegistry};
 pub use loaders::{Cache,Loader,LoaderError,LoadingManager,LoadingTicket,LoadingProgress,LoadingEvent,LoadingEventKind,FileLoader,GLTFLoader,OBJLoader,STLLoader,BufferGeometryLoader,MaterialLoader,ObjectLoader,RawImageLayout,ImageLoader,ImageBitmapLoader,PngImageLoader,TextureLoader,DataTextureLoader,CubeTextureLoader,CompressedTextureLoader};

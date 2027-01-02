@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 649,
+  "count": 653,
   "examples": [
     {
       "name": "model",
@@ -6535,6 +6535,46 @@
       "source_path": "src/texture_format_size.rs",
       "source_line": 29,
       "declared_as": "macro_or_alias",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "BitmapAlphaMode",
+      "rust_path": "lutinrs_three::BitmapAlphaMode",
+      "category": "local asset parsing",
+      "source_path": "src/bitmap_image.rs",
+      "source_line": 11,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "BitmapRegion",
+      "rust_path": "lutinrs_three::BitmapRegion",
+      "category": "local asset parsing",
+      "source_path": "src/bitmap_image.rs",
+      "source_line": 22,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "BitmapOptions",
+      "rust_path": "lutinrs_three::BitmapOptions",
+      "category": "local asset parsing",
+      "source_path": "src/bitmap_image.rs",
+      "source_line": 27,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "EncodedBitmapLoader",
+      "rust_path": "lutinrs_three::EncodedBitmapLoader",
+      "category": "local asset parsing",
+      "source_path": "src/bitmap_image.rs",
+      "source_line": 137,
+      "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
     }
