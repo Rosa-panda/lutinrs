@@ -433,6 +433,28 @@ pub trait CommandEncoder {
     fn finish(self) -> Result<Self::CommandBuffer, GpuError>;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceLimits {
+    pub max_texture_2d_extent: u32,
+    pub max_buffer_bytes: u64,
+    pub max_vertex_bindings: u32,
+    pub max_vertex_attributes: u32,
+    pub max_color_attachments: u32,
+    pub max_bind_groups: u32,
+    pub max_compute_groups: [u32; 3],
+    pub uniform_offset_alignment: u64,
+    pub storage_offset_alignment: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceFeatures {
+    pub sampler_anisotropy: bool,
+    pub multisample_counts: u8,
+    pub compute: bool,
+    pub depth_sampling: bool,
+    pub presentation: bool,
+}
+
 /// Generic native device contract. Resources are opaque safe values, not
 /// Vulkan/Metal handles. Backend implementations are responsible for resource
 /// retention until completed submissions retire. Fixed probes are currently
@@ -453,6 +475,8 @@ pub trait Device {
         ComputePipeline=Self::ComputePipeline, BindGroup=Self::BindGroup, CommandBuffer=Self::CommandBuffer>;
 
     fn backend(&self) -> Backend;
+    fn limits(&self) -> DeviceLimits;
+    fn features(&self) -> DeviceFeatures;
     fn create_buffer(&self, descriptor: BufferDescriptor) -> Result<Self::Buffer, GpuError>;
     fn write_buffer(&self, buffer: &Self::Buffer, offset: u64, bytes: &[u8]) -> Result<(), GpuError>;
     fn read_buffer(&self, buffer: &Self::Buffer, offset: u64, output: &mut [u8]) -> Result<(), GpuError>;
@@ -516,6 +540,15 @@ pub trait BackendProvider {
     type Device: Device;
     fn backend(&self) -> Backend;
     fn request_device(&self, request: DeviceRequest) -> Result<Self::Device, GpuError>;
+}
+
+/// A platform-specific implementation provides its own valid window lease
+/// type (for example a Win32, Android or CAMetalLayer owner). The generic API
+/// never takes an arbitrary integer or pointer as a native window handle.
+pub trait SurfaceProvider: BackendProvider {
+    type WindowLease;
+    type Surface: Surface<View=<Self::Device as Device>::View>;
+    fn create_surface(&self, device: &Self::Device, window: &Self::WindowLease) -> Result<Self::Surface, SurfaceError>;
 }
 
 #[cfg(test)]

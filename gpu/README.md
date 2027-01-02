@@ -114,3 +114,11 @@ shared nodes once, rather than repeatedly expanding an expression tree.
 Arithmetic, dot/cross/normalize/reflect, clamp/mix/pow, vector scaling and
 components are supported. General vertex/compute stages, texture sampling,
 matrices, bindings and control flow are not yet part of this initial lowering.
+
+The `command_state` module supplies reusable render/compute/copy encoder
+state transitions, checked buffer-copy ranges and monotonic retirement
+bookkeeping. It never assumes submission completion: a backend must use
+native synchronization to advance completion, and retain pending owners on
+ambiguous driver waits. `api::SurfaceProvider` expects an owned platform
+window lease, not an unrestricted raw pointer. Native platform window
+adapters remain a separate implementation step.
