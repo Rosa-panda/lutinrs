@@ -1861,8 +1861,8 @@ impl NativeDevice {
             };
             if !shared_depth { return Err(GpuError::InvalidDescriptor("graph sequence requires a matching shared depth/stencil attachment")); }
             let additional = indirects.map_or(&[][..],|groups| groups[number].1.as_slice());
-            let (extent, _) = self.validate_draw(draw.pipeline, target, mip, request, additional, clear)?;
-            for span in additional { self.validate_geometry(draw.pipeline, DrawRequest { range:span.range,instances:span.instances,base_vertex:span.base_vertex,..request })?; }
+            let (extent, first_maximum) = self.validate_draw(draw.pipeline, target, mip, request, additional, clear)?;
+            if let Some(groups) = indirects { self.validate_indirect_geometry(draw.pipeline,request,additional,groups[number].0,first_maximum)?; }
             let (viewport, scissor) = crate::render_plan::validate_draw_area(extent, request.viewport, request.scissor)?;
             areas.push((extent, viewport, scissor));
         }
@@ -1941,6 +1941,35 @@ impl NativeDevice {
         self.draw_graph_inner(pipeline, depth.texture, depth.mip, request, additional, [depth.clear, 0.0, 0.0, 0.0], None)
     }
 
+    fn validate_indirect_geometry(&self,pipeline:&NativeRenderPipeline,request:DrawRequest<'_>,additional:&[DrawSpan<'_>],arguments:&NativeIndirectDraws,first_maximum:u32) -> Result<(),GpuError> {
+        // Sealed packets are immutable, and every range/instance count was
+        // proved at creation. Geometry/material/area are shared by all.
+        // Per-vertex/instance bounds are monotone: one aggregate check
+        // suffices after exact index maxima have been established.
+        let mut maximum = first_maximum;
+        if arguments.indexed {
+            let mutable = request.index.is_some_and(|index| index.buffer.immutable_indices.is_none());
+            let mut proven = std::collections::BTreeMap::new();
+            if mutable { proven.insert((request.range.first, request.range.count, request.base_vertex), first_maximum); }
+            for span in additional {
+                let key = (span.range.first, span.range.count, span.base_vertex);
+                let bound = match proven.get(&key) {
+                    Some(&bound) => bound,
+                    None => {
+                        let bound = self.geometry_maximum_vertex(pipeline, DrawRequest { range: span.range, instances: span.instances, base_vertex: span.base_vertex, ..request })?;
+                        if mutable { proven.insert(key, bound); }
+                        bound
+                    }
+                };
+                maximum = maximum.max(bound);
+            }
+        } else {
+            maximum = maximum.max(arguments.maximum_range_last);
+        }
+        self.validate_vertex_buffers(pipeline, DrawRequest { instances: DrawRange { first: arguments.maximum_instance_last, count: 1 }, ..request }, maximum)?;
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_graph_inner(&self, pipeline: &NativeRenderPipeline, target: &NativeTexture, mip: u32,
         request: DrawRequest<'_>, additional: &[DrawSpan<'_>], clear: [f32; 4], indirect: Option<&NativeIndirectDraws>) -> Result<(), GpuError> {
@@ -1957,31 +1986,7 @@ impl NativeDevice {
         let (extent, first_maximum) = self.validate_draw(pipeline, target, mip, request, additional, clear)?;
         let (viewport, scissor) = crate::render_plan::validate_draw_area(extent, request.viewport, request.scissor)?;
         if let Some(arguments) = indirect {
-            // Sealed packets are immutable, and every range/instance count was
-            // proved at creation. Geometry/material/area are shared by all.
-            // Per-vertex/instance bounds are monotone: one aggregate check
-            // suffices after exact index maxima have been established.
-            let mut maximum = first_maximum;
-            if arguments.indexed {
-                let mutable = request.index.is_some_and(|index| index.buffer.immutable_indices.is_none());
-                let mut proven = std::collections::BTreeMap::new();
-                if mutable { proven.insert((request.range.first, request.range.count, request.base_vertex), first_maximum); }
-                for span in additional {
-                    let key = (span.range.first, span.range.count, span.base_vertex);
-                    let bound = match proven.get(&key) {
-                        Some(&bound) => bound,
-                        None => {
-                            let bound = self.geometry_maximum_vertex(pipeline, DrawRequest { range: span.range, instances: span.instances, base_vertex: span.base_vertex, ..request })?;
-                            if mutable { proven.insert(key, bound); }
-                            bound
-                        }
-                    };
-                    maximum = maximum.max(bound);
-                }
-            } else {
-                maximum = maximum.max(arguments.maximum_range_last);
-            }
-            self.validate_vertex_buffers(pipeline, DrawRequest { instances: DrawRange { first: arguments.maximum_instance_last, count: 1 }, ..request }, maximum)?;
+            self.validate_indirect_geometry(pipeline,request,additional,arguments,first_maximum)?;
         } else {
             for span in additional {
                 let geometry = span.geometry.unwrap_or(DrawGeometry { vertex_buffers: request.vertex_buffers, index: request.index });
