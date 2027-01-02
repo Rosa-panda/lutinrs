@@ -339,6 +339,37 @@ impl LightShadow{
     pub fn parameters(&self)->ShadowParameters{ShadowParameters{intensity:self.intensity,bias:self.bias,normal_bias:self.normal_bias,radius:self.radius,map_size:self.map_size,blur_samples:self.blur_samples,map_type:self.map_type,auto_update:self.auto_update,needs_update:self.needs_update}}
     pub fn validate(&self)->Result<(),crate::MathError>{self.parameters().validate()}
     pub fn view_projection(&self)->Result<crate::Matrix4,crate::MathError>{self.validate()?;Ok(self.camera.projection_matrix.multiplied(self.camera.view_matrix()?))}
+    /// The shadow camera's world-space culling volume (r188 getFrustum).
+    #[doc(alias="getFrustum")]
+    pub fn frustum(&self)->Result<crate::Frustum,crate::MathError>{
+        crate::Frustum::from_projection_matrix(self.view_projection()?,self.camera.clip_space)
+    }
+    /// r188 LightShadow._updateMatrix world-to-shadow-texture projection for
+    /// the default full map. Native ClipSpace controls depth conversion:
+    /// even reversed OpenGl matrices retain the [-1,1] clip interval here.
+    pub fn shadow_matrix(&self)->Result<crate::Matrix4,crate::MathError>{
+        self.shadow_matrix_in_atlas([1,1],[0,0,1,1])
+    }
+    /// World-to-shadow-texture matrix for an atlas subrectangle, using the
+    /// r188 frameExtents and viewport scaling. All coordinates are integer
+    /// tile units; no target allocation or shadow rendering is performed.
+    pub fn shadow_matrix_in_atlas(&self,frame_extents:[u32;2],viewport:[u32;4])->Result<crate::Matrix4,crate::MathError>{
+        shadow_atlas_matrix(&self.camera,self.view_projection()?,frame_extents,viewport)
+    }
+    /// Render scheduling policy, with no implied map allocation.
+    pub fn should_update(&self)->bool{self.auto_update||self.needs_update}
+    /// Call after a successful external shadow-map update, not after a failed one.
+    pub fn mark_updated(&mut self){self.needs_update=false;}
+}
+fn shadow_atlas_matrix(camera:&crate::Camera,projection_view:crate::Matrix4,frame_extents:[u32;2],viewport:[u32;4])->Result<crate::Matrix4,crate::MathError>{
+    let [fw,fh]=frame_extents;let [x,y,w,h]=viewport;
+    if fw==0||fh==0||w==0||h==0||x.checked_add(w).is_none_or(|n|n>fw)||y.checked_add(h).is_none_or(|n|n>fh){return Err(crate::MathError::InvalidParameter);}
+    let sx=(0.5*f64::from(w)/f64::from(fw))as f32;let sy=(0.5*f64::from(h)/f64::from(fh))as f32;
+    let tx=(f64::from(x)/f64::from(fw)+0.5*f64::from(w)/f64::from(fw))as f32;
+    let ty=(f64::from(y)/f64::from(fh)+0.5*f64::from(h)/f64::from(fh))as f32;
+    let (sz,tz)=match camera.clip_space{crate::ClipSpace::OpenGl=>(0.5,0.5),crate::ClipSpace::ZeroToOne=>(1.0,0.0)};
+    let matrix=crate::Matrix4::from_rows([[sx,0.0,0.0,tx],[0.0,sy,0.0,ty],[0.0,0.0,sz,tz],[0.0,0.0,0.0,1.0]]).multiplied(projection_view);
+    if matrix.elements.iter().any(|v|!v.is_finite()){return Err(crate::MathError::NonFinite);}Ok(matrix)
 }
 
 impl From<RectAreaLight> for Light{
@@ -371,6 +402,25 @@ impl SpotLightShadow{
 }
 #[derive(Clone,Debug,PartialEq)]pub struct PointLightShadow{pub cameras:[crate::PerspectiveCamera;6],pub parameters:ShadowParameters}
 impl PointLightShadow{
+    /// Native cube shadow faces use six independent perspective cameras.
+    /// +X,-X,+Y,-Y,+Z,-Z ordering is the same as PointLightShadow.update.
+    pub fn face_camera(&self,face:usize)->Option<&crate::PerspectiveCamera>{self.cameras.get(face)}
+    pub fn face_frustum(&self,face:usize)->Result<crate::Frustum,crate::MathError>{
+        self.parameters.validate()?;
+        let camera=&self.face_camera(face).ok_or(crate::MathError::InvalidParameter)?.camera;
+        let projection_view=camera.projection_matrix.multiplied(camera.view_matrix()?);
+        crate::Frustum::from_projection_matrix(projection_view,camera.clip_space)
+    }
+    /// Project onto a selected face's ordinary normalized shadow map or a
+    /// caller-selected atlas tile. Cube sampling itself is backend-owned.
+    pub fn face_shadow_matrix(&self,face:usize,frame_extents:[u32;2],viewport:[u32;4])->Result<crate::Matrix4,crate::MathError>{
+        self.parameters.validate()?;
+        let camera=&self.face_camera(face).ok_or(crate::MathError::InvalidParameter)?.camera;
+        let projection_view=camera.projection_matrix.multiplied(camera.view_matrix()?);
+        shadow_atlas_matrix(camera,projection_view,frame_extents,viewport)
+    }
+    pub fn should_update(&self)->bool{self.parameters.auto_update||self.parameters.needs_update}
+    pub fn mark_updated(&mut self){self.parameters.needs_update=false;}
     pub fn new(near:f32,far:f32)->Result<Self,crate::MathError>{
         let c=crate::PerspectiveCamera::try_new(90.0,1.0,near,far)?;Ok(Self{cameras:std::array::from_fn(|_|c.clone()),parameters:ShadowParameters::default()})
     }
