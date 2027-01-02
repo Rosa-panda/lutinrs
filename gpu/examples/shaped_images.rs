@@ -1,5 +1,5 @@
 //! Ordinary owned native 3D, array and cube resources; no rendering claimed.
-use lutinrs_gpu::{Backend, native_device::NativeDevice, image::{Extent3d, ImageDescriptor, ImageShape, ImageFormat, ImageUsage, ImageViewDescriptor, ImageAspect, ViewDimension}};
+use lutinrs_gpu::{Backend, native_device::NativeDevice, image::{Extent3d, ImageDescriptor, ImageShape, ImageFormat, ImageUsage, ImageViewDescriptor, ImageAspect, ViewDimension, ImageRegion, Origin3d}};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend = if cfg!(any(target_os="macos", target_os="ios")) { Backend::Metal } else { Backend::Vulkan };
     let device = NativeDevice::open(backend)?;
@@ -15,8 +15,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })?;
         let layer = layers - 1;
         let size = image.descriptor().subresource_bytes(1, layer)?;
-        let source: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+        let mut source: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
         device.upload_image(&image, 1, layer, &source)?;
+        let region = ImageRegion { mip: 1, base_layer: layer, layer_count: 1, origin: Origin3d { x: 1, y: 0, z: 0 }, extent: Extent3d::new(1,1,1)? };
+        let patch = [255,0,0,255];
+        device.upload_image_region(&image, region, &patch)?;
+        source[4..8].copy_from_slice(&patch);
+        let mut patch_read = [0;4];
+        device.read_image_region(&image, region, &mut patch_read)?;
+        assert_eq!(patch_read, patch);
         let mut output = vec![0; size];
         let copy = device.create_image(image.descriptor())?;
         device.copy_image(&image, 1, layer, &copy, 1, layer)?;

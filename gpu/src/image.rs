@@ -273,6 +273,25 @@ pub struct ImageRegion {
 }
 
 impl ImageRegion {
+    /// Tight native baseline byte count for exactly one array layer.
+    pub fn native_packed_bytes(self, image: ImageDescriptor) -> Result<usize, GpuError> {
+        self.validate(image)?;
+        image.validate_native_baseline()?;
+        if self.layer_count != 1 || [self.origin.x,self.origin.y,self.origin.z,self.extent.width,self.extent.height,self.extent.depth].into_iter().any(|n| n > i32::MAX as u32) {
+            return Err(invalid("native shaped region requires one layer and bounded offsets/extent"));
+        }
+        let bytes = u64::from(self.extent.width).checked_mul(u64::from(self.extent.height))
+            .and_then(|n| n.checked_mul(u64::from(self.extent.depth))).and_then(|n| n.checked_mul(u64::from(image.format.block().bytes))).ok_or(GpuError::SizeOverflow)?;
+        let bytes = usize::try_from(bytes).map_err(|_| GpuError::SizeOverflow)?;
+        if bytes > isize::MAX as usize { return Err(GpuError::SizeOverflow); }
+        Ok(bytes)
+    }
+
+    pub fn is_full_subresource(self, image: ImageDescriptor) -> Result<bool, GpuError> {
+        self.validate(image)?;
+        Ok(self.layer_count == 1 && self.origin == Origin3d::default() && self.extent == image.extent.mip(self.mip)?)
+    }
+
     pub fn full(image: ImageDescriptor, mip: u32, base_layer: u32, layer_count: u32) -> Result<Self, GpuError> {
         let region = Self { mip, base_layer, layer_count, origin: Origin3d::default(), extent: image.extent.mip(mip)? };
         region.validate(image)?;

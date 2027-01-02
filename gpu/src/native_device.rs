@@ -524,16 +524,22 @@ impl NativeDevice {
 
     /// Upload a complete, tightly packed single layer/mip (or 3D volume).
     pub fn upload_image(&self, image: &NativeImage, mip: u32, layer: u32, bytes: &[u8]) -> Result<(), GpuError> {
+        self.upload_image_region(image, crate::image::ImageRegion::full(image.descriptor, mip, layer, 1)?, bytes)
+    }
+
+    /// Upload a tightly packed region of an owned image; partial writes preserve initialized surrounding texels.
+    pub fn upload_image_region(&self, image: &NativeImage, region: crate::image::ImageRegion, bytes: &[u8]) -> Result<(), GpuError> {
         self.require_backend(image.backend)?;
-        let index = image.descriptor.subresource_index(mip, layer)?;
+        let index = image.descriptor.subresource_index(region.mip, region.base_layer)?;
         if !image.descriptor.usage().contains(crate::image::ImageUsage::COPY_DESTINATION)
-            || bytes.len() != image.descriptor.subresource_bytes(mip, layer)? {
+            || bytes.len() != region.native_packed_bytes(image.descriptor)?
+            || !region.is_full_subresource(image.descriptor)? && !image.initialized[index].get() {
             return Err(GpuError::InvalidDescriptor("image upload requires exact subresource size and destination usage"));
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        let result = self.metal.upload_shaped_image(&image.metal, image.descriptor, mip, layer, bytes);
+        let result = self.metal.upload_shaped_image(&image.metal, image.descriptor, region, bytes);
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        let result = self.vulkan.upload_shaped_image(&image.vulkan, mip, layer, bytes);
+        let result = self.vulkan.upload_shaped_image(&image.vulkan, region, bytes);
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         let result = Err(GpuError::NotImplemented(self.backend));
         image.initialized[index].set(result.is_ok());
@@ -542,16 +548,20 @@ impl NativeDevice {
 
     /// Read a complete initialized mip/layer (or 3D volume) without row padding.
     pub fn read_image(&self, image: &NativeImage, mip: u32, layer: u32, output: &mut [u8]) -> Result<(), GpuError> {
+        self.read_image_region(image, crate::image::ImageRegion::full(image.descriptor, mip, layer, 1)?, output)
+    }
+
+    pub fn read_image_region(&self, image: &NativeImage, region: crate::image::ImageRegion, output: &mut [u8]) -> Result<(), GpuError> {
         self.require_backend(image.backend)?;
-        let index = image.descriptor.subresource_index(mip, layer)?;
+        let index = image.descriptor.subresource_index(region.mip, region.base_layer)?;
         if !image.initialized[index].get() || !image.descriptor.usage().contains(crate::image::ImageUsage::COPY_SOURCE)
-            || output.len() != image.descriptor.subresource_bytes(mip, layer)? {
+            || output.len() != region.native_packed_bytes(image.descriptor)? {
             return Err(GpuError::InvalidDescriptor("image read requires initialized subresource, exact size and source usage"));
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        let result = self.metal.read_shaped_image(&image.metal, image.descriptor, mip, layer, output);
+        let result = self.metal.read_shaped_image(&image.metal, image.descriptor, region, output);
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        let result = self.vulkan.read_shaped_image(&image.vulkan, mip, layer, output);
+        let result = self.vulkan.read_shaped_image(&image.vulkan, region, output);
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         let result = Err(GpuError::NotImplemented(self.backend));
         if result.is_err() { image.initialized[index].set(false); }

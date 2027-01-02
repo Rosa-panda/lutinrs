@@ -476,11 +476,10 @@ mod native {
                 "newTextureWithDescriptor shaped image").map(|object| self.own(object))
         }
 
-        fn shaped_transfer(descriptor: crate::image::ImageDescriptor, mip: u32) -> Result<ShapedTransfer, GpuError> {
+        fn shaped_transfer(descriptor: crate::image::ImageDescriptor, extent: crate::image::Extent3d) -> Result<ShapedTransfer, GpuError> {
             if matches!(descriptor.shape(), crate::image::ImageShape::D1 { .. }) {
                 return Err(GpuError::NotImplemented(Backend::Metal));
             }
-            let extent = descriptor.extent().mip(mip)?;
             let size = Size { width: extent.width() as usize, height: extent.height() as usize, depth: extent.depth() as usize };
             let row = size.width.checked_mul(descriptor.format().block().bytes as usize).ok_or(GpuError::SizeOverflow)?;
             let padded = row.checked_add(255).ok_or(GpuError::SizeOverflow)? & !255;
@@ -491,9 +490,9 @@ mod native {
         }
 
         pub(crate) fn upload_shaped_image(&self, image: &Rc<PersistentResource>, descriptor: crate::image::ImageDescriptor,
-            mip: u32, layer: u32, bytes: &[u8]) -> Result<(), GpuError> {
+            region: crate::image::ImageRegion, bytes: &[u8]) -> Result<(), GpuError> {
             self.same(image)?;
-            let layout = Self::shaped_transfer(descriptor, mip)?;
+            let layout = Self::shaped_transfer(descriptor, region.extent)?;
             let _pool = Pool::new()?;
             let staging = self.staging(layout.total)?;
             let contents = object(send!(staging.ptr(), c"contents", Object), "MTLBuffer contents")?.cast::<u8>();
@@ -506,12 +505,12 @@ mod native {
             }
             let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
             let blit = object(send!(command.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder")?;
-            let origin = Origin { x: 0, y: 0, z: 0 };
+            let origin = Origin { x: region.origin.x as usize, y: region.origin.y as usize, z: region.origin.z as usize };
             // Metal array/cube layers use slice index; a 3D volume is slice zero
             // and has its depth in sourceSize / bytesPerImage.
             send!(blit.as_ptr(), c"copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:", (),
                 Object => staging.ptr(), usize => 0, usize => layout.padded, usize => layout.slice, Size => layout.size,
-                Object => image.ptr(), usize => layer as usize, usize => mip as usize, Origin => origin);
+                Object => image.ptr(), usize => region.base_layer as usize, usize => region.mip as usize, Origin => origin);
             send!(blit.as_ptr(), c"endEncoding", ());
             self.complete(command, &[image, &staging])
         }
@@ -553,16 +552,16 @@ mod native {
         }
 
         pub(crate) fn read_shaped_image(&self, image: &Rc<PersistentResource>, descriptor: crate::image::ImageDescriptor,
-            mip: u32, layer: u32, output: &mut [u8]) -> Result<(), GpuError> {
+            region: crate::image::ImageRegion, output: &mut [u8]) -> Result<(), GpuError> {
             self.same(image)?;
-            let layout = Self::shaped_transfer(descriptor, mip)?;
+            let layout = Self::shaped_transfer(descriptor, region.extent)?;
             let _pool = Pool::new()?;
             let staging = self.staging(layout.total)?;
             let command = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
             let blit = object(send!(command.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder")?;
-            let origin = Origin { x: 0, y: 0, z: 0 };
+            let origin = Origin { x: region.origin.x as usize, y: region.origin.y as usize, z: region.origin.z as usize };
             send!(blit.as_ptr(), c"copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:", (),
-                Object => image.ptr(), usize => layer as usize, usize => mip as usize, Origin => origin, Size => layout.size,
+                Object => image.ptr(), usize => region.base_layer as usize, usize => region.mip as usize, Origin => origin, Size => layout.size,
                 Object => staging.ptr(), usize => 0, usize => layout.padded, usize => layout.slice);
             send!(blit.as_ptr(), c"endEncoding", ());
             self.complete(command, &[image, &staging])?;

@@ -222,10 +222,12 @@ impl ShapedImage {
 }
 
 impl PersistentDevice {
-    pub(crate) fn upload_shaped_image(&self, image: &Rc<ShapedImage>, mip: u32, layer: u32, bytes: &[u8]) -> Result<(), GpuError> {
+    pub(crate) fn upload_shaped_image(&self, image: &Rc<ShapedImage>, region: crate::image::ImageRegion, bytes: &[u8]) -> Result<(), GpuError> {
         self.0.active()?;
         if !Rc::ptr_eq(&self.0, &image.context) { return Err(GpuError::InvalidDescriptor("foreign native image")); }
-        let (index, stage, transition, region) = image.transfer_state(mip, layer, TRANSFER_DST)?;
+        let (index, stage, transition, mut copy_region) = image.transfer_state(region.mip, region.base_layer, TRANSFER_DST)?;
+        copy_region.offset = [region.origin.x as i32, region.origin.y as i32, region.origin.z as i32];
+        copy_region.extent = [region.extent.width(), region.extent.height(), region.extent.depth()];
         let staging = self.staging(bytes.len())?;
         self.write_buffer(&staging, 0, bytes)?;
         let buffer = staging.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("shaped upload staging"))?.handle;
@@ -236,7 +238,7 @@ impl PersistentDevice {
         // SAFETY: checked complete subresource and owned initialized staging bytes.
         unsafe {
             barrier(session.command, stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (&transition as *const ImageBarrier).cast());
-            copy(session.command, buffer, transition.image, TRANSFER_DST, 1, &region);
+            copy(session.command, buffer, transition.image, TRANSFER_DST, 1, &copy_region);
         }
         let completed = session.finish(&self.0, || {
             std::mem::forget(Rc::clone(image)); std::mem::forget(Rc::clone(&staging)); std::mem::forget(Rc::clone(&self.0));
@@ -327,10 +329,12 @@ impl PersistentDevice {
         completed
     }
 
-    pub(crate) fn read_shaped_image(&self, image: &Rc<ShapedImage>, mip: u32, layer: u32, output: &mut [u8]) -> Result<(), GpuError> {
+    pub(crate) fn read_shaped_image(&self, image: &Rc<ShapedImage>, region: crate::image::ImageRegion, output: &mut [u8]) -> Result<(), GpuError> {
         self.0.active()?;
         if !Rc::ptr_eq(&self.0, &image.context) { return Err(GpuError::InvalidDescriptor("foreign native image")); }
-        let (index, stage, transition, region) = image.transfer_state(mip, layer, TRANSFER_SRC)?;
+        let (index, stage, transition, mut copy_region) = image.transfer_state(region.mip, region.base_layer, TRANSFER_SRC)?;
+        copy_region.offset = [region.origin.x as i32, region.origin.y as i32, region.origin.z as i32];
+        copy_region.extent = [region.extent.width(), region.extent.height(), region.extent.depth()];
         let staging = self.staging(output.len())?;
         let buffer = staging.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("shaped readback staging"))?.handle;
         let library = &self.0.library;
@@ -342,7 +346,7 @@ impl PersistentDevice {
         // SAFETY: initialized subresource, bounded output and transfer/host synchronization.
         unsafe {
             barrier(session.command, stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (&transition as *const ImageBarrier).cast());
-            copy(session.command, transition.image, TRANSFER_SRC, buffer, 1, &region);
+            copy(session.command, transition.image, TRANSFER_SRC, buffer, 1, &copy_region);
             barrier(session.command, TRANSFER_STAGE, 0x4000, 0, 0, ptr::null(), 1, &host, 0, ptr::null());
         }
         let completed = session.finish(&self.0, || {
