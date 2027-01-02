@@ -152,6 +152,16 @@ impl Writer{
             }
             Node::Light(l)=>{
                 l.validate_spot_projection().map_err(|_|ThreeJsonError::Invalid)?;
+                // r188 deprecated LightProbe is retained in static scene
+                // documents as 9 RGB coefficients, independent of rendering.
+                if l.kind==crate::LightKind::Probe{
+                    if !l.intensity.is_finite()||l.intensity<0.0{return Err(ThreeJsonError::Invalid);}
+                    if l.shadow_parameters!=crate::ShadowParameters::default()||l.shadow_camera.is_some(){return Err(ThreeJsonError::UnsupportedFeature("light probe shadow record"));}
+                    let sh=l.harmonics.ok_or(ThreeJsonError::Invalid)?;
+                    let values:[f32;27]=std::array::from_fn(|i|sh.coefficients[i/3].to_array()[i%3]);
+                    let extra=format!(",\"color\":{},\"intensity\":{},\"sh\":{}",color(l.color)?,l.intensity,nums(&values)?);
+                    return self.finish_object(&id,"LightProbe",&l.object,&extra,&[]);
+                }
                 if l.spot_map.is_some()||l.ies_map.is_some()||l.spot_projection!=crate::SpotProjection::Cone{return Err(ThreeJsonError::UnsupportedFeature("projected/IES spot light native JSON texture resources"));}
                 let kind=match l.kind{crate::LightKind::Ambient=>"AmbientLight",crate::LightKind::Directional=>"DirectionalLight",crate::LightKind::Hemisphere=>"HemisphereLight",crate::LightKind::Point=>"PointLight",crate::LightKind::Spot=>"SpotLight",crate::LightKind::RectArea=>"RectAreaLight",_=>return Err(ThreeJsonError::UnsupportedFeature("native JSON custom light"))};
                 if [l.intensity,l.distance,l.decay,l.angle,l.penumbra,l.area_size.x,l.area_size.y].iter().any(|v|!v.is_finite()){return Err(ThreeJsonError::Invalid);}
@@ -327,6 +337,16 @@ impl MeshStandardMaterial{
 
 impl crate::Lod{
     /// Serialize a complete local scene document containing this LOD.
+    pub fn to_three_json(&self)->Result<String,ThreeJsonError>{
+        let mut scene=Scene::new();scene.add(self.clone());export_three_json(&scene)
+    }
+}
+
+
+impl crate::LightProbe{
+    /// Serialize a local static scene containing this deprecated r188 probe.
+    /// Records coefficients only; no WebGL/WebGPU probe evaluation implied.
+    #[doc(alias="toJSON")]
     pub fn to_three_json(&self)->Result<String,ThreeJsonError>{
         let mut scene=Scene::new();scene.add(self.clone());export_three_json(&scene)
     }

@@ -631,7 +631,7 @@ impl ObjectLoader{
         }
         fn object(j:&crate::json::Json)->Result<crate::Object3D,LoaderError>{
             for key in j.object()?.keys(){
-                if !matches!(key.as_str(),"uuid"|"type"|"name"|"matrix"|"matrixAutoUpdate"|"position"|"rotation"|"quaternion"|"scale"|"pivot"|"visible"|"layers"|"castShadow"|"receiveShadow"|"renderOrder"|"up"|"userData"|"children"|"geometry"|"material"|"background"|"environment"|"fog"|"morphTargetInfluences"|"morphTargetDictionary"|"fov"|"zoom"|"near"|"far"|"aspect"|"focus"|"filmGauge"|"filmOffset"|"view"|"left"|"right"|"top"|"bottom"|"color"|"intensity"|"groundColor"|"distance"|"decay"|"angle"|"penumbra"|"width"|"height"|"target"|"center"|"levels"|"autoUpdate"|"transition"|"shadow"){return Err(LoaderError::Unsupported{line:0});}
+                if !matches!(key.as_str(),"uuid"|"type"|"name"|"matrix"|"matrixAutoUpdate"|"position"|"rotation"|"quaternion"|"scale"|"pivot"|"visible"|"layers"|"castShadow"|"receiveShadow"|"renderOrder"|"up"|"userData"|"children"|"geometry"|"material"|"background"|"environment"|"fog"|"morphTargetInfluences"|"morphTargetDictionary"|"fov"|"zoom"|"near"|"far"|"aspect"|"focus"|"filmGauge"|"filmOffset"|"view"|"left"|"right"|"top"|"bottom"|"color"|"intensity"|"groundColor"|"distance"|"decay"|"angle"|"penumbra"|"width"|"height"|"target"|"center"|"levels"|"autoUpdate"|"transition"|"shadow"|"sh"){return Err(LoaderError::Unsupported{line:0});}
             }
             let mut o=crate::Object3D::new();
             if let Some(n)=j.get("name"){o.name=n.string()?.to_owned();}
@@ -802,6 +802,15 @@ impl ObjectLoader{
                 "OrthographicCamera"=>{
                     let mut camera=crate::OrthographicCamera::try_new(number(j,"left",-1.0)?,number(j,"right",1.0)?,number(j,"top",1.0)?,number(j,"bottom",-1.0)?,number(j,"near",0.1)?,number(j,"far",2000.0)?).map_err(|_|LoaderError::Malformed{line:0})?;
                     camera.zoom=number(j,"zoom",1.0)?;camera.view=offset(j)?;camera.update_projection_matrix().map_err(|_|LoaderError::Malformed{line:0})?;Some(camera.into())
+                }
+                "LightProbe"=>{
+                    if j.get("shadow").is_some()||j.get("target").is_some(){return Err(LoaderError::Unsupported{line:0});}
+                    let raw:[f32;27]=floats(required_json(j,"sh")?)?;
+                    let coefficients=std::array::from_fn(|i|Vector3::new(raw[i*3],raw[i*3+1],raw[i*3+2]));
+                    let intensity=number(j,"intensity",1.0)?;
+                    if intensity<0.0{return Err(LoaderError::Malformed{line:0});}
+                    let probe=crate::LightProbe::new(crate::SphericalHarmonics3{coefficients},intensity);
+                    Some(probe.into())
                 }
                 "AmbientLight"|"DirectionalLight"|"HemisphereLight"|"PointLight"|"SpotLight"|"RectAreaLight"=>{
                     let light_kind=match kind{"AmbientLight"=>crate::LightKind::Ambient,"DirectionalLight"=>crate::LightKind::Directional,"HemisphereLight"=>crate::LightKind::Hemisphere,"PointLight"=>crate::LightKind::Point,"SpotLight"=>crate::LightKind::Spot,_=>crate::LightKind::RectArea};

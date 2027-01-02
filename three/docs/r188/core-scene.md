@@ -804,7 +804,7 @@
 |---|---|---|---|
 | `LightProbe.constructor` | `lights.rs` / `LightProbe::new` | 部分 | light wrappers/native parameters |
 | `LightProbe.copy` | `lights.rs` / `LightProbe::Clone` | 部分 | owned native Clone rather than mutating JS copy/source references |
-| `LightProbe.toJSON` | `—` / `—` | 缺失 | native Scene writer rejects LightKind::Probe currently; coefficients exist but no static native record |
+| `LightProbe.toJSON` | `three_json.rs / loaders.rs` / `LightProbe::to_three_json / ObjectLoader::parse` | 已实现 | static flat 27-float SH order; r188 deprecates probe renderer evaluation, no runtime parity claim |
 | `LightProbe.isLightProbe` | `lights.rs` / `LightProbe` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `LightProbe.type` | `lights.rs` / `LightProbe` | 部分 | native typed struct/enum identity; no JS type flag/string field |
 | `LightProbe.sh` | `lights.rs` / `LightProbe::sh` | 已实现 | 源码核对；本地运行待验 |
