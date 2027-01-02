@@ -431,3 +431,7 @@ Pinned r188 addon source comparison: regular UV-indexed surface grid with origin
 ### Native static decal projection (source-only)
 
 Pinned r188 DecalGeometry: bounded six-plane polygon clipping of authored triangles in oriented box coordinates, generated projector UV, transformed/interpolated normals and optional linear vertex colors, mirrored world winding correction, world-space native mesh. Explicit composed matrix for parented mesh, empty intersection as None, precision/shape/size failures checked. Distortion around corners/polygon offset remain caller rendering concerns; no cloud compile/visual test.
+
+### Local baseline JPEG texture decode and glTF resource integration (source-only)
+
+Original bounded ITU-T T.81 / JFIF decoder: SOF0 8-bit single sequential Huffman scan, transmitted DQT/DHT, DC predictors/AC zigzag, byte stuffing/restarts, separable IDCT with DC-only fast path, padded MCU planes and centered chroma interpolation. Grayscale and conventional/declared YCbCr RGBA8 only, full-resolution direct sample path. Data URI/GLB bufferView/caller-supplied JPEG resource integrated with MIME matching; ICC/Exif display transforms ignored (glTF determines texture encoding). Progressive/multiscan/arithmetic/lossless/CMYK/direct Adobe RGB and unsupported sampling reject, no blanket JPEG compliance or cloud verification.

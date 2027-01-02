@@ -385,9 +385,9 @@ impl Accessor<'_> {
 }
 /// Caller-owned local image resources. No filesystem/URI access is implied.
 /// A decoded texture can come from a host codec without giving the crate any
-/// external resource access; the native PNG input path remains dependency-free.
+/// external resource access; the native PNG and baseline JPEG paths remain dependency-free.
 #[derive(Clone,Copy,Debug)]
-pub enum GltfImageInput<'a>{Png(&'a[u8]),Decoded(&'a crate::TextureImage)}
+pub enum GltfImageInput<'a>{Png(&'a[u8]),Jpeg(&'a[u8]),Decoded(&'a crate::TextureImage)}
 struct Reader<'a> {
     doc: &'a Json,
     buffers:Vec<&'a[u8]>,
@@ -475,6 +475,11 @@ impl<'a> Reader<'a> {
                     if image.get("mimeType").is_some_and(|m|m.string().ok()!=Some("image/png")){return Err(ImportError::InvalidAttribute);}
                     crate::decode_png_texture(bytes).map_err(|e|ImportError::UnsupportedFeature(format!("PNG texture: {e}")))?
                 }
+                GltfImageInput::Jpeg(bytes)=>{
+                    if bytes.len()>MAX_BYTES{return Err(ImportError::TooLarge);}
+                    if image.get("mimeType").is_some_and(|m|m.string().ok()!=Some("image/jpeg")){return Err(ImportError::InvalidAttribute);}
+                    crate::decode_jpeg_texture(bytes).map_err(|e|ImportError::UnsupportedFeature(format!("JPEG texture: {e}")))?
+                }
                 GltfImageInput::Decoded(image)=>{
                     image.validate().map_err(|_|ImportError::InvalidAttribute)?;
                     if image.depth!=1{return Err(ImportError::InvalidAttribute);}
@@ -486,12 +491,17 @@ impl<'a> Reader<'a> {
             }
         }else if let Some(uri)=image.get("uri"){
             if image.get("bufferView").is_some(){return Err(ImportError::InvalidAttribute);}
-            let uri=uri.string()?;let data=decode_embedded(uri,"data:image/png;base64,")?;
-            crate::decode_png_texture(&data).map_err(|e|ImportError::UnsupportedFeature(format!("PNG texture: {e}")))?
+            let uri=uri.string()?;
+            let(mime,prefix)=if uri.starts_with("data:image/png;base64,"){("image/png","data:image/png;base64,")}
+                else if uri.starts_with("data:image/jpeg;base64,"){("image/jpeg","data:image/jpeg;base64,")}
+                else{return Err(ImportError::UnsupportedFeature("external or unsupported texture URI".into()));};
+            if image.get("mimeType").is_some_and(|m|m.string().ok()!=Some(mime)){return Err(ImportError::InvalidAttribute);}
+            let data=decode_embedded(uri,prefix)?;
+            decode_local_image(mime,&data)?
         }else{
-            if required(image,"mimeType")?.string()? != "image/png"{return Err(ImportError::UnsupportedFeature("non-PNG embedded texture".into()));}
+            let mime=required(image,"mimeType")?.string()?;
             let(view,bytes,_)=self.buffer_view(required(image,"bufferView")?.uint()?)?;require_absent(view,&["byteStride"])?;
-            crate::decode_png_texture(bytes).map_err(|e|ImportError::UnsupportedFeature(format!("PNG texture: {e}")))?
+            decode_local_image(mime,bytes)?
         };
         let bytes_per_component=match &img.data{crate::TexelData::U8(_)=>1,crate::TexelData::U16(_)=>2,crate::TexelData::F32(_)=>4};
         self.account(img.width as usize*img.height as usize,img.format.channels()*bytes_per_component)?;
@@ -1123,6 +1133,13 @@ pub fn import_gltf_json_with_resources(bytes:&[u8],supplied:&[Option<&[u8]>],ima
     }
     let buffers=owned.iter().enumerate().map(|(i,v)|v.as_deref().or_else(||supplied.get(i).copied().flatten()).ok_or(ImportError::InvalidReference)).collect::<Result<Vec<_>,_>>()?;
     import_document(&doc,buffers,images)
+}
+fn decode_local_image(mime:&str,bytes:&[u8])->Result<crate::TextureImage,ImportError>{
+    match mime{
+        "image/png"=>crate::decode_png_texture(bytes).map_err(|e|ImportError::UnsupportedFeature(format!("PNG texture: {e}"))),
+        "image/jpeg"=>crate::decode_jpeg_texture(bytes).map_err(|e|ImportError::UnsupportedFeature(format!("JPEG texture: {e}"))),
+        _=>Err(ImportError::UnsupportedFeature("non-PNG/JPEG embedded texture".into())),
+    }
 }
 fn decode_embedded(uri:&str,prefix:&str)->Result<Vec<u8>,ImportError>{
     let text=uri.strip_prefix(prefix).ok_or_else(||ImportError::UnsupportedFeature("external resource URI".into()))?;
