@@ -145,3 +145,11 @@ Static local .gltf JSON now imports explicitly supplied per-index buffers (multi
 Addon familiar GLTFExporter API now returns binary GLB or JSON+BIN with only-visible and checked TRS/texture-size options; ordinary OBJExporter and STLExporter produce local text/binary assets (OBJ names/UV/normals and explicit vertex-color extension; STL geometry only by format). These use authored geometry and named mesh pack, never open/write paths implicitly. Fine-grained exporter options/format-specific material sidecars and browser transport remain pending.
 
 Core local ImageLoader, TextureLoader, DataTextureLoader and CubeTextureLoader expose checked PNG decoding paths alongside caller-supplied raw data, and PngImageLoader supports independent local image decode. Layout/format/cubeface checks happen before returning textures. No external asset I/O.
+
+BufferAttribute packed/normalized scalar convenience access/set tuple/copyAt/raw set and transactional Matrix3/4/normal/direction transforms implemented with f64 intermediate values and checked scalar conversion. Interleaved views expose component methods and transform a packed copy back into the specific field without touching neighboring fields. Renderer GPU methods remain separate.
+
+Numeric 2–4 component transform loop uses fixed stack tuples/transactional destination buffer rather than allocating a temporary vector per item; larger generic copyAt tuple remains bounded.
+
+Addon PLYLoader/PLYExporter implement bounded local PLY1.0 ASCII/binary LE/BE vertex/triangular indexed faces, optional complete normals/UV/RGB and opaque alpha validation, sRGB transfer and exact payload consumption. Export returns bytes with caller-selected format. Point clouds, n-gon faces, unknown/custom geometry and nonopaque vertex alpha are explicit format gaps rather than ignored data.
+
+[Ordinary core class method ledger](THREE_R188_CORE_METHODS.md) expands direct source methods for Object3D, BufferGeometry/attribute/interleaved storage, scene objects, cameras, Texture/Source, Material and curve/path families. Identified Rust equivalents are partial by default; unmatched methods remain explicit handoff work.

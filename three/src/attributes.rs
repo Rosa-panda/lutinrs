@@ -530,3 +530,83 @@ impl BufferGeometryData{
         Ok(result)
     }
 }
+
+impl<T:AttributeScalar> BufferAttribute<T>{
+    pub fn get_x(&self,i:usize)->Result<f64,AttributeError>{self.get_component(i,0)}
+    pub fn get_y(&self,i:usize)->Result<f64,AttributeError>{self.get_component(i,1)}
+    pub fn get_z(&self,i:usize)->Result<f64,AttributeError>{self.get_component(i,2)}
+    pub fn get_w(&self,i:usize)->Result<f64,AttributeError>{self.get_component(i,3)}
+    pub fn set_x(&mut self,i:usize,x:f64)->Result<(),AttributeError>{self.set_component(i,0,x)}
+    pub fn set_y(&mut self,i:usize,x:f64)->Result<(),AttributeError>{self.set_component(i,1,x)}
+    pub fn set_z(&mut self,i:usize,x:f64)->Result<(),AttributeError>{self.set_component(i,2,x)}
+    pub fn set_w(&mut self,i:usize,x:f64)->Result<(),AttributeError>{self.set_component(i,3,x)}
+    fn set_prefix(&mut self,i:usize,values:&[f64])->Result<(),AttributeError>{
+        if values.len()>self.item_size{return Err(AttributeError::OutOfBounds);}
+        let start=self.offset(i,0)?;
+        if values.len()<=4{let mut encoded=[self.array[start];4];for(i,&v)in values.iter().enumerate(){encoded[i]=T::encode(v,self.normalized)?;}self.array[start..start+values.len()].copy_from_slice(&encoded[..values.len()]);}
+        else{let encoded=values.iter().map(|&v|T::encode(v,self.normalized)).collect::<Result<Vec<_>,_>>()?;self.array[start..start+values.len()].copy_from_slice(&encoded);}Ok(())
+    }
+    pub fn set_xy(&mut self,i:usize,x:f64,y:f64)->Result<(),AttributeError>{self.set_prefix(i,&[x,y])}
+    pub fn set_xyz(&mut self,i:usize,x:f64,y:f64,z:f64)->Result<(),AttributeError>{self.set_prefix(i,&[x,y,z])}
+    pub fn set_xyzw(&mut self,i:usize,x:f64,y:f64,z:f64,w:f64)->Result<(),AttributeError>{self.set_prefix(i,&[x,y,z,w])}
+    pub fn copy_at<U:AttributeScalar>(&mut self,dst:usize,source:&BufferAttribute<U>,src:usize)->Result<(),AttributeError>{
+        if source.item_size()!=self.item_size{return Err(AttributeError::InvalidLayout);}
+        let values=(0..self.item_size).map(|i|source.get_component(src,i)).collect::<Result<Vec<_>,_>>()?;self.set_prefix(dst,&values)
+    }
+    /// Set raw underlying values at scalar offset, like typed-array set.
+    pub fn set(&mut self,offset:usize,values:&[T])->Result<(),AttributeError>{
+        let end=offset.checked_add(values.len()).filter(|&n|n<=self.array.len()).ok_or(AttributeError::OutOfBounds)?;self.array[offset..end].copy_from_slice(values);Ok(())
+    }
+    fn map_tuples(&mut self,min_size:usize,mut f:impl FnMut([f64;4])->Result<[f64;4],AttributeError>)->Result<&mut Self,AttributeError>{
+        if self.item_size<min_size||self.item_size>4{return Err(AttributeError::InvalidLayout);}
+        let mut out=self.clone();
+        for i in 0..self.count(){
+            let mut values=[0.0;4];for(c,x)in values.iter_mut().enumerate().take(self.item_size){*x=self.get_component(i,c)?;}let mapped=f(values)?;
+            out.set_prefix(i,&mapped[..self.item_size])?;
+        }
+        out.mark_needs_update()?;*self=out;Ok(self)
+    }
+    pub fn apply_matrix3(&mut self,m:crate::Matrix3)->Result<&mut Self,AttributeError>{
+        if !matches!(self.item_size,2|3){return Err(AttributeError::InvalidLayout);}
+        let e=m.elements;let size=self.item_size;
+        self.map_tuples(2,|v|{let z=if size==2{1.0}else{v[2]};Ok(std::array::from_fn(|r|if r<size{f64::from(e[r])*v[0]+f64::from(e[3+r])*v[1]+f64::from(e[6+r])*z}else{0.0}))})
+    }
+    pub fn apply_matrix4(&mut self,m:crate::Matrix4)->Result<&mut Self,AttributeError>{
+        if !matches!(self.item_size,3|4){return Err(AttributeError::InvalidLayout);}
+        let e=m.elements;let size=self.item_size;
+        self.map_tuples(3,|v|{let w=if size==3{1.0}else{v[3]};let p:[f64;4]=std::array::from_fn(|r|f64::from(e[r])*v[0]+f64::from(e[4+r])*v[1]+f64::from(e[8+r])*v[2]+f64::from(e[12+r])*w);
+            if size==3{if p[3]==0.0||!p[3].is_finite(){return Err(AttributeError::InvalidValue);}Ok([p[0]/p[3],p[1]/p[3],p[2]/p[3],1.0])}else{Ok(p)}
+        })
+    }
+    pub fn apply_normal_matrix(&mut self,m:crate::Matrix3)->Result<&mut Self,AttributeError>{
+        if self.item_size!=3{return Err(AttributeError::InvalidLayout);}
+        let e=m.elements;self.map_tuples(3,|v|{
+            let p:[f64;3]=std::array::from_fn(|r|f64::from(e[r])*v[0]+f64::from(e[3+r])*v[1]+f64::from(e[6+r])*v[2]);
+            let len=p[0].hypot(p[1]).hypot(p[2]);if !len.is_finite(){return Err(AttributeError::InvalidValue);}Ok(if len==0.0{[0.0;4]}else{[p[0]/len,p[1]/len,p[2]/len,0.0]})
+        })
+    }
+    pub fn transform_direction(&mut self,m:crate::Matrix4)->Result<&mut Self,AttributeError>{
+        let mut n=crate::Matrix3::new();n.set_from_matrix4(m);self.apply_normal_matrix(n)
+    }
+}
+impl InterleavedBufferAttribute{
+    pub fn get_x<T:AttributeScalar>(&self,b:&InterleavedBuffer<T>,i:usize)->Result<f64,AttributeError>{self.get_component(b,i,0)}
+    pub fn get_y<T:AttributeScalar>(&self,b:&InterleavedBuffer<T>,i:usize)->Result<f64,AttributeError>{self.get_component(b,i,1)}
+    pub fn get_z<T:AttributeScalar>(&self,b:&InterleavedBuffer<T>,i:usize)->Result<f64,AttributeError>{self.get_component(b,i,2)}
+    pub fn get_w<T:AttributeScalar>(&self,b:&InterleavedBuffer<T>,i:usize)->Result<f64,AttributeError>{self.get_component(b,i,3)}
+    pub fn set_x<T:AttributeScalar>(&self,b:&mut InterleavedBuffer<T>,i:usize,v:f64)->Result<(),AttributeError>{self.set_component(b,i,0,v)}
+    pub fn set_y<T:AttributeScalar>(&self,b:&mut InterleavedBuffer<T>,i:usize,v:f64)->Result<(),AttributeError>{self.set_component(b,i,1,v)}
+    pub fn set_z<T:AttributeScalar>(&self,b:&mut InterleavedBuffer<T>,i:usize,v:f64)->Result<(),AttributeError>{self.set_component(b,i,2,v)}
+    pub fn set_w<T:AttributeScalar>(&self,b:&mut InterleavedBuffer<T>,i:usize,v:f64)->Result<(),AttributeError>{self.set_component(b,i,3,v)}
+    /// Transform a detached packed view, then write only this attribute's
+    /// components back. Neighboring interleaved fields are untouched.
+    fn transform<T:AttributeScalar>(&self,b:&mut InterleavedBuffer<T>,f:impl FnOnce(&mut BufferAttribute<T>)->Result<(),AttributeError>)->Result<(),AttributeError>{
+        let mut packed=self.deinterleave(b)?;f(&mut packed)?;
+        if packed.count()!=b.count()||packed.item_size()!=self.item_size{return Err(AttributeError::InvalidLayout);}
+        let mut replacement=b.clone();for (i,row) in packed.array().chunks_exact(self.item_size).enumerate(){let start=i*b.stride+self.offset;replacement.array[start..start+self.item_size].copy_from_slice(row);}
+        replacement.mark_needs_update()?;*b=replacement;Ok(())
+    }
+    pub fn apply_matrix4<T:AttributeScalar>(&self,b:&mut InterleavedBuffer<T>,m:crate::Matrix4)->Result<(),AttributeError>{self.transform(b,|a|a.apply_matrix4(m).map(|_|()))}
+    pub fn apply_normal_matrix<T:AttributeScalar>(&self,b:&mut InterleavedBuffer<T>,m:crate::Matrix3)->Result<(),AttributeError>{self.transform(b,|a|a.apply_normal_matrix(m).map(|_|()))}
+    pub fn transform_direction<T:AttributeScalar>(&self,b:&mut InterleavedBuffer<T>,m:crate::Matrix4)->Result<(),AttributeError>{self.transform(b,|a|a.transform_direction(m).map(|_|()))}
+}

@@ -1,6 +1,16 @@
 # Three.js r188 Addons.js ordinary visual source export manifest
 Pinned official commit ef8cc6431ec0caea30aa9326dcf5d55d83f77391, MIT, Addons.js blob cf185d7c41c77a17861cb8234c958868b0aa08ea. https://github.com/mrdoob/three.js/blob/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/examples/jsm/Addons.js
 Entrypoint has 251 reexport directives. 220 ordinary visual/model/asset/local parser/render/tools routes expanded through 220 exact source files (0 failed, no further wildcard routes in admitted leaf files). 317 unique static leaf named symbols, 262 unique top-level admitted Addons public names including namespace facade names and explicit aliases, not coverage percentage. 31 host/platform/device or UI-input adapter paths were not expanded and are listed below; this is not a claim they are implemented or silently removed. Static export parse only; parser method/signature/behavior coverage and actual native implementation are separate. Asset loader names denote local caller-provided byte/path abstraction and documented format, not external network functionality. Physics/codec dependency wrappers listed as names only and need explicit local native dependency/implementation plan, no claim supported. DOM-based renderers and input controls need separately designed native adapters; excluded implementations not studied.
+## Currently authored native equivalents (partial, untested expanded head)
+
+- GLTFLoader / GLTFExporter: static local GLB and caller-buffer .gltf plus ordinary material/texture/geometry; animation/skins and renderer features are separate.
+- OBJLoader / OBJExporter: triangle geometry and local authored material names; no MTL network/texture resolution, n-gons or complete scene parity.
+- STLLoader / STLExporter: binary facet loader and ASCII/binary exporter; no nongeometry material preservation.
+- PLYLoader / PLYExporter: ASCII and endian binary triangle geometry with optional RGB/normal/UV, explicit unsupported point-cloud/n-gon/custom features.
+- RoundedBoxGeometry: original bounded rounded cuboid geometry. Curves/utilities and helper analogues documented separately.
+
+All other leaf names below remain inventory/pending until implementation is explicitly mapped.
+
 ## Exact admitted routes, per leaf export names
 - examples/jsm/animation/AnimationClipCreator.js @ 806f87ee3de8aaa87ee4ef5a56ead3fb0e855a43 [*]: AnimationClipCreator
 - examples/jsm/animation/CCDIKSolver.js @ d35e7f535b8e211bfb8ee97588695c826a82fb48 [*]: CCDIKSolver, CCDIKHelper
