@@ -493,8 +493,8 @@ impl<'a> Reader<'a> {
             if let Some(info)=pbr.get("baseColorTexture"){m.maps.map=Some(resolve(info,true)?);}
             if let Some(info)=pbr.get("metallicRoughnessTexture"){let map=resolve(info,false)?;m.maps.roughness_map=Some(map.clone());m.maps.metalness_map=Some(map);}
         }
-        if let Some(info)=j.get("normalTexture"){if float(info,"scale",1.0)?!=1.0{return Err(ImportError::UnsupportedFeature("non-unit normal map scale".into()));}m.maps.normal_map=Some(resolve(info,false)?);}
-        if let Some(info)=j.get("occlusionTexture"){if float(info,"strength",1.0)?!=1.0{return Err(ImportError::UnsupportedFeature("non-unit AO map strength".into()));}m.maps.ao_map=Some(resolve(info,false)?);}
+        if let Some(info)=j.get("normalTexture"){let scale=float(info,"scale",1.0)?;m.normal_scale=Vector2::new(scale,scale);m.maps.normal_map=Some(resolve(info,false)?);}
+        if let Some(info)=j.get("occlusionTexture"){let strength=float(info,"strength",1.0)?;if !unit(strength){return Err(ImportError::InvalidAttribute);}m.ao_map_intensity=strength;m.maps.ao_map=Some(resolve(info,false)?);}
         if let Some(info)=j.get("emissiveTexture"){m.maps.emissive_map=Some(resolve(info,true)?);}
         if let Some(extensions)=j.get("extensions"){
             let find=|ext:&str,name:&str|extensions.get(ext).and_then(|e|e.get(name));
@@ -513,7 +513,7 @@ impl<'a> Reader<'a> {
                 ("KHR_materials_anisotropy","anisotropyTexture",false,&mut m.maps.anisotropy_map),
             ]{
                 if let Some(info)=find(ext,name){
-                    if name=="clearcoatNormalTexture"&&float(info,"scale",1.0)?!=1.0{return Err(ImportError::UnsupportedFeature("non-unit clearcoat normal scale".into()));}
+                    if name=="clearcoatNormalTexture"{let scale=float(info,"scale",1.0)?;m.clearcoat_normal_scale=Vector2::new(scale,scale);}
                     *slot=Some(resolve(info,srgb)?);
                 }
             }

@@ -240,7 +240,12 @@ impl Writer {
         let metal_rough_texture=if let Some(info)=self.metallic_roughness_texture(m.maps.roughness_map.as_ref(),m.maps.metalness_map.as_ref())?{format!(",\"metallicRoughnessTexture\":{info}")}else{String::new()};
         let mut additional_textures=String::new();
         for (name,map,srgb) in [("normalTexture",m.maps.normal_map.as_ref(),false),("occlusionTexture",m.maps.ao_map.as_ref(),false),("emissiveTexture",m.maps.emissive_map.as_ref(),true)]{
-            if let Some(map)=map{let index=self.map_texture(map,srgb,true)?;additional_textures.push_str(&format!(",\"{name}\":{}",self.texture_info(index,map)?));}
+            if let Some(map)=map{
+                let index=self.map_texture(map,srgb,true)?;let mut info=self.texture_info(index,map)?;
+                if name=="normalTexture"{if !m.normal_scale.is_finite()||m.normal_scale.x!=m.normal_scale.y{return Err(ExportError::UnsupportedFeature("nonuniform normal scale in glTF"));}if m.normal_scale.x!=1.0{info.pop();info.push_str(&format!(",\"scale\":{}}}",m.normal_scale.x));}}
+                if name=="occlusionTexture"{if !unit(m.ao_map_intensity){return Err(ExportError::InvalidMaterial);}if m.ao_map_intensity!=1.0{info.pop();info.push_str(&format!(",\"strength\":{}}}",m.ao_map_intensity));}}
+                additional_textures.push_str(&format!(",\"{name}\":{info}"));
+            }
         }
         m.physical.validate().map_err(|_|ExportError::InvalidMaterial)?;
         if matches!(&m.model,crate::MaterialModel::Basic)&&(m.physical!=crate::PhysicalParameters::default()||m.clearcoat!=0.0||m.clearcoat_roughness!=0.0||m.maps.has_advanced()){return Err(ExportError::UnsupportedFeature("unlit physical extension"));}
@@ -265,7 +270,11 @@ impl Writer {
         // Extension-specific texture info is generated before temporarily
         // borrowing the extension-name set for the scalar JSON construction.
         let mut slot=|name:&str,map:Option<&std::sync::Arc<crate::Texture>>,srgb:bool|->Result<String,ExportError>{
-            if let Some(map)=map{let index=self.map_texture(map,srgb,true)?;Ok(format!(",\"{name}\":{}",self.texture_info(index,map)?))}else{Ok(String::new())}
+            if let Some(map)=map{
+                let index=self.map_texture(map,srgb,true)?;let mut info=self.texture_info(index,map)?;
+                if name=="clearcoatNormalTexture"{if !m.clearcoat_normal_scale.is_finite()||m.clearcoat_normal_scale.x!=m.clearcoat_normal_scale.y{return Err(ExportError::UnsupportedFeature("nonuniform clearcoat normal scale in glTF"));}if m.clearcoat_normal_scale.x!=1.0{info.pop();info.push_str(&format!(",\"scale\":{}}}",m.clearcoat_normal_scale.x));}}
+                Ok(format!(",\"{name}\":{info}"))
+            }else{Ok(String::new())}
         };
         let clearcoat_maps=format!("{}{}{}",slot("clearcoatTexture",m.maps.clearcoat_map.as_ref(),false)?,slot("clearcoatRoughnessTexture",m.maps.clearcoat_roughness_map.as_ref(),false)?,slot("clearcoatNormalTexture",m.maps.clearcoat_normal_map.as_ref(),false)?);
         let transmission_map=slot("transmissionTexture",m.maps.transmission_map.as_ref(),false)?;
