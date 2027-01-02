@@ -2825,6 +2825,46 @@ impl NativeDevice {
         Ok(())
     }
 
+    /// Resolve each pixel of an initialized, sampled pure-depth multisample
+    /// texture by explicitly selecting sample zero or reducing all samples.
+    /// This is a native depth-output draw, not a fixed-function resolve.
+    pub fn resolve_depth_texture_programmable(&self,source:&NativeTexture,destination:&NativeTexture,destination_mip:u32,mode:DepthResolveMode)->Result<(),GpuError>{
+        use crate::api::{CompareFunction,CullMode,DepthState,FrontFace,PrimitiveTopology,TextureAspect,TextureViewDescriptor};
+        use crate::shader::Graph;
+        self.require_backend(source.backend)?;
+        self.require_backend(destination.backend)?;
+        let src=source.descriptor;
+        let dst=destination.descriptor;
+        let extent=src.extent();
+        if !matches!(src.format(),crate::TextureFormat::Depth16Unorm|crate::TextureFormat::Depth32Float)
+            ||!matches!(src.samples(),2|4|8)||dst.samples()!=1||src.format()!=dst.format()
+            ||!src.usage().contains(TextureUsage::SAMPLED|TextureUsage::RENDER_ATTACHMENT)
+            ||!dst.usage().contains(TextureUsage::RENDER_ATTACHMENT)
+            ||destination_mip>=dst.mip_levels()||extent!=dst.extent().mip(destination_mip)?
+            ||extent.width()>4096||extent.height()>4096{
+            return Err(GpuError::InvalidDescriptor("programmable depth resolve requires equal-extent pure depth sampled MS source and single sample attachment destination"));
+        }
+        let vertex=Self::depth_reduction_vertex()?;
+        let mut graph=Graph::new()?;
+        let input=graph.multisample_depth_texture2d(0,src.samples() as u8)?;
+        let pos=graph.fragment_position()?;
+        let x=graph.extract(pos,0)?;let y=graph.extract(pos,1)?;
+        let coordinates=[graph.floor(x)?,graph.floor(y)?];
+        let extent=[extent.width(),extent.height()];
+        let mut value=graph.fetch_depth_ms2d_dynamic(input,coordinates,extent,0)?;
+        if mode!=DepthResolveMode::SampleZero{
+            for sample in 1..src.samples() as u8{
+                let next=graph.fetch_depth_ms2d_dynamic(input,coordinates,extent,sample)?;
+                value=match mode{DepthResolveMode::Minimum=>graph.min(value,next)?,DepthResolveMode::Maximum=>graph.max(value,next)?,DepthResolveMode::SampleZero=>value};
+            }
+        }
+        let fragment=graph.depth_output(value,None)?;
+        let pipeline=self.create_depth_output_graph_pipeline(crate::render_plan::GraphDepthDescriptor{vertex:&vertex,vertex_buffers:&[],depth:DepthState{format:src.format(),write:true,compare:CompareFunction::Always},depth_bias:None,stencil:None,preserve_depth:false,topology:PrimitiveTopology::TriangleList,front_face:FrontFace::CounterClockwise,cull:CullMode::None},&fragment)?;
+        let view=self.create_texture_view(source,TextureViewDescriptor{base_mip:0,mip_count:1,aspect:TextureAspect::Depth})?;
+        let bindings=[GraphBinding{binding:0,resource:GraphBindingResource::Texture(&view)}];
+        self.draw_depth_graph(&pipeline,DepthTarget{texture:destination,mip:destination_mip,clear:1.,stencil_clear:0},DrawRequest{bindings:&bindings,..Self::depth_reduction_request()},&[])
+    }
+
     /// Same native min/max hierarchy for selected owned depth array layers or
     /// cube faces. Each stage reuses one pipeline across the selected layers;
     /// no staging/ordinary depth texture or implicit cross-face filtering.
