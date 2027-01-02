@@ -3050,9 +3050,10 @@ impl NativeDevice {
                     }
                     buffer.descriptor.validate_range(offset, size)?;
                 }
-                (BindingKind::ColorTexture2d | BindingKind::DepthTexture2d, GraphBindingResource::Texture(view)) => {
+                (BindingKind::ColorTexture2d | BindingKind::DepthTexture2d | BindingKind::ColorTexture2dMs(_) | BindingKind::DepthTexture2dMs(_), GraphBindingResource::Texture(view)) => {
                     self.require_backend(view.backend)?;
-                    let depth = expected.shader.kind == BindingKind::DepthTexture2d;
+                    let depth=matches!(expected.shader.kind,BindingKind::DepthTexture2d|BindingKind::DepthTexture2dMs(_));
+                    let samples=match expected.shader.kind{BindingKind::ColorTexture2dMs(samples)|BindingKind::DepthTexture2dMs(samples)=>u32::from(samples),_=>1};
                     let descriptor = view.texture.descriptor;
                     view.descriptor.validate(descriptor)?;
                     let required = expected.shader.fetch_minimum;
@@ -3060,7 +3061,7 @@ impl NativeDevice {
                     if base_extent.width() < required[0] || base_extent.height() < required[1] || view.descriptor.mip_count < required[3].max(expected.shader.minimum_query_mips) {
                         return Err(GpuError::InvalidDescriptor("sampled view too small for fixed texel fetch or mip query"));
                     }
-                    if descriptor.samples() != 1 || !descriptor.usage().contains(TextureUsage::SAMPLED)
+                    if descriptor.samples()!=samples || !descriptor.usage().contains(TextureUsage::SAMPLED)
                         || descriptor.format().is_depth() != depth
                         || view.descriptor.aspect != if depth { TextureAspect::Depth } else { TextureAspect::Color } {
                         return Err(GpuError::InvalidDescriptor("graph sampled texture aspect/usage mismatch"));
