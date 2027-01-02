@@ -1,6 +1,10 @@
 # #182 local handoff — r188 foundation
 
-Branch `three/modeling`, existing draft PR [#182](https://github.com/Rosa-panda/lutinrs/pull/182), pure std Rust crate `lutinrs-three`. The library is an **implementation-in-progress**, not a completed Three.js replacement. No changes to the base main branch; animation and native real-time renderer remain separate future branches (#184 and #185). All code in the post-`c9b847c` pass is **written but not cloud-compiled or tested**, per maintainer instruction.
+Branch `three/modeling`, existing draft PR [#182](https://github.com/Rosa-panda/lutinrs/pull/182), pure std Rust crate `lutinrs-three`. The library is an **implementation-in-progress**, not a completed Three.js replacement. No changes to the base main branch; animation and native real-time renderer remain separate future branches (#184 and #185). Most code in the post-`c9b847c` pass remains **source-written, without functional cloud acceptance**. At the maintainer's explicit later request, the finite mesh Boolean replacement was compiled and selectively exercised on a Linux host; see [BOOLEAN_ACCEPTANCE.md](BOOLEAN_ACCEPTANCE.md). This is not a validation of unrelated modeling/renderer features, devices, or the whole workspace.
+
+## Latest Boolean implementation
+
+The original infinite supporting-plane fragment algorithm has been replaced by finite-segment constrained triangulation with explicit geometric-feature identity. See [Boolean acceptance](BOOLEAN_ACCEPTANCE.md) for exact host results, synthetic source/seed, known f32 precision rejection, bounds, and how to reproduce. Earlier chronological sections describe previous implementations, not current constraints.
 
 ## What is present
 

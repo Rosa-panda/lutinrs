@@ -1,27 +1,32 @@
-//! Surface-fragment Boolean for two bounded embedded triangle solids.
-//! This is independent of SDF and convex B-rep. Floating-point local face
-//! partitions, geometric node/corner separation and strict output checks
-//! form a conservative first mesh arrangement implementation. Near-coincident
-//! and resource-exhausted cases fail explicitly rather than returning cracks.
+//! Finite-segment mesh Boolean for bounded embedded triangle solids.
+//! Adaptive predicates, shared source-feature intersection identity, bounded
+//! constrained face triangulation and separate geometric/corner data.
+//! Output uses f32 geometry, so only genuine manifold-link edge contractions
+//! may resolve representationally identical vertices; invalid outputs reject.
 //! References: Manifold library architecture, Zhou et al. Mesh Arrangements
 //! for Solid Geometry (2016), no algorithm source copied.
 use crate::{BufferGeometry,Color,GeometryGroup,MeshCutPart,Vector2,Vector3};
 use crate::mesh_boolean_predicates::*;
 use std::{collections::{BTreeMap,BTreeSet,VecDeque},error::Error,fmt};
+#[path="mesh_boolean_triangulate.rs"]
+mod triangulate;
 
-const MAX_INPUT:usize=50_000;
-const MAX_NODES:usize=300_000;
+const MAX_INPUT:usize=300_000;
+const MAX_CORNERS:usize=3_000_000;
+const MAX_NODES:usize=1_000_000;
 const MAX_OUTPUT:usize=333_333;
 const MAX_FACE_FRAGMENTS:usize=4096;
-const MAX_FRAGMENTS:usize=200_000;
+const MAX_FRAGMENTS:usize=1_000_000;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum MeshBooleanOperation{Union,Intersection,Difference}
 #[derive(Clone,Copy,Debug,PartialEq)]
 pub struct MeshBooleanOptions{
-    /// Absolute minimum reliably separable feature size in model coordinates.
+    /// Model-space broad-phase margin and final source-plane agreement limit.
+    /// Not a distance-welding radius; numerical predicates use a tighter
+    /// scale-dependent roundoff guard.
     pub epsilon:f64,
     /// Upper work budget for all pair checks/partitions/classifications. This
-    /// first scalar arrangement is not suitable for huge production meshes.
+    /// bounded scalar arrangement may reject dense/degenerate meshes.
     pub max_work:usize,
     pub left_material:usize,pub right_material:usize,pub cut_material:usize,
     /// Optional cut-surface color override for Difference's reversed right faces.
@@ -34,6 +39,7 @@ impl Default for MeshBooleanOptions{
 pub struct MeshBooleanStats{
     pub intersecting_pairs:usize,pub surface_fragments:usize,pub geometric_vertices:usize,
     pub output_triangles:usize,pub work:usize,
+    pub quantized_edge_collapses:usize,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum MeshBooleanOperand{Left,Right}
@@ -83,7 +89,7 @@ impl<'a> Source<'a>{
     )->R<Self>{
         mesh.validate()?;
         let count=mesh.indices.len()/3;
-        if count==0||count>MAX_INPUT||mesh.positions.len()>MAX_NODES{return Err(E::Limit);}
+        if count==0||count>MAX_INPUT||mesh.positions.len()>MAX_CORNERS{return Err(E::Limit);}
         if materials.is_some_and(|v|v.len()!=count){return Err(E::InvalidParameter);}
         let mut vertices=Vec::new();let mut ids=Vec::with_capacity(mesh.positions.len());
         let mut map=BTreeMap::<[u32;3],usize>::new();
@@ -91,6 +97,7 @@ impl<'a> Source<'a>{
             let id=*map.entry(bit_key(v)).or_insert_with(||{let id=vertices.len();vertices.push(sub(p(v),origin));id});
             ids.push(id);
         }
+        if vertices.len()>MAX_NODES{return Err(E::Limit);}
         let mut originals=Vec::with_capacity(count);let mut triangles=Vec::with_capacity(count);
         let mut material=Vec::with_capacity(count);
         for(i,&tri)in mesh.indices.as_chunks::<3>().0.iter().enumerate(){
@@ -176,99 +183,185 @@ impl<'a> Source<'a>{
     }
 }
 #[derive(Clone,Default)]
-struct Constraints { planes:Vec<Plane>, anchors:Vec<P> }
-impl Constraints {
-    fn anchor(&mut self,p:P,t:Tolerance,work:&mut Work)->R<()>{
-        work.take(self.anchors.len())?;
-        if self.anchors.iter().any(|&q|distance(p,q)<=t.weld()){return Ok(());}
-        if self.anchors.len()>=MAX_FACE_FRAGMENTS{return Err(E::Limit);}
-        self.anchors.push(p);Ok(())
+struct Constraints{
+    points:BTreeSet<usize>,segments:BTreeSet<(usize,usize)>,
+}
+impl Constraints{
+    fn point(&mut self,id:usize)->R<()>{
+        self.points.insert(id);
+        if self.points.len()>MAX_FACE_FRAGMENTS{return Err(E::Limit);}Ok(())
+    }
+    fn segment(&mut self,a:usize,b:usize)->R<()>{
+        self.point(a)?;self.point(b)?;
+        if a!=b{self.segments.insert((a.min(b),a.max(b)));}
+        if self.segments.len()>MAX_FACE_FRAGMENTS{return Err(E::Limit);}Ok(())
     }
 }
-fn add_plane(planes:&mut Vec<Plane>,p:Plane,t:Tolerance,work:&mut Work)->R<()>{
-    work.take(planes.len())?;
-    if planes.iter().any(|&q|len(cross(p.normal,q.normal))<=1e-12&&q.distance(p.point).abs()<=t.round){return Ok(());}
-    if planes.len()>=MAX_FACE_FRAGMENTS{return Err(E::Limit);}
-    planes.push(p);Ok(())
+/// A point where two finite triangle features meet. Edges use geometric
+/// source vertex identity, not corner/UV index or rounded spatial cells.
+#[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
+enum Feature{Vertex(usize),Edge(usize,usize),Face(usize)}
+fn feature(tri:Triangle,face:usize,q:P,t:Tolerance)->Feature{
+    for (i,&v) in tri.p.iter().enumerate(){
+        if distance(q,v)<=t.weld(){return Feature::Vertex(tri.ids[i]);}
+    }
+    for i in 0..3{
+        let j=(i+1)%3;
+        if on_segment(q,tri.p[i],tri.p[j],t){
+            let(a,b)=(tri.ids[i],tri.ids[j]);return Feature::Edge(a.min(b),a.max(b));
+        }
+    }
+    Feature::Face(face)
 }
-fn intersection_constraints(a:&Source<'_>,b:&Source<'_>,t:Tolerance,work:&mut Work)
-    ->R<(Vec<Constraints>,Vec<Constraints>,usize)>{
-    let mut ap=vec![Constraints::default();a.triangles.len()];let mut bp=vec![Constraints::default();b.triangles.len()];
-    if !a.bounds.overlaps(b.bounds,t.epsilon){return Ok((ap,bp,0));}
-    let mut order=(0..b.triangles.len()).collect::<Vec<_>>();
-    order.sort_unstable_by(|&i,&j|b.triangles[i].bounds.min[0].total_cmp(&b.triangles[j].bounds.min[0]));
-    let mut rank=vec![0;order.len()];for (r,&i) in order.iter().enumerate(){rank[i]=r;}
-    let mut candidates=Vec::new();let mut n=0usize;
-    for (i,&x) in a.triangles.iter().enumerate(){
-        b.index.query(&b.triangles,x.bounds,t.epsilon,work,&mut candidates)?;
-        // Maintain the same prior sweep order for narrow-phase anchor
-        // registration and plane clipping, independent of tree traversal.
-        candidates.sort_unstable_by_key(|&i|rank[i]);
-        for &j in &candidates{
-            work.take(1)?;let y=b.triangles[j];
-            match relation(x,y,t)?{
-                Relation::Disjoint=>{},
-                Relation::Contact(points)=>{
-                    if points.len()==2{
-                        add_plane(&mut ap[i].planes,y.plane,t,work)?;add_plane(&mut bp[j].planes,x.plane,t,work)?;
-                    }
-                    for p in points{ap[i].anchor(p,t,work)?;bp[j].anchor(p,t,work)?;}
-                    n+=1;
-                }
-                Relation::Coplanar{poly,area}=>{
-                    if poly.len()>=2||area>0.0{
-                        // Coplanar coverage changes at the opposite triangle
-                        // perimeter, not at its (coincident) supporting plane.
-                        for k in 0..3{
-                            add_plane(&mut ap[i].planes,Plane::curtain(y.p[k],y.p[(k+1)%3],x.normal)?,t,work)?;
-                            add_plane(&mut bp[j].planes,Plane::curtain(x.p[k],x.p[(k+1)%3],y.normal)?,t,work)?;
-                        }
-                    }
-                    for p in poly{ap[i].anchor(p,t,work)?;bp[j].anchor(p,t,work)?;}
-                    n+=1;
+struct Nodes{
+    origin:P,t:Tolerance,points:Vec<P>,stored:Vec<Vector3>,
+    originals:BTreeMap<(usize,usize),usize>,
+    contacts:BTreeMap<(Feature,Feature),usize>,
+    edge_points:[BTreeMap<(usize,usize),BTreeSet<usize>>;2],
+    bits:BTreeMap<[u32;3],Vec<usize>>,
+}
+impl Nodes{
+    fn new(origin:P,t:Tolerance)->Self{
+        Self{origin,t,points:Vec::new(),stored:Vec::new(),originals:BTreeMap::new(),contacts:BTreeMap::new(),
+            edge_points:std::array::from_fn(|_|BTreeMap::new()),bits:BTreeMap::new()}
+    }
+    fn add(&mut self,q:P,stored:Vector3,work:&mut Work)->R<usize>{
+        let key=bit_key(stored);
+        if let Some(ids)=self.bits.get(&key){
+            work.take(ids.len())?;
+            for &id in ids{if distance(self.points[id],q)<=self.t.weld()*8.0{return Ok(id);}}
+            // Distinct f64 intersections may round to the same public f32
+            // position. Keep their topology separate in the arrangement;
+            // only an actual contractible output edge can merge them later.
+        }
+        if self.points.len()>=MAX_NODES{return Err(E::Limit);}
+        let id=self.points.len();self.points.push(q);self.stored.push(stored);self.bits.entry(key).or_default().push(id);Ok(id)
+    }
+    fn init_source(&mut self,source:&Source<'_>,which:usize,work:&mut Work)->R<()>{
+        for (i,tri) in source.triangles.iter().enumerate(){
+            work.take(3)?;
+            for k in 0..3{
+                let key=(which,tri.ids[k]);
+                if self.originals.contains_key(&key){continue;}
+                let point=source.mesh.positions[source.originals[i][k]];
+                let id=self.add(tri.p[k],point,work)?;
+                self.originals.insert(key,id);
+            }
+        }
+        Ok(())
+    }
+    fn vertex(&self,which:usize,i:usize)->R<usize>{self.originals.get(&(which,i)).copied().ok_or(E::NonManifold)}
+    fn contact(&mut self,a:Triangle,i:usize,b:Triangle,j:usize,q:P,work:&mut Work)->R<usize>{
+        work.take(1)?;
+        let fa=feature(a,i,q,self.t);let fb=feature(b,j,q,self.t);
+        let key=(fa,fb);
+        if matches!(fa,Feature::Face(_))&&matches!(fb,Feature::Face(_)){return Err(E::Precision);}
+        let left=if let Feature::Vertex(id)=fa{Some(self.vertex(0,id)?)}else{None};
+        let right=if let Feature::Vertex(id)=fb{Some(self.vertex(1,id)?)}else{None};
+        if left.zip(right).is_some_and(|(x,y)|x!=y){return Err(E::Precision);}
+        let id=if let Some(id)=left.or(right){id}
+        else if let Some(&id)=self.contacts.get(&key){id}
+        else{let stored=vec3(add(q,self.origin))?;self.add(q,stored,work)?};
+        if distance(self.points[id],q)>self.t.weld()*8.0{return Err(E::Precision);}
+        if self.contacts.insert(key,id).is_some_and(|old|old!=id){return Err(E::Precision);}
+        for (which,f) in [(0,fa),(1,fb)]{
+            if let Feature::Edge(x,y)=f{self.edge_points[which].entry((x,y)).or_default().insert(id);}
+        }
+        Ok(id)
+    }
+    fn propagate(&self,source:&Source<'_>,which:usize,constraints:&mut[Constraints],work:&mut Work)->R<()>{
+        for (i,face) in source.triangles.iter().enumerate(){
+            for k in 0..3{
+                let(a,b)=(face.ids[k],face.ids[(k+1)%3]);
+                if let Some(ids)=self.edge_points[which].get(&(a.min(b),a.max(b))){
+                    work.take(ids.len())?;
+                    for &id in ids{constraints[i].point(id)?;}
                 }
             }
         }
+        Ok(())
     }
-    Ok((ap,bp,n))
+}
+fn intersection_constraints(a:&Source<'_>,b:&Source<'_>,nodes:&mut Nodes,t:Tolerance,work:&mut Work)
+    ->R<(Vec<Constraints>,Vec<Constraints>,usize)>{
+    let mut ap=vec![Constraints::default();a.triangles.len()];let mut bp=vec![Constraints::default();b.triangles.len()];
+    if !a.bounds.overlaps(b.bounds,t.epsilon){return Ok((ap,bp,0));}
+    let mut candidates=Vec::new();let mut count=0usize;
+    for (i,&x) in a.triangles.iter().enumerate(){
+        b.index.query(&b.triangles,x.bounds,t.epsilon,work,&mut candidates)?;
+        candidates.sort_unstable();
+        for &j in &candidates{
+            work.take(1)?;let y=b.triangles[j];
+            let (points,closed)=match relation(x,y,t)?{
+                Relation::Disjoint=>continue,
+                Relation::Contact(points)=>(points,false),
+                Relation::Coplanar{poly,..}=>(poly,true),
+            };
+            let mut ids=Vec::with_capacity(points.len());
+            for q in points{
+                let id=nodes.contact(x,i,y,j,q,work)?;
+                ap[i].point(id)?;bp[j].point(id)?;
+                if ids.last()!=Some(&id){ids.push(id);}
+            }
+            if ids.len()>1&&ids.first()==ids.last(){ids.pop();}
+            // Noncoplanar intersection is a finite segment; coplanar
+            // overlap contributes its actual polygon perimeter. Never
+            // cut beyond the actual contact region.
+            for edge in ids.windows(2){ap[i].segment(edge[0],edge[1])?;bp[j].segment(edge[0],edge[1])?;}
+            if closed&&ids.len()>2{
+                let u=ids[0];let v=ids[ids.len()-1];ap[i].segment(u,v)?;bp[j].segment(u,v)?;
+            }
+            count+=1;
+        }
+    }
+    nodes.propagate(a,0,&mut ap,work)?;nodes.propagate(b,1,&mut bp,work)?;
+    Ok((ap,bp,count))
 }
 fn occupancy(op:MeshBooleanOperation,a:bool,b:bool)->bool{
     match op{MeshBooleanOperation::Union=>a||b,MeshBooleanOperation::Intersection=>a&&b,MeshBooleanOperation::Difference=>a&&!b}
 }
-struct Fragment{points:Vec<P>,source:usize,face:usize,flipped:bool,material:usize,cut:bool}
+struct Fragment{ids:[usize;3],source:usize,face:usize,flipped:bool,material:usize,cut:bool}
+/// Very thin but positive source partitions can have centroids within
+/// the numerical proximity of a different supporting plane. Verify
+/// classification of multiple interior points rather than pretending the
+/// surfaces are coincident or selecting a preferred side.
+fn classify_interior(other:&Source<'_>,corners:[P;3],t:Tolerance,work:&mut Work)->R<(bool,bool,bool)>{
+    let mut state=None;let mut confirmed=0;
+    for weights in [[1.0/3.0;3],[0.6,0.2,0.2],[0.2,0.6,0.2],[0.2,0.2,0.6]]{
+        let p=add(add(mul(corners[0],weights[0]),mul(corners[1],weights[1])),mul(corners[2],weights[2]));
+        let inside=match locate_volume(&other.triangles,&other.index,other.bounds,p,t,work){
+            Ok(Location::Inside)=>true,Ok(Location::Outside)=>false,
+            Err(E::Precision)|Err(E::AmbiguousClassification)=>continue,
+            Ok(Location::Surface(_, _))=>return Err(E::AmbiguousClassification),Err(e)=>return Err(e),
+        };
+        if state.is_some_and(|v|v!=inside){return Err(E::AmbiguousClassification);}
+        state=Some(inside);confirmed+=1;
+    }
+    if confirmed<2{return Err(E::AmbiguousClassification);}
+    let inside=state.ok_or(E::AmbiguousClassification)?;Ok((inside,inside,false))
+}
 fn fragments(
-    source:&Source<'_>,other:&Source<'_>,which:usize,planes:&[Constraints],op:MeshBooleanOperation,
-    options:MeshBooleanOptions,t:Tolerance,work:&mut Work,out:&mut Vec<Fragment>,total_fragments:&mut usize,
+    source:&Source<'_>,other:&Source<'_>,which:usize,constraints:&[Constraints],op:MeshBooleanOperation,
+    options:MeshBooleanOptions,nodes:&Nodes,t:Tolerance,work:&mut Work,out:&mut Vec<Fragment>,total_fragments:&mut usize,
 )->R<()>{
     for (i,tri) in source.triangles.iter().copied().enumerate(){
-        let mut polygons=vec![tri.p.to_vec()];
-        for &plane in &planes[i].planes{
-            let mut next=Vec::new();
-            for poly in polygons{
-                work.take(poly.len())?;
-                let mut positive=false;let mut negative=false;
-                for &p in &poly{
-                    let d=plane.distance(p);positive|=d>t.round;negative|=d< -t.round;
-                }
-                if positive&&negative{
-                    let a=clip(&poly,plane,true,t)?;let b=clip(&poly,plane,false,t)?;
-                    if a.len()<3||b.len()<3{return Err(E::Precision);}
-                    next.push(a);next.push(b);
-                }else{next.push(poly);}
-                if next.len()>MAX_FACE_FRAGMENTS{return Err(E::Limit);}
-            }
-            polygons=next;
-        }
-        *total_fragments=(*total_fragments).checked_add(polygons.len()).filter(|&v|v<=MAX_FRAGMENTS).ok_or(E::Limit)?;
-        for points in polygons{
-            let center=centroid(&points);
-            let (other_minus,other_plus,coincident)=match locate(&other.triangles,&other.index,other.bounds,center,t,work)?{
-                Location::Outside=>(false,false,false),Location::Inside=>(true,true,false),
-                Location::Surface(n)=>{
+        let original=[nodes.vertex(which,tri.ids[0])?,nodes.vertex(which,tri.ids[1])?,nodes.vertex(which,tri.ids[2])?];
+        let local=&constraints[i];
+        let pieces=if local.points.is_empty(){vec![original]}else{
+            triangulate::triangulate(tri,which,original,&local.points,&local.segments,nodes,work)?
+        };
+        *total_fragments=(*total_fragments).checked_add(pieces.len()).filter(|&v|v<=MAX_FRAGMENTS).ok_or(E::Limit)?;
+        for ids in pieces{
+            let corners=ids.map(|id|nodes.points[id]);let center=centroid(&corners);
+            let (other_minus,other_plus,coincident)=match locate(&other.triangles,&other.index,other.bounds,center,t,work){
+                Ok(Location::Outside)=>(false,false,false),Ok(Location::Inside)=>(true,true,false),
+                Ok(Location::Surface(n,j))=>{
                     let d=dot(tri.normal,n);
-                    if d.abs()<1.0-1e-8{return Err(E::AmbiguousClassification);}
-                    (d>0.0,d<0.0,true)
+                    if d.abs()>=1.0-1e-8&&coplanar_triangles(tri,other.triangles[j])?{(d>0.0,d<0.0,true)}
+                    else{classify_interior(other,corners,t,work)?}
                 }
+                Err(E::Precision)|Err(E::AmbiguousClassification)=>classify_interior(other,corners,t,work)?,
+                Err(e)=>return Err(e),
             };
             let (minus,plus)=if which==0{
                 (occupancy(op,true,other_minus),occupancy(op,false,other_plus))
@@ -278,145 +371,80 @@ fn fragments(
             if minus==plus||which==1&&coincident{continue;}
             let flipped=!minus;
             let cut=op==MeshBooleanOperation::Difference&&which==1&&flipped;
-            out.push(Fragment{points,source:which,face:i,flipped,material:if cut{options.cut_material}else{source.material[i]},cut});
-            if out.len()>MAX_FRAGMENTS{return Err(E::Limit);}
+            out.push(Fragment{ids,source:which,face:i,flipped,material:if cut{options.cut_material}else{source.material[i]},cut});
+            if out.len()>MAX_OUTPUT{return Err(E::Limit);}
         }
     }
     Ok(())
 }
-struct Nodes{
-    origin:P,t:Tolerance,points:Vec<P>,stored:Vec<Vector3>,
-    cells:BTreeMap<[i64;3],Vec<usize>>,bits:BTreeMap<[u32;3],usize>,
-}
-impl Nodes{
-    fn new(origin:P,t:Tolerance)->Self{Self{origin,t,points:Vec::new(),stored:Vec::new(),cells:BTreeMap::new(),bits:BTreeMap::new()}}
-    fn register(&mut self,q:P,work:&mut Work)->R<usize>{
-        let grid=q.map(|x|(x/self.t.epsilon).floor());
-        if grid.iter().any(|x|!x.is_finite()||x.abs()>9e15){return Err(E::Precision);}
-        let grid=grid.map(|x|x as i64);
-        let mut canonical=None;
-        for x in -1..=1{for y in -1..=1{for z in -1..=1{
-            if let Some(ids)=self.cells.get(&[grid[0]+x,grid[1]+y,grid[2]+z]){
-                for &id in ids{
-                    work.take(1)?;
-                    let d=distance(self.points[id],q);
-                    if d<=self.t.weld(){
-                        if canonical.is_some_and(|v|v!=id){return Err(E::Precision);}
-                        canonical=Some(id);
-                    }else if d<=self.t.epsilon {
-                        // A near-but-not-equal feature is not merged.
-                        return Err(E::Precision);
-                    }
+/// Resolve f32 coordinate collisions only by genuine local manifold edge
+/// contractions. The triangle-link condition prevents merging disconnected
+/// shells or pinching a noncontractible edge. Corner provenance stays tied
+/// to the precontraction f64 node, not a neighboring face's attributes.
+fn quantized_faces(fragments:&[Fragment],nodes:&Nodes,work:&mut Work)->R<(Vec<Option<[usize;3]>>,usize)>{
+    let mut faces=fragments.iter().map(|f|Some(f.ids)).collect::<Vec<_>>();
+    work.take(fragments.len().checked_mul(3).ok_or(E::Limit)?)?;
+    let used=fragments.iter().flat_map(|f|f.ids).collect::<BTreeSet<_>>();
+    let groups=nodes.bits.values().filter(|ids|ids.iter().filter(|id|used.contains(id)).count()>1).collect::<Vec<_>>();
+    if groups.is_empty(){return Ok((faces,0));}
+    let raw=fragments.iter().map(|f|if f.flipped{[f.ids[0],f.ids[2],f.ids[1]]}else{f.ids}).collect::<Vec<_>>();
+    work.take(raw.len().checked_mul(3).ok_or(E::Limit)?)?;
+    crate::mesh_cut::validate_input(&raw,&nodes.points)?;
+    let mut collapsed=0usize;
+    for ids in groups{
+        loop{
+            work.take(faces.len().checked_mul(3).ok_or(E::Limit)?)?;
+            let members=ids.iter().copied().collect::<BTreeSet<_>>();
+            let set=faces.iter().flatten().flat_map(|f|*f).filter(|id|members.contains(id)).collect::<BTreeSet<_>>();
+            if set.len()<2{break;}
+            let mut neighbors=BTreeMap::<usize,BTreeSet<usize>>::new();
+            let mut opposite=BTreeMap::<(usize,usize),Vec<usize>>::new();
+            for f in faces.iter().flatten(){
+                for k in 0..3{
+                    let u=f[k];if !set.contains(&u){continue;}
+                    let (v,w)=(f[(k+1)%3],f[(k+2)%3]);
+                    neighbors.entry(u).or_default().extend([v,w]);
+                    if set.contains(&v){opposite.entry((u.min(v),u.max(v))).or_default().push(w);}
                 }
             }
-        }}}
-        if let Some(id)=canonical{return Ok(id);}
-        if self.points.len()>=MAX_NODES{return Err(E::Limit);}
-        let stored=vec3(add(q,self.origin))?;
-        let key=bit_key(stored);
-        if self.bits.contains_key(&key){return Err(E::Precision);}
-        let id=self.points.len();self.points.push(q);self.stored.push(stored);
-        self.cells.entry(grid).or_default().push(id);self.bits.insert(key,id);
-        Ok(id)
-    }
-}
-/// Insert all retained geometric vertices along each polygon edge before
-/// triangulation. Extra line cuts can extend beyond the finite triangle
-/// intersection; this conforms adjacent faces without losing source UV seams.
-fn repair_ring(ids:&[usize],nodes:&Nodes,sorted:&[Vec<usize>;3],work:&mut Work)->R<Vec<usize>>{
-    let mut out=Vec::new();
-    for (i,&a) in ids.iter().enumerate(){
-        let b=ids[(i+1)%ids.len()];
-        if a==b{return Err(E::Precision);}
-        let p=nodes.points[a];let q=nodes.points[b];let d=sub(q,p);
-        let axis=(0..3).max_by(|&i,&j|d[i].abs().total_cmp(&d[j].abs())).ok_or(E::Precision)?;
-        let den=dot(d,d);
-        if den<=nodes.t.epsilon*nodes.t.epsilon{return Err(E::Precision);}
-        let lo=p[axis].min(q[axis])-nodes.t.epsilon;
-        let hi=p[axis].max(q[axis])+nodes.t.epsilon;
-        let order=&sorted[axis];
-        let start=order.partition_point(|&k|nodes.points[k][axis]<lo);
-        let end=order.partition_point(|&k|nodes.points[k][axis]<=hi);
-        let mut inserts=Vec::new();
-        work.take(end-start)?;
-        for &k in &order[start..end]{
-            if k==a||k==b{continue;}
-            let v=nodes.points[k];
-            let u=dot(sub(v,p),d)/den;
-            if u<=0.0||u>=1.0{continue;}
-            let dist=distance(v,add(p,mul(d,u)));
-            if dist<=nodes.t.weld(){inserts.push((u,k));}
-            else if dist<=nodes.t.epsilon{return Err(E::Precision);}
-        }
-        inserts.sort_unstable_by(|a,b|a.0.total_cmp(&b.0));
-        if inserts.windows(2).any(|w|distance(nodes.points[w[0].1],nodes.points[w[1].1])<=nodes.t.epsilon){return Err(E::Precision);}
-        out.push(a);out.extend(inserts.into_iter().map(|(_,k)|k));
-        if out.len()>MAX_FACE_FRAGMENTS{return Err(E::Limit);}
-    }
-    let unique=out.iter().copied().collect::<BTreeSet<_>>();
-    if unique.len()!=out.len()||out.len()<3{return Err(E::Precision);}
-    Ok(out)
-}
-/// Deterministic constrained ear triangulation of a retained convex face
-/// partition, preserving every conformed boundary edge and avoiding a new
-/// center vertex when the represented geometry has reliable positive ears.
-/// An ambiguous thin/near-collinear fan falls back to the existing strictly
-/// validated center construction; budget exhaustion is not swallowed.
-fn triangulate_retained_ring(ring:&[usize],nodes:&Nodes,normal:P,work:&mut Work)->R<Option<Vec<[usize;3]>>>{
-    if ring.len()==3{return Ok(Some(vec![[ring[0],ring[1],ring[2]]]));}
-    let point=|id:usize|sub(p(nodes.stored[id]),nodes.origin);
-    let mut ids=ring.to_vec();let mut result=Vec::with_capacity(ring.len()-2);
-    while ids.len()>3{
-        let mut selected=None;
-        for i in 0..ids.len(){
-            work.take(1)?;
-            let n=ids.len();let ear=[ids[(i+n-1)%n],ids[i],ids[(i+1)%n]];
-            let tri=ear.map(point);
-            let face=match Triangle::new(ear,tri,nodes.t){Ok(v)=>v,Err(E::Precision)=>continue,Err(e)=>return Err(e)};
-            if dot(face.normal,normal)<=0.0{continue;}
-            // Use edge-normal distances to reject a potential ear whose
-            // diagonal would contain another retained corner, or whose
-            // interior includes a corner due to numeric nonconvexity.
-            let mut blocked=false;
-            for &id in &ids{
-                if ear.contains(&id){continue;}
-                work.take(1)?;
-                let q=point(id);
-                let inside=(0..3).all(|k|{
-                    let a=tri[k];let b=tri[(k+1)%3];let edge=sub(b,a);
-                    dot(normal,cross(edge,sub(q,a)))>= -nodes.t.weld()*len(edge)
-                });
-                if inside{blocked=true;break;}
+            let chosen=opposite.iter().find_map(|(&(u,v),opps)|{
+                if opps.len()!=2||opps[0]==opps[1]{return None;}
+                let link=neighbors.get(&u)?.intersection(neighbors.get(&v)?).copied().collect::<BTreeSet<_>>();
+                (link==opps.iter().copied().collect()).then_some((u,v))
+            });
+            let Some((u,v))=chosen else{return Err(E::Precision);};
+            work.take(faces.len())?;
+            for entry in &mut faces{
+                if let Some(f)=entry{
+                    for id in f.iter_mut(){if *id==v{*id=u;}}
+                    if f[0]==f[1]||f[1]==f[2]||f[2]==f[0]{*entry=None;}
+                }
             }
-            if !blocked{selected=Some((i,ear));break;}
+            collapsed+=1;
+            if collapsed>MAX_NODES{return Err(E::Limit);}
         }
-        let Some((i,ear))=selected else{return Ok(None);};
-        result.push(ear);ids.remove(i);
     }
-    let final_ids=[ids[0],ids[1],ids[2]];
-    match Triangle::new(final_ids,final_ids.map(point),nodes.t){
-        Ok(face)if dot(face.normal,normal)>0.0=>result.push(final_ids),
-        Ok(_)|Err(E::Precision)=>return Ok(None),
-        Err(e)=>return Err(e),
-    }
-    Ok(Some(result))
+    if faces.iter().all(Option::is_none){return Err(E::Precision);}
+    Ok((faces,collapsed))
 }
 struct Output{
     mesh:BufferGeometry,groups:Vec<GeometryGroup>,tris:Vec<Triangle>,corners:Vec<MeshBooleanCorner>,
     normals:bool,uvs:bool,colors:bool,
 }
 impl Output{
-    fn add(&mut self,ids:[usize;3],node:&Nodes,source:&Source<'_>,fragment:&Fragment,options:MeshBooleanOptions)->R<()>{
+    fn add(&mut self,ids:[usize;3],raw_ids:[usize;3],node:&Nodes,source:&Source<'_>,fragment:&Fragment,options:MeshBooleanOptions)->R<()>{
         if self.tris.len()>=MAX_OUTPUT{return Err(E::Limit);}
         let ids=if fragment.flipped{[ids[0],ids[2],ids[1]]}else{ids};
+        let raw_ids=if fragment.flipped{[raw_ids[0],raw_ids[2],raw_ids[1]]}else{raw_ids};
         let points=ids.map(|id|sub(p(node.stored[id]),node.origin));
         let tri=Triangle::new(ids,points,node.t)?;
         let expected=source.triangles[fragment.face].normal;
         if dot(tri.normal,expected)*(if fragment.flipped{-1.0}else{1.0})<=0.0{return Err(E::Precision);}
         let group_start=self.mesh.indices.len();
-        for id in ids{
+        for (id,raw_id) in ids.into_iter().zip(raw_ids){
             let pos=node.stored[id];let local=sub(p(pos),node.origin);
-            let(n,uv,c,w)=source.corner(fragment.face,local,fragment.flipped,if fragment.cut{options.cut_color}else{None},node.t)?;
+            if source.triangles[fragment.face].plane.distance(local).abs()>node.t.epsilon{return Err(E::Precision);}
+            let(n,uv,c,w)=source.corner(fragment.face,node.points[raw_id],fragment.flipped,if fragment.cut{options.cut_color}else{None},node.t)?;
             let vertex=self.mesh.positions.len()as u32;
             self.mesh.positions.push(pos);self.mesh.indices.push(vertex);
             self.corners.push(MeshBooleanCorner{
@@ -435,8 +463,8 @@ impl Output{
 
 /// Compute original-mesh boundary fragments, not a sampled/voxel isosurface.
 /// Supports nonconvex oriented embedded triangle inputs within explicit
-/// numeric/work restrictions. Coplanar polygons are partitioned per opposite
-/// edge and coincident ownership is deterministic. Output may be empty, or is
+/// numeric/work restrictions. Actual finite intersection segments and
+/// coplanar overlap perimeters constrain each original face. Output may be empty, or is
 /// checked for reversed edge pairing, connected vertex links, positive total
 /// volume and bounded triangle self-intersection checks. Ambiguities reject.
 /// This is not a proof of exact arithmetic or arbitrary-size robust CSG.
@@ -462,62 +490,24 @@ pub fn boolean_closed_mesh(
     let t=Tolerance{epsilon:options.epsilon,round};let mut work=Work::new(options.max_work);
     let lhs=Source::new(left,origin,left_materials,options.left_material,t,&mut work)?;
     let rhs=Source::new(right,origin,right_materials,options.right_material,t,&mut work)?;
-    let (ap,bp,pairs)=intersection_constraints(&lhs,&rhs,t,&mut work)?;
+    let mut nodes=Nodes::new(origin,t);
+    nodes.init_source(&lhs,0,&mut work)?;nodes.init_source(&rhs,1,&mut work)?;
+    let (ap,bp,pairs)=intersection_constraints(&lhs,&rhs,&mut nodes,t,&mut work)?;
     let mut fragments_out=Vec::new();let mut count=0;
-    fragments(&lhs,&rhs,0,&ap,operation,options,t,&mut work,&mut fragments_out,&mut count)?;
-    fragments(&rhs,&lhs,1,&bp,operation,options,t,&mut work,&mut fragments_out,&mut count)?;
+    fragments(&lhs,&rhs,0,&ap,operation,options,&nodes,t,&mut work,&mut fragments_out,&mut count)?;
+    fragments(&rhs,&lhs,1,&bp,operation,options,&nodes,t,&mut work,&mut fragments_out,&mut count)?;
     if fragments_out.is_empty(){
         return Ok(MeshBooleanResult{mesh:None,corners:Vec::new(),stats:MeshBooleanStats{intersecting_pairs:pairs,surface_fragments:count,work:work.used(),..Default::default()}});
     }
-    let mut nodes=Nodes::new(origin,t);
-    // Pairwise intersections produced a single set of anchor coordinates
-    // handed to both source faces. Register retained boundary anchors before
-    // independently clipped polygon corners, then conform all boundary edges.
-    for frag in &fragments_out{
-        let anchors=if frag.source==0{&ap[frag.face].anchors}else{&bp[frag.face].anchors};
-        for &q in anchors{
-            work.take(frag.points.len())?;
-            if frag.points.iter().enumerate().any(|(i,&p)|on_segment(q,p,frag.points[(i+1)%frag.points.len()],t)){
-                nodes.register(q,&mut work)?;
-            }
-        }
-    }
-    let mut rings=Vec::with_capacity(fragments_out.len());
-    for frag in &fragments_out{
-        let mut ring=Vec::with_capacity(frag.points.len());
-        for &q in &frag.points{
-            let id=nodes.register(q,&mut work)?;
-            if ring.last()!=Some(&id){ring.push(id);}
-        }
-        if ring.len()>1&&ring.first()==ring.last(){ring.pop();}
-        if ring.len()<3{return Err(E::Precision);}
-        rings.push(ring);
-    }
-    let sorted:[Vec<usize>;3]=std::array::from_fn(|axis|{
-        let mut ids=(0..nodes.points.len()).collect::<Vec<_>>();
-        ids.sort_unstable_by(|&a,&b|nodes.points[a][axis].total_cmp(&nodes.points[b][axis]));ids
-    });
-    let mut repaired=Vec::with_capacity(rings.len());
-    for ids in &rings{repaired.push(repair_ring(ids,&nodes,&sorted,&mut work)?);}
     let mut output=Output{mesh:BufferGeometry::new(),groups:Vec::new(),tris:Vec::new(),corners:Vec::new(),normals:true,
         uvs:!left.uvs.is_empty()||!right.uvs.is_empty(),
         colors:!left.colors.is_empty()||!right.colors.is_empty()||options.cut_color.is_some()};
-    for (frag,ring) in fragments_out.iter().zip(&repaired){
+    let (mapped,quantized_edge_collapses)=quantized_faces(&fragments_out,&nodes,&mut work)?;
+    for (frag,ids) in fragments_out.iter().zip(mapped){
+        let Some(ids)=ids else{continue;};
         let source=if frag.source==0{&lhs}else{&rhs};
-        work.take(ring.len())?;
-        if ring.len()==3{
-            output.add([ring[0],ring[1],ring[2]],&nodes,source,frag,options)?;
-        }else if let Some(triangles)=triangulate_retained_ring(ring,&nodes,source.triangles[frag.face].normal,&mut work)?{
-            for ids in triangles{output.add(ids,&nodes,source,frag,options)?;}
-        }else{
-            // A conservative fallback for ambiguous clipped corner layouts.
-            // A convex cell remains convex when conforming boundary points
-            // are inserted. The center fan preserves all boundary edges.
-            let center=mul(ring.iter().map(|&id|nodes.points[id]).fold([0.0;3],add),1.0/ring.len()as f64);
-            let before=nodes.points.len();let mid=nodes.register(center,&mut work)?;
-            if mid!=before{return Err(E::Precision);}
-            for j in 0..ring.len(){output.add([ring[j],ring[(j+1)%ring.len()],mid],&nodes,source,frag,options)?;}
-        }
+        work.take(3)?;
+        output.add(ids,frag.ids,&nodes,source,frag,options)?;
     }
     output.mesh.validate()?;
     if !output.mesh.topology_report()?.is_closed(){return Err(E::NonManifold);}
@@ -525,8 +515,9 @@ pub fn boolean_closed_mesh(
     topology(&output.tris,&geometry_positions)?;
     let output_index=TriangleIndex::new(&output.tris,&mut work)?;
     validate_pairs(&output.tris,&output_index,&geometry_positions,t,&mut work)?;
-    let stats=MeshBooleanStats{intersecting_pairs:pairs,surface_fragments:count,geometric_vertices:nodes.points.len(),
-        output_triangles:output.tris.len(),work:work.used()};
+    let unique=output.tris.iter().flat_map(|t|t.ids).collect::<BTreeSet<_>>().len();
+    let stats=MeshBooleanStats{intersecting_pairs:pairs,surface_fragments:count,geometric_vertices:unique,
+        output_triangles:output.tris.len(),work:work.used(),quantized_edge_collapses};
     Ok(MeshBooleanResult{mesh:Some(MeshCutPart{geometry:output.mesh,groups:output.groups}),stats,corners:output.corners})
 }
 impl BufferGeometry{
@@ -534,3 +525,4 @@ impl BufferGeometry{
         boolean_closed_mesh(self,None,other,None,operation,options)
     }
 }
+

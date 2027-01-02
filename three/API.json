@@ -5873,7 +5873,7 @@
       "rust_path": "lutinrs_three::MeshBooleanOperation",
       "category": "geometry",
       "source_path": "src/mesh_boolean.rs",
-      "source_line": 18,
+      "source_line": 21,
       "declared_as": "enum",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -5883,7 +5883,7 @@
       "rust_path": "lutinrs_three::MeshBooleanOptions",
       "category": "geometry",
       "source_path": "src/mesh_boolean.rs",
-      "source_line": 20,
+      "source_line": 23,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -5893,7 +5893,7 @@
       "rust_path": "lutinrs_three::MeshBooleanStats",
       "category": "geometry",
       "source_path": "src/mesh_boolean.rs",
-      "source_line": 34,
+      "source_line": 39,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -5903,7 +5903,7 @@
       "rust_path": "lutinrs_three::MeshBooleanResult",
       "category": "geometry",
       "source_path": "src/mesh_boolean.rs",
-      "source_line": 48,
+      "source_line": 54,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -5913,7 +5913,7 @@
       "rust_path": "lutinrs_three::MeshBooleanError",
       "category": "geometry",
       "source_path": "src/mesh_boolean.rs",
-      "source_line": 55,
+      "source_line": 61,
       "declared_as": "enum",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -5923,7 +5923,7 @@
       "rust_path": "lutinrs_three::boolean_closed_mesh",
       "category": "geometry",
       "source_path": "src/mesh_boolean.rs",
-      "source_line": 443,
+      "source_line": 471,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -5933,7 +5933,7 @@
       "rust_path": "lutinrs_three::MeshBooleanOperand",
       "category": "geometry",
       "source_path": "src/mesh_boolean.rs",
-      "source_line": 39,
+      "source_line": 45,
       "declared_as": "enum",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -5943,7 +5943,7 @@
       "rust_path": "lutinrs_three::MeshBooleanCorner",
       "category": "geometry",
       "source_path": "src/mesh_boolean.rs",
-      "source_line": 43,
+      "source_line": 49,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

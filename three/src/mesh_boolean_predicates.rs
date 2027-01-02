@@ -1,6 +1,6 @@
 //! Bounded floating-point geometric predicates for surface arrangements.
-//! Independent implementation: supporting-plane intersections and convex
-//! polygon partitions; not exact arithmetic or a general arrangement proof.
+//! Independent implementation: adaptive represented-coordinate determinant
+//! tests and finite triangle contact; not a general exact arrangement proof.
 use crate::mesh_boolean::MeshBooleanError as E;
 pub(crate) type P=[f64;3];
 pub(crate) type R<T>=Result<T,E>;
@@ -130,7 +130,6 @@ impl TriangleIndex{
 pub(crate) struct Plane{pub point:P,pub normal:P}
 impl Plane{
     pub fn distance(self,p:P)->f64{dot(self.normal,sub(p,self.point))}
-    pub fn curtain(origin:P,end:P,normal:P)->R<Self>{Ok(Self{point:origin,normal:unit(cross(normal,sub(end,origin)))?})}
 }
 #[derive(Clone,Copy)]
 pub(crate) struct Triangle {
@@ -142,17 +141,17 @@ impl Triangle{
         let longest=len(ab).max(len(ac)).max(distance(p[1],p[2]));
         // Reject near-degenerate geometric features instead of dropping a
         // topological face. epsilon is in local model units.
-        if longest<=t.epsilon||len(normal)<=t.epsilon*longest{return Err(E::Precision);}
+        if longest<=t.weld()||len(normal)<=t.weld()*longest{return Err(E::Precision);}
         let normal=unit(normal)?;
         Ok(Self{ids,p,normal,plane:Plane{point:p[0],normal},bounds:Bounds::new(&p)})
     }
     pub fn weights(self,p:P)->R<P>{
-        let v0=sub(self.p[1],self.p[0]);let v1=sub(self.p[2],self.p[0]);let v2=sub(p,self.p[0]);
-        let (a,b,c)=(dot(v0,v0),dot(v0,v1),dot(v1,v1));
-        let d=dot(v2,v0);let e=dot(v2,v1);let den=a*c-b*b;
-        if !den.is_finite()||den<=0.0{return Err(E::Precision);}
-        let v=(c*d-b*e)/den;let w=(a*e-b*d)/den;let u=1.0-v-w;
-        Ok([u,v,w])
+        let k=(0..3).max_by(|&a,&b|self.normal[a].abs().total_cmp(&self.normal[b].abs())).ok_or(E::Precision)?;
+        let (x,y)=((k+1)%3,(k+2)%3);
+        let area=|a:P,b:P,c:P|{let u=sub(b,a);let v=sub(c,a);u[x]*v[y]-u[y]*v[x]};
+        let [a,b,c]=self.p;let den=area(a,b,c);
+        if !den.is_finite()||den==0.0{return Err(E::Precision);}
+        Ok([area(p,b,c)/den,area(a,p,c)/den,area(a,b,p)/den])
     }
     fn perimeter(self)->[Plane;3]{
         // Unnormalized edge curtains suffice for a containment sign; all
@@ -197,13 +196,24 @@ fn product(a:&[f64],b:&[f64])->R<Vec<f64>>{
     if out.len()>64{return Err(E::Precision);}
     Ok(out)
 }
-fn determinant_sign(a:P,b:P,c:P,d:P)->R<i8>{
+/// Adaptive determinant for the represented 2D projected source points.
+/// Used when a finite constraint passes through a numerically thin strip.
+pub(crate) fn orient2_value(a:[f64;2],b:[f64;2],c:[f64;2])->f64{
+    let x=[b[0]-a[0],b[1]-a[1]];let y=[c[0]-a[0],c[1]-a[1]];
+    let p=x[0]*y[1];let q=x[1]*y[0];let det=p-q;
+    if det.abs()>(p.abs()+q.abs())*32.0*f64::EPSILON{return det;}
+    let x=[two_diff(b[0],a[0]),two_diff(b[1],a[1])];let y=[two_diff(c[0],a[0]),two_diff(c[1],a[1])];
+    let (Ok(p),Ok(q))=(product(&x[0],&y[1]),product(&x[1],&y[0]))else{return f64::NAN;};
+    let mut expansion=p;for v in q{grow(&mut expansion,-v);}
+    let sum=expansion.iter().sum::<f64>();if sum==0.0{expansion.last().copied().unwrap_or(0.0)}else{sum}
+}
+fn determinant_value(a:P,b:P,c:P,d:P,force_exact:bool)->R<f64>{
     let x=sub(b,a);let y=sub(c,a);let z=sub(d,a);
     let terms=[x[0]*y[1]*z[2],x[1]*y[2]*z[0],x[2]*y[0]*z[1],
         -x[2]*y[1]*z[0],-x[1]*y[0]*z[2],-x[0]*y[2]*z[1]];
     let det=terms.iter().sum::<f64>();
     let bound=terms.iter().map(|v|v.abs()).sum::<f64>()*64.0*f64::EPSILON;
-    if det>bound{return Ok(1);}if det< -bound{return Ok(-1);}
+    if !force_exact&&det.abs()>bound{return Ok(det);}
     let x:[[f64;2];3]=std::array::from_fn(|i|two_diff(b[i],a[i]));
     let y:[[f64;2];3]=std::array::from_fn(|i|two_diff(c[i],a[i]));
     let z:[[f64;2];3]=std::array::from_fn(|i|two_diff(d[i],a[i]));
@@ -213,19 +223,28 @@ fn determinant_sign(a:P,b:P,c:P,d:P)->R<i8>{
         for v in product(&xy,&z[k])?{grow(&mut expansion,sign*v);}
         if expansion.len()>192{return Err(E::Precision);}
     }
-    let v=expansion.last().copied().unwrap_or(0.0);
-    Ok(if v>0.0{1}else if v<0.0{-1}else{0})
+    let value=expansion.iter().sum::<f64>();
+    if !value.is_finite(){return Err(E::Precision);}
+    Ok(if value==0.0{expansion.last().copied().unwrap_or(0.0)}else{value})
+}
+pub(crate) fn coplanar_triangles(a:Triangle,b:Triangle)->R<bool>{
+    for p in b.p{if determinant_value(a.p[0],a.p[1],a.p[2],p,false)?!=0.0{return Ok(false);}}
+    Ok(true)
 }
 fn checked_distances(source:Triangle,opposite:Triangle,t:Tolerance)->R<P>{
     let mut distances=[0.0;3];
+    let q=opposite.p;
+    let area=len(cross(sub(q[1],q[0]),sub(q[2],q[0])));
+    let near_parallel=len(cross(source.normal,opposite.normal))<1e-4;
+    if area==0.0||!area.is_finite(){return Err(E::Precision);}
     for(i,&point)in source.p.iter().enumerate(){
         let d=opposite.plane.distance(point);
-        if d.abs()>t.round{distances[i]=d;continue;}
-        // A represented exact-zero source point is coplanar. A nonzero
-        // determinant with insufficient numeric separation is ambiguous; do
-        // not move it onto the plane merely because it lies in epsilon.
-        let q=opposite.p;
-        if determinant_sign(q[0],q[1],q[2],point)?!=0{return Err(E::Precision);}
+        if !near_parallel&&d.abs()>t.round{distances[i]=d;continue;}
+        // Source coordinates are representable f64 (from f32 vertices).
+        // Preserve even a small nonzero adaptive determinant's sign and
+        // magnitude; do not turn a real crossing into a coplanar plane
+        // solely because its rounded distance is within the model epsilon.
+        distances[i]=determinant_value(q[0],q[1],q[2],point,near_parallel)?/area;
     }
     Ok(distances)
 }
@@ -278,8 +297,7 @@ pub(crate) fn relation(a:Triangle,b:Triangle,t:Tolerance)->R<Relation>{
     if !a.bounds.overlaps(b.bounds,t.epsilon){return Ok(Relation::Disjoint);}
     let da=checked_distances(a,b,t)?;
     let db=checked_distances(b,a,t)?;
-    let separated=|d:P|d.into_iter().all(|x|x>t.round)||d.into_iter().all(|x|x< -t.round);
-    let line=cross(a.normal,b.normal);let length=len(line);
+    let separated=|d:P|d.into_iter().all(|x|x>0.0)||d.into_iter().all(|x|x<0.0);
     if da==[0.0;3]&&db==[0.0;3]{
         let mut polygon=b.p.to_vec();
         for p in a.perimeter(){polygon=clip(&polygon,p,true,t)?;if polygon.is_empty(){return Ok(Relation::Disjoint);}}
@@ -287,17 +305,22 @@ pub(crate) fn relation(a:Triangle,b:Triangle,t:Tolerance)->R<Relation>{
         for i in 1..polygon.len().saturating_sub(1){area+=dot(cross(sub(polygon[i],polygon[0]),sub(polygon[i+1],polygon[0])),a.normal)*0.5;}
         return Ok(Relation::Coplanar{poly:polygon,area:area.abs()});
     }
-    if length<=1e-10{
-        // Coherent parallel planes separated by more than the caller's
-        // tolerance do not meet. Sub-tolerance near-coincidence is not guessed.
-        let max=da.into_iter().chain(db).map(f64::abs).fold(0.0,f64::max);
-        if max>t.epsilon&&(separated(da)||separated(db)){return Ok(Relation::Disjoint);}
-        return Err(E::Precision);
-    }
     if separated(da)||separated(db){return Ok(Relation::Disjoint);}
     let p=plane_slice(a,da,t)?;let q=plane_slice(b,db,t)?;
     if p.is_empty()||q.is_empty(){return Ok(Relation::Disjoint);}
-    let axis=mul(line,length.recip());let origin=a.p[0];
+    // The longest actual finite slice provides a stable ordered direction,
+    // even for nearly parallel adjacent source faces. Its coordinates are
+    // constructed from canonical edge interpolation, not an infinite
+    // line's ill-conditioned intersection of normalized supporting planes.
+    let span=|p:&[P]|if p.len()==2{sub(p[1],p[0])}else{[0.0;3]};
+    let ap=span(&p);let bp=span(&q);
+    let d=if len(ap)>=len(bp){ap}else{bp};
+    if len(d)<=t.weld(){
+        return if distance(p[0],q[0])<=t.weld(){Ok(Relation::Contact(vec![p[0]]))}else{Ok(Relation::Disjoint)};
+    }
+    let line=cross(a.normal,b.normal);
+    let axis=if len(line)>1e-5{unit(line)?}else{unit(d)?};
+    let origin=if len(ap)>=len(bp){p[0]}else{q[0]};
     let coord=|v:P|dot(sub(v,origin),axis);
     let bounds=|v:&[P]|{
         let mut lo=v[0];let mut hi=v[0];
@@ -308,8 +331,10 @@ pub(crate) fn relation(a:Triangle,b:Triangle,t:Tolerance)->R<Relation>{
     let lo=if coord(a0)>coord(b0){a0}else{b0};let hi=if coord(a1)<coord(b1){a1}else{b1};
     let overlap=coord(hi)-coord(lo);
     if overlap< -t.weld(){return Ok(Relation::Disjoint);}
+    for &v in p.iter().chain(&q){
+        if len(cross(sub(v,origin),axis))>t.weld()*8.0{return Err(E::Precision);}
+    }
     if overlap.abs()<=t.weld(){return Ok(Relation::Contact(vec![lo]));}
-    if overlap<t.epsilon{return Err(E::Precision);}
     Ok(Relation::Contact(vec![lo,hi]))
 }
 pub(crate) fn on_segment(p:P,a:P,b:P,t:Tolerance)->bool{
@@ -328,13 +353,21 @@ pub(crate) fn validate_pairs(tris:&[Triangle],index:&TriangleIndex,positions:&[P
         for &j in &candidates{
             if j<=i{continue;}
             let b=tris[j];work.take(1)?;
+            let shared=a.ids.into_iter().filter(|id|b.ids.contains(id)).collect::<Vec<_>>();
+            // Distinct supporting planes sharing an exact indexed edge
+            // intersect only along that edge; each convex triangle's
+            // restriction to the line is exactly the indexed edge. This
+            // is a topological/geometric proof, not tolerance welding.
+            if shared.len()==2{
+                let opposite=b.p[b.ids.iter().position(|id|!a.ids.contains(id)).ok_or(E::NonManifold)?];
+                if determinant_value(a.p[0],a.p[1],a.p[2],opposite,false)?!=0.0{continue;}
+            }
             let (points,area)=match relation(a,b,t)?{
                 Relation::Disjoint=>continue,Relation::Contact(p)=>(p,0.0),
                 Relation::Coplanar{poly,area}=>(poly,area),
             };
             let span=len(sub(a.bounds.max,a.bounds.min)).max(len(sub(b.bounds.max,b.bounds.min)));
             if area>t.weld()*span{return Err(E::SelfIntersection);}
-            let shared=a.ids.into_iter().filter(|id|b.ids.contains(id)).collect::<Vec<_>>();
             let valid=match shared.as_slice(){
                 [p]=>points.iter().all(|&v|distance(v,positions[*p])<=t.weld()),
                 [a,b]=>points.iter().all(|&v|on_segment(v,positions[*a],positions[*b],t)),
@@ -346,22 +379,29 @@ pub(crate) fn validate_pairs(tris:&[Triangle],index:&TriangleIndex,positions:&[P
     Ok(())
 }
 #[derive(Clone,Copy)]
-pub(crate) enum Location{Outside,Inside,Surface(P)}
+pub(crate) enum Location{Outside,Inside,Surface(P,usize)}
 /// Oriented solid angle classification. Surface ownership is separate, so
 /// coincident opposite/same faces can be evaluated on both material sides.
 pub(crate) fn locate(tris:&[Triangle],index:&TriangleIndex,bounds:Bounds,p:P,t:Tolerance,work:&mut Work)->R<Location>{
     if !bounds.contains(p,t.epsilon){return Ok(Location::Outside);}
     let mut candidates=Vec::new();index.query(tris,Bounds{min:p,max:p},t.weld(),work,&mut candidates)?;
     candidates.sort_unstable();
-    let mut surface:Option<P>=None;
+    let mut surface:Option<(P,usize)>=None;
     for i in candidates{
         work.take(1)?;let face=&tris[i];
         if face.on(p,t){
-            if surface.is_some_and(|n|dot(n,face.normal)<1.0-1e-8){return Err(E::Precision);}
-            surface=Some(face.normal);
+            if surface.is_some_and(|(n,_)|dot(n,face.normal)<1.0-1e-8){return Err(E::Precision);}
+            surface=Some((face.normal,i));
         }
     }
-    if let Some(n)=surface{return Ok(Location::Surface(n));}
+    if let Some((n,i))=surface{return Ok(Location::Surface(n,i));}
+    locate_volume(tris,index,bounds,p,t,work)
+}
+/// Winding classifier for a point already determined to lie in a face
+/// partition's interior. It deliberately does not infer coincident face
+/// ownership from mere proximity to a supporting plane.
+pub(crate) fn locate_volume(tris:&[Triangle],index:&TriangleIndex,bounds:Bounds,p:P,t:Tolerance,work:&mut Work)->R<Location>{
+    if !bounds.contains(p,t.epsilon){return Ok(Location::Outside);}
     // For embedded directed closed surfaces, the oriented sum across
     // a ray to exterior is the winding number (exit +1, enter -1).
     // Require two independent, unambiguous rays to agree. Edge/vertex
@@ -425,3 +465,4 @@ fn ray_winding(tris:&[Triangle],index:&TriangleIndex,p:P,t:Tolerance,work:&mut W
     }
     Ok(None)
 }
+
