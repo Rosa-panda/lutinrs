@@ -346,10 +346,12 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## static glTF export
 
-`lutinrs_three::export_glb` — [src/glb.rs](src/glb.rs#L792)  
-`lutinrs_three::export_gltf_json` — [src/glb.rs](src/glb.rs#L900)  
+`lutinrs_three::export_gltf_json_with_gpu_instances` — [src/glb.rs](src/glb.rs#L939)  
+`lutinrs_three::export_glb_with_gpu_instances` — [src/glb.rs](src/glb.rs#L828)  
+`lutinrs_three::export_glb` — [src/glb.rs](src/glb.rs#L825)  
+`lutinrs_three::export_gltf_json` — [src/glb.rs](src/glb.rs#L938)  
 `lutinrs_three::ExportError` — [src/glb.rs](src/glb.rs#L12)  
-`lutinrs_three::GltfDocument` — [src/glb.rs](src/glb.rs#L899)
+`lutinrs_three::GltfDocument` — [src/glb.rs](src/glb.rs#L937)
 
 ## static glTF import
 

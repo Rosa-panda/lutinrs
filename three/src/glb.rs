@@ -86,6 +86,7 @@ struct Writer {
     unlit: bool,
     physical_extensions:std::collections::BTreeSet<&'static str>,
     texture_transform:bool,
+    gpu_instances:bool,gpu_instances_used:bool,
     lights: Vec<String>,
     cameras: Vec<String>,
     images:Vec<String>, textures:Vec<String>, samplers:Vec<String>, texture_ids:HashMap<(usize,bool),usize>,
@@ -667,6 +668,37 @@ impl Writer {
         self.cameras.push(json);
         Ok(index)
     }
+    /// Optional compact r188-compatible GLB instance record. Fall back to
+    /// ordinary shared-mesh children whenever native instance metadata or a
+    /// manual non-TRS matrix cannot be represented without loss.
+    fn compact_instances(&mut self,m:&crate::InstancedMesh)->Result<Option<String>,ExportError>{
+        if !self.gpu_instances||m.instances.is_empty(){return Ok(None);}
+        if m.instances.len()>100_000{return Err(ExportError::TooLarge);}
+        let mut translations=Vec::with_capacity(m.instances.len());let mut rotations=Vec::with_capacity(m.instances.len());let mut scales=Vec::with_capacity(m.instances.len());
+        for (i,o) in m.instances.iter().enumerate(){
+            if m.get_color_at(i).map_err(|_|ExportError::InvalidMaterial)?!=Color::WHITE||!o.name.is_empty()||!o.visible||
+                o.render_order!=0||o.up!=crate::Vector3::Y||!o.user_data.is_empty()||o.cast_shadow&&!m.cast_shadow||o.receive_shadow&&!m.receive_shadow{return Ok(None);}
+            let (p,q,scale)=if o.matrix_auto_update{
+                (o.position,Quaternion::from_euler(o.rotation),o.scale)
+            }else{
+                let matrix=o.local_matrix().map_err(|_|ExportError::InvalidTransform)?;
+                let Ok((p,q,s))=matrix.decompose()else{return Ok(None);};
+                let reconstructed=crate::Matrix4::from_trs(p,q,s);
+                let e=matrix.elements;
+                if e[3]!=0.0||e[7]!=0.0||e[11]!=0.0||e[15]!=1.0||
+                    e.iter().zip(reconstructed.elements).any(|(&a,b)|(a-b).abs()>1e-6*a.abs().max(b.abs()).max(1.0)){return Ok(None);}
+                (p,q,s)
+            };
+            if !p.is_finite()||!scale.is_finite()||q.to_array().iter().any(|v|!v.is_finite()){return Err(ExportError::InvalidTransform);}
+            translations.push(p.to_array());rotations.push(q.to_array());scales.push(scale.to_array());
+        }
+        let mesh=self.mesh(&m.name,&m.geometry,&m.material)?;let count=translations.len();
+        let t=self.floats(translations.into_iter(),count,"VEC3",None)?;
+        let r=self.floats(rotations.into_iter(),count,"VEC4",None)?;
+        let s=self.floats(scales.into_iter(),count,"VEC3",None)?;
+        self.gpu_instances_used=true;
+        Ok(Some(format!(",\"mesh\":{mesh},\"extensions\":{{\"EXT_mesh_gpu_instancing\":{{\"attributes\":{{\"TRANSLATION\":{t},\"ROTATION\":{r},\"SCALE\":{s}}}}}}}")))
+    }
     fn node(&mut self, n: &Node, depth: usize) -> Result<usize, ExportError> {
         let i = self.reserve_node(depth)?;
         if let Node::Light(light) = n {
@@ -739,7 +771,8 @@ impl Writer {
                 }
             },
             Node::Instanced(m) => {
-                if m.instances.is_empty() {
+                if let Some(extra)=self.compact_instances(m)?{extra}
+                else if m.instances.is_empty() {
                     String::new()
                 } else {
                     if m.instances.len() > MAX_NODES - self.nodes.len() {
@@ -789,11 +822,15 @@ impl Writer {
 /// Vertex colors are included when the mesh material enables them. Unsupported
 /// custom normals and non-finite inputs produce errors rather than invalid JSON.
 /// Maximum encoded buffer/document size is 256 MiB.
-pub fn export_glb(scene: &Scene) -> Result<Vec<u8>, ExportError> {
+pub fn export_glb(scene: &Scene) -> Result<Vec<u8>, ExportError> {export_glb_impl(scene,false)}
+/// Opt-in compact instance extension; ordinary export remains the default
+/// and ineligible colored/metadata/sheared instances retain normal children.
+pub fn export_glb_with_gpu_instances(scene:&Scene)->Result<Vec<u8>,ExportError>{export_glb_impl(scene,true)}
+fn export_glb_impl(scene:&Scene,gpu_instances:bool)->Result<Vec<u8>,ExportError>{
     if scene.ambient_occlusion.is_some(){return Err(ExportError::UnsupportedFeature("studio ambient occlusion"));}
     if scene.environment.is_some()||scene.background_texture.is_some()||scene.override_material.is_some(){return Err(ExportError::UnsupportedFeature("scene texture/override material"));}
     if !scene.background_intensity.is_finite()||scene.background_intensity<0.0||!scene.environment_intensity.is_finite()||scene.environment_intensity<0.0||!scene.background_blurriness.is_finite()||!(0.0..=1.0).contains(&scene.background_blurriness)||!scene.background_rotation.is_finite()||!scene.environment_rotation.is_finite(){return Err(ExportError::InvalidTransform);}
-    let mut w = Writer::default();
+    let mut w = Writer{gpu_instances,..Default::default()};
     let roots = scene
         .children
         .iter()
@@ -857,6 +894,7 @@ pub fn export_glb(scene: &Scene) -> Result<Vec<u8>, ExportError> {
     }
     if w.unlit { extensions.push("\"KHR_materials_unlit\""); }
     if w.texture_transform{extensions.push("\"KHR_texture_transform\"");}
+    if w.gpu_instances_used{extensions.push("\"EXT_mesh_gpu_instancing\"");json.push_str(",\"extensionsRequired\":[\"EXT_mesh_gpu_instancing\"]");}
     let physical_names:Vec<String>=w.physical_extensions.iter().map(|n|quote(n)).collect();extensions.extend(physical_names.iter().map(String::as_str));
     if !w.lights.is_empty() {
         extensions.push("\"KHR_lights_punctual\"");
@@ -897,9 +935,11 @@ pub fn export_glb(scene: &Scene) -> Result<Vec<u8>, ExportError> {
 /// filename, not a path resolved or written by this crate.
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct GltfDocument{pub json:String,pub bin:Vec<u8>}
-pub fn export_gltf_json(scene:&Scene,uri:&str)->Result<GltfDocument,ExportError>{
+pub fn export_gltf_json(scene:&Scene,uri:&str)->Result<GltfDocument,ExportError>{export_gltf_json_impl(scene,uri,false)}
+pub fn export_gltf_json_with_gpu_instances(scene:&Scene,uri:&str)->Result<GltfDocument,ExportError>{export_gltf_json_impl(scene,uri,true)}
+fn export_gltf_json_impl(scene:&Scene,uri:&str,gpu_instances:bool)->Result<GltfDocument,ExportError>{
     if uri.is_empty()||uri.len()>4096||uri.chars().any(|c|c.is_control())||uri.contains("://")||uri.starts_with("data:"){return Err(ExportError::InvalidAttribute);}
-    let bytes=export_glb(scene)?;let n=u32::from_le_bytes(bytes[12..16].try_into().map_err(|_|ExportError::InvalidAttribute)?)as usize;
+    let bytes=export_glb_impl(scene,gpu_instances)?;let n=u32::from_le_bytes(bytes[12..16].try_into().map_err(|_|ExportError::InvalidAttribute)?)as usize;
     let json_end=20+n;let text=std::str::from_utf8(&bytes[20..json_end]).map_err(|_|ExportError::InvalidAttribute)?.trim_end();
     let bin=if json_end==bytes.len(){Vec::new()}else{bytes[json_end+8..].to_vec()};
     let json=if bin.is_empty(){text.to_owned()}else{text.replacen("\"buffers\":[{\"byteLength\":",&format!("\"buffers\":[{{\"uri\":{},\"byteLength\":",quote(uri)),1)};

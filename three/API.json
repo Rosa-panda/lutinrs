@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 373,
+  "count": 375,
   "examples": [
     {
       "name": "model",
@@ -40,6 +40,11 @@
       "name": "mesh_cut",
       "source": "examples/mesh_cut.rs",
       "purpose": "local nonconvex torus plane cut with annular cap hole and source/cut materials"
+    },
+    {
+      "name": "instanced_glb",
+      "source": "examples/instanced_glb.rs",
+      "purpose": "local compact static glTF instance import/export example; source only"
     }
   ],
   "entries": [
@@ -2888,7 +2893,7 @@
       "rust_path": "lutinrs_three::export_glb",
       "category": "static glTF export",
       "source_path": "src/glb.rs",
-      "source_line": 792,
+      "source_line": 825,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2898,7 +2903,7 @@
       "rust_path": "lutinrs_three::export_gltf_json",
       "category": "static glTF export",
       "source_path": "src/glb.rs",
-      "source_line": 900,
+      "source_line": 938,
       "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2918,7 +2923,7 @@
       "rust_path": "lutinrs_three::GltfDocument",
       "category": "static glTF export",
       "source_path": "src/glb.rs",
-      "source_line": 899,
+      "source_line": 937,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3770,6 +3775,26 @@
       "source_path": "src/morph_objects.rs",
       "source_line": 83,
       "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "export_glb_with_gpu_instances",
+      "rust_path": "lutinrs_three::export_glb_with_gpu_instances",
+      "category": "static glTF export",
+      "source_path": "src/glb.rs",
+      "source_line": 828,
+      "declared_as": "fn",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "export_gltf_json_with_gpu_instances",
+      "rust_path": "lutinrs_three::export_gltf_json_with_gpu_instances",
+      "category": "static glTF export",
+      "source_path": "src/glb.rs",
+      "source_line": 939,
+      "declared_as": "fn",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
     }
