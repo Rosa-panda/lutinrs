@@ -427,12 +427,13 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 ## typed geometry data
 
 `lutinrs_three::InterleavedJsonRecord` — [src/buffer_json.rs](src/buffer_json.rs#L62)  
+`lutinrs_three::WireframeIndexData` — [src/attributes.rs](src/attributes.rs#L258)  
 `lutinrs_three::BufferJsonScalar` — [src/buffer_json.rs](src/buffer_json.rs#L15)  
 `lutinrs_three::AttributeData` — [src/attributes.rs](src/attributes.rs#L129)  
 `lutinrs_three::AttributeError` — [src/attributes.rs](src/attributes.rs#L11)  
 `lutinrs_three::AttributeScalar` — [src/attributes.rs](src/attributes.rs#L19)  
 `lutinrs_three::BufferAttribute` — [src/attributes.rs](src/attributes.rs#L91)  
-`lutinrs_three::BufferGeometryData` — [src/attributes.rs](src/attributes.rs#L257)  
+`lutinrs_three::BufferGeometryData` — [src/attributes.rs](src/attributes.rs#L266)  
 `lutinrs_three::BufferUsage` — [src/attributes.rs](src/attributes.rs#L55)  
 `lutinrs_three::DrawRange` — [src/attributes.rs](src/attributes.rs#L253)  
 `lutinrs_three::Float16` — [src/attributes.rs](src/attributes.rs#L144)  
@@ -441,7 +442,7 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 `lutinrs_three::GeometryAttributes` — [src/attributes.rs](src/attributes.rs#L249)  
 `lutinrs_three::GeometryGroup` — [src/attributes.rs](src/attributes.rs#L251)  
 `lutinrs_three::InstancedBufferAttribute` — [src/attributes.rs](src/attributes.rs#L227)  
-`lutinrs_three::InstancedBufferGeometry` — [src/attributes.rs](src/attributes.rs#L347)  
+`lutinrs_three::InstancedBufferGeometry` — [src/attributes.rs](src/attributes.rs#L391)  
 `lutinrs_three::InstancedInterleavedBuffer` — [src/attributes.rs](src/attributes.rs#L238)  
 `lutinrs_three::Int16BufferAttribute` — [src/attributes.rs](src/attributes.rs#L179)  
 `lutinrs_three::Int32BufferAttribute` — [src/attributes.rs](src/attributes.rs#L177)  

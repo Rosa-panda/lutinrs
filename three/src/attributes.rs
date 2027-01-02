@@ -251,6 +251,15 @@ pub type GeometryAttributes=BTreeMap<String,AttributeData>;
 pub struct GeometryGroup{pub start:usize,pub count:usize,pub material_index:usize}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DrawRange{pub start:usize,pub count:Option<usize>}
+/// Index-only triangle wireframe representation. Shared edge duplicates
+/// are intentional (one line pair for each source triangle edge). Attributes
+/// remain on the original geometry, and ranges refer to wire index elements.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WireframeIndexData{
+    pub indices:AttributeData,
+    pub groups:Vec<GeometryGroup>,
+    pub draw_range:DrawRange,
+}
 /// A CPU vertex stream. Groups and draw range refer to index elements when indexed,
 /// otherwise vertices. This container is independent from the legacy triangle mesh.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -296,6 +305,41 @@ impl BufferGeometryData{
         let mut ranges:Vec<_>=self.groups.iter().filter(|g|g.count>0).map(|g|(g.start,g.start+g.count)).collect();
         ranges.sort_unstable();if ranges.windows(2).any(|w|w[0].1>w[1].0){return Err(AttributeError::InvalidLayout)}
         Ok(())
+    }
+    /// Expand TRIANGLES into the r188 wireframe draw index stream. This is
+    /// different from WireframeGeometry, which deduplicates geometric edges.
+    /// No vertex/UV/normal/morph data is copied. Incomplete triangles and
+    /// non-triangle-aligned groups/draw ranges are explicitly rejected.
+    #[doc(alias="getWireframeAttribute")]
+    pub fn wireframe_indices(&self)->Result<WireframeIndexData,AttributeError>{
+        self.validate()?;
+        let vertices=self.vertex_count()?;let count=self.index.as_ref().map_or(vertices,Vec::len);
+        if !count.is_multiple_of(3)||!self.draw_range.start.is_multiple_of(3)||
+            self.draw_range.count.is_some_and(|n|!n.is_multiple_of(3))||
+            self.groups.iter().any(|g|!g.start.is_multiple_of(3)||!g.count.is_multiple_of(3)){return Err(AttributeError::InvalidLayout);}
+        let size=count.checked_mul(2).filter(|&n|n<=MAX_SCALARS).ok_or(AttributeError::Limit)?;
+        let vertex=|i:usize|self.index.as_ref().map_or_else(||u32::try_from(i).map_err(|_|AttributeError::Limit),|ids|Ok(ids[i]));
+        // Keep the fixed primitive-restart sentinel out of the index stream
+        // as in the r188 WebGLGeometries source. No temporary u32 expansion
+        // on the u16 path.
+        let indices=if vertices<65_535{
+            let mut result=Vec::with_capacity(size);
+            for i in (0..count).step_by(3){
+                let a=vertex(i)? as u16;let b=vertex(i+1)? as u16;let c=vertex(i+2)? as u16;
+                result.extend([a,b,b,c,c,a]);
+            }
+            BufferAttribute::<u16>::new(result,1,false)?.into()
+        }else{
+            let mut result=Vec::with_capacity(size);
+            for i in (0..count).step_by(3){
+                let a=vertex(i)?;let b=vertex(i+1)?;let c=vertex(i+2)?;
+                result.extend([a,b,b,c,c,a]);
+            }
+            BufferAttribute::<u32>::new(result,1,false)?.into()
+        };
+        let groups=self.groups.iter().map(|g|GeometryGroup{start:g.start*2,count:g.count*2,material_index:g.material_index}).collect();
+        let draw_range=DrawRange{start:self.draw_range.start*2,count:self.draw_range.count.map(|n|n*2)};
+        Ok(WireframeIndexData{indices,groups,draw_range})
     }
     /// Expand indexed vertex and morph tuples in index order, preserving numeric type,
     /// original raw values, normalization, groups and draw range. Update state starts clean.
