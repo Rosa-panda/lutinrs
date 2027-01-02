@@ -445,6 +445,19 @@ impl ColorFilterKernel{
     pub const fn axis(&self)->FilterAxis{self.axis}
     pub fn weights(&self)->&[f32]{&self.weights}
 }
+/// Small rectangular native graphics convolution; odd dimensions and row-major coefficients.
+#[derive(Clone,Debug)]
+pub struct ColorMatrixKernel{width:u32,height:u32,weights:Vec<f32>}
+impl ColorMatrixKernel{
+    pub fn new(width:u32,height:u32,weights:&[f32])->Result<Self,GpuError>{
+        if !(1..=7).contains(&width)||!(1..=7).contains(&height)||width.is_multiple_of(2)||height.is_multiple_of(2)||weights.len()!=(width*height) as usize||weights.iter().all(|weight|*weight==0.)||weights.iter().any(|weight|!weight.is_finite()||weight.abs()>64.){return Err(GpuError::InvalidDescriptor("color matrix filter needs odd 1..7 dimensions and exact finite bounded coefficients"));}
+        Ok(Self{width,height,weights:weights.to_vec()})
+    }
+    pub const fn width(&self)->u32{self.width}
+    pub const fn height(&self)->u32{self.height}
+    pub fn weights(&self)->&[f32]{&self.weights}
+}
+
 
 
 
@@ -2015,7 +2028,7 @@ impl NativeDevice {
 
     }
 
-    fn color_filter_pipeline(&self,vertex:&crate::shader::VertexShader,format:crate::TextureFormat,extent:crate::Extent2d,kernel:&ColorFilterKernel)->Result<NativeRenderPipeline,GpuError>{
+    fn color_filter_pipeline(&self,vertex:&crate::shader::VertexShader,format:crate::TextureFormat,extent:crate::Extent2d,taps:&[(i32,i32,f32)])->Result<NativeRenderPipeline,GpuError>{
         use crate::api::{ColorTargetState,CullMode,FrontFace,PrimitiveTopology};
         use crate::shader::{Float,Float4,Graph};
         let mut graph=Graph::new()?;
@@ -2023,11 +2036,10 @@ impl NativeDevice {
         let x=graph.extract(window,0)?;let y=graph.extract(window,1)?;
         let x=graph.floor(x)?;let y=graph.floor(y)?;
         let mut sum=graph.constant::<Float4>(&[0.;4])?;
-        let half=kernel.weights.len() as i32/2;
-        for (tap,&weight) in kernel.weights.iter().enumerate(){
+        for &(dx,dy,weight) in taps{
             if weight==0.{continue;}
-            let offset=graph.constant::<Float>(&[(tap as i32-half) as f32])?;
-            let (sx,sy)=match kernel.axis{FilterAxis::Horizontal=>(graph.add(x,offset)?,y),FilterAxis::Vertical=>(x,graph.add(y,offset)?)};
+            let sx=if dx==0{x}else{let offset=graph.constant::<Float>(&[dx as f32])?;graph.add(x,offset)?};
+            let sy=if dy==0{y}else{let offset=graph.constant::<Float>(&[dy as f32])?;graph.add(y,offset)?};
             let pixel=graph.fetch_texel2d_dynamic(input,sx,sy,extent.width(),extent.height(),0)?;
             let coefficient=graph.constant::<Float>(&[weight])?;
             let contribution=graph.scale(pixel,coefficient)?;sum=graph.add(sum,contribution)?;
@@ -2039,8 +2051,22 @@ impl NativeDevice {
     /// Compile a filter once for repeated ordinary frame/material effect passes.
     pub fn create_color_filter(&self,format:crate::TextureFormat,extent:crate::Extent2d,kernel:&ColorFilterKernel)->Result<NativeColorFilter,GpuError>{
         if format.is_depth()||extent.width()>4096||extent.height()>4096{return Err(GpuError::InvalidDescriptor("color filter requires bounded color target extent"));}
+        let center=kernel.weights.len() as i32/2;
+        let taps:Vec<_>=kernel.weights.iter().enumerate().map(|(index,&weight)|{let offset=index as i32-center;match kernel.axis{FilterAxis::Horizontal=>(offset,0,weight),FilterAxis::Vertical=>(0,offset,weight)}}).collect();
+        self.create_color_filter_from_taps(format,extent,&taps)
+    }
+
+    /// Compile a general bounded 1x1..7x7 odd row-major color kernel.
+    /// Coefficients are explicit (not implicitly normalized).
+    pub fn create_color_matrix_filter(&self,format:crate::TextureFormat,extent:crate::Extent2d,kernel:&ColorMatrixKernel)->Result<NativeColorFilter,GpuError>{
+        let center_x=kernel.width as i32/2;let center_y=kernel.height as i32/2;
+        let taps:Vec<_>=kernel.weights.iter().enumerate().map(|(index,&weight)|((index%kernel.width as usize) as i32-center_x,(index/kernel.width as usize) as i32-center_y,weight)).collect();
+        self.create_color_filter_from_taps(format,extent,&taps)
+    }
+    fn create_color_filter_from_taps(&self,format:crate::TextureFormat,extent:crate::Extent2d,taps:&[(i32,i32,f32)])->Result<NativeColorFilter,GpuError>{
+        if format.is_depth()||extent.width()>4096||extent.height()>4096{return Err(GpuError::InvalidDescriptor("color filter requires bounded color target extent"));}
         let vertex=Self::depth_reduction_vertex()?;
-        let pipeline=self.color_filter_pipeline(&vertex,format,extent,kernel)?;
+        let pipeline=self.color_filter_pipeline(&vertex,format,extent,taps)?;
         Ok(NativeColorFilter{pipeline,extent,format})
     }
 
