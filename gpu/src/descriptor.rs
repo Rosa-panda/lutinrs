@@ -153,6 +153,7 @@ impl TextureFormat {
     pub(crate) const fn storage_channels(self) -> u8 {
         match self {
             Self::R8Unorm|Self::R8Snorm|Self::R16Unorm|Self::R16Snorm|Self::R16Float|Self::R32Float=>1,
+            Self::Rg8Unorm|Self::Rg8Snorm|Self::Rg16Unorm|Self::Rg16Snorm|Self::Rg16Float|Self::Rg32Float=>2,
             Self::Rgba8Unorm|Self::Rgba8Snorm|Self::Rgba16Unorm|Self::Rgba16Snorm|Self::Rgba16Float|Self::Rgba32Float=>4,
             _=>0,
         }
