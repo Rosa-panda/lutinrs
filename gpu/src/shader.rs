@@ -118,7 +118,7 @@ enum ArrayLayer { Fixed(u32), Bounded { index: usize, count: u32 } }
 
 #[derive(Clone, Copy)]
 enum Op {
-    Constant([f32; 4]), Input(u8), UintInput(u8), PointCoord, FragmentPosition, FrontFacing, Binary(Binary, usize, usize), Scale(usize, usize),
+    Constant([f32; 4]), Input(u8), UintInput(u8), VertexIndex, InstanceIndex, PointCoord, FragmentPosition, FrontFacing, Binary(Binary, usize, usize), Scale(usize, usize),
     Dot(usize, usize), Normalize(usize), Cross(usize, usize), Reflect(usize, usize),
     Select(ScalarComparison, usize, usize, usize, usize),
     Clamp(usize, usize, usize), Mix(usize, usize, usize), Pow(usize, usize),
@@ -456,9 +456,16 @@ impl Graph {
     fn uses_front_facing(&self) -> bool { self.nodes.iter().any(|node| matches!(node.op, Op::FrontFacing)) }
     fn uses_fragment_builtins(&self) -> bool { self.uses_point_coord() || self.uses_fragment_position() || self.uses_front_facing() }
 
+    /// Absolute, nonnegative vertex identifier as f32; exact integer precision through 2^24.
+    pub fn vertex_index_as_float(&mut self) -> Result<Expr<Float>, GpuError> { self.push(Op::VertexIndex) }
+    /// Absolute instance identifier as f32; includes the first instance offset.
+    pub fn instance_index_as_float(&mut self) -> Result<Expr<Float>, GpuError> { self.push(Op::InstanceIndex) }
+    fn uses_vertex_index(&self) -> bool { self.nodes.iter().any(|node| matches!(node.op, Op::VertexIndex)) }
+    fn uses_instance_index(&self) -> bool { self.nodes.iter().any(|node| matches!(node.op, Op::InstanceIndex)) }
+
     fn validate_fragment_inputs(&self) -> Result<(), GpuError> {
-        if self.nodes.iter().any(|node| matches!(node.op, Op::UintInput(_))) {
-            return Err(GpuError::InvalidDescriptor("unsigned vertex input is only available in vertex stage"));
+        if self.uses_vertex_index() || self.uses_instance_index() || self.nodes.iter().any(|node| matches!(node.op, Op::UintInput(_))) {
+            return Err(GpuError::InvalidDescriptor("unsigned vertex input and draw indices are only available in vertex stage"));
         }
         Ok(())
     }
@@ -1279,6 +1286,14 @@ impl Graph {
         }
         let mut comma = false;
         if has_inputs { source.push_str("GpuInput input [[stage_in]]"); comma = true; }
+        if self.uses_vertex_index() {
+            if comma { source.push_str(", "); }
+            source.push_str("uint vertexIndex [[vertex_id]]"); comma = true;
+        }
+        if self.uses_instance_index() {
+            if comma { source.push_str(", "); }
+            source.push_str("uint instanceIndex [[instance_id]]"); comma = true;
+        }
         if self.uses_point_coord() {
             if comma { source.push_str(", "); }
             source.push_str("float2 spriteCoord [[point_coord]]"); comma = true;
@@ -1355,6 +1370,8 @@ impl Graph {
                     else { let _ = write!(source, "input.i{location}"); }
                 }
                 Op::UintInput(location) => { let _ = write!(source, "{}(input.i{location})", node.kind.msl()); }
+                Op::VertexIndex => source.push_str("float(vertexIndex)"),
+                Op::InstanceIndex => source.push_str("float(instanceIndex)"),
                 Op::PointCoord => source.push_str("spriteCoord"),
                 Op::FragmentPosition => source.push_str("windowPosition"),
                 Op::FrontFacing => source.push_str("(faceIsFront ? 1.0f : 0.0f)"),
@@ -1836,6 +1853,8 @@ impl Graph {
         let extra_outputs: Vec<_> = match output { StageOutput::FragmentColors(colors) => (1..colors.len()).map(|_| alloc()).collect(), _ => Vec::new() };
         let point_size = match output { StageOutput::Vertex { point_size, .. } => point_size, _ => None };
         let point_ids = point_size.map(|_| (alloc(), alloc(), alloc()));
+        let vertex_index = self.uses_vertex_index().then(&mut alloc);
+        let instance_index = self.uses_instance_index().then(&mut alloc);
         let point_coord = self.uses_point_coord().then(&mut alloc);
         let fragment_position = self.uses_fragment_position().then(&mut alloc);
         let front_facing = self.uses_front_facing().then(|| (alloc(), alloc(), alloc(), alloc()));
@@ -1890,7 +1909,7 @@ impl Graph {
         let has_images = self.bindings.iter().flatten().any(|kind| matches!(kind,
             BindingKind::ColorTexture1d | BindingKind::ColorTexture1dArray | BindingKind::ColorTexture2d | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::ColorTextureCubeArray | BindingKind::DepthTexture2d | BindingKind::Sampler | BindingKind::ComparisonSampler));
         let has_uniform = self.bindings.iter().flatten().any(|kind| matches!(kind, BindingKind::Uniform(_) | BindingKind::UniformMat3 | BindingKind::UniformMat4 | BindingKind::UniformMat4Array(_) | BindingKind::UniformMat3Array(_) | BindingKind::UniformVec4Array(_)));
-        let mut uint_lanes = [false; 4];
+        let mut uint_lanes = [vertex_index.is_some() || instance_index.is_some(), false, false, false];
         for node in &self.nodes { if matches!(node.op, Op::UintInput(_)) { uint_lanes[node.kind.lanes() - 1] = true; } }
         let has_query = self.nodes.iter().any(|node| matches!(node.op, Op::TextureExtent { .. }));
         let fetch_coordinate_type = if uint_lanes[1] || self.nodes.iter().any(|node| matches!(node.op, Op::Fetch2d { .. }) || matches!(node.op, Op::TextureExtent { .. }) && node.kind == ValueKind::Vec2) { Some(alloc()) } else { None };
@@ -2044,6 +2063,13 @@ impl Graph {
                 inst(&mut globals, 59, &[pointer, variable, storage]);
             }
         }
+        for (index, builtin) in [(vertex_index, 42), (instance_index, 43)] {
+            if let Some(variable) = index {
+                interface.push(variable);
+                inst(&mut annotations, 71, &[variable, 11, builtin]);
+                inst(&mut globals, 59, &[uint_pointers[0], variable, 1]);
+            }
+        }
         if let Some(variable) = point_coord {
             interface.push(variable);
             inst(&mut annotations, 71, &[variable, 11, 16]); // BuiltIn PointCoord
@@ -2125,6 +2151,11 @@ impl Graph {
                     if !output.is_vertex() { if let Some(mode) = self.input_interpolation[usize::from(location)].spirv() { inst(&mut annotations, 71, &[variable, mode]); } }
                     inst(&mut globals, 59, &[node.kind.input_pointer(), variable, 1]);
                     inst(&mut body, 61, &[ty, value, variable]);
+                }
+                Op::VertexIndex | Op::InstanceIndex => {
+                    let variable = if matches!(node.op, Op::VertexIndex) { vertex_index } else { instance_index }.expect("vertex draw index declared");
+                    let loaded = alloc(); inst(&mut body, 61, &[UINT, loaded, variable]);
+                    inst(&mut body, 112, &[ty, value, loaded]);
                 }
                 Op::PointCoord => inst(&mut body, 61, &[ty, value, point_coord.expect("point-coordinate input declared")]),
                 Op::FragmentPosition => inst(&mut body, 61, &[ty, value, fragment_position.expect("fragment position declared")]),
