@@ -1071,6 +1071,11 @@ pub(crate) fn parse_geometry_record(j:&crate::json::Json)->Result<crate::BufferG
                 integer("radialSegments",32)?,integer("heightSegments",1)?,boolean("openEnded",false)?,
                 num("thetaStart",0.0)?,num("thetaLength",TAU)?).map_err(record_attribute_error)
         }
+        "TubeGeometry"=>{
+            record_fields(j,&["path","tubularSegments","radius","radialSegments","closed"])?;
+            let path=crate::CurveRecord3::from_three_json_value(required_json(j,"path")?).map_err(shape_record_error)?;
+            record_typed(crate::TubeGeometry::try_from_curve(&path,integer("tubularSegments",64)?,num("radius",1.0)?,integer("radialSegments",8)?,boolean("closed",false)?)?)
+        }
         "TorusGeometry"=>{
             record_fields(j,&["radius","tube","radialSegments","tubularSegments","arc","thetaStart","thetaLength"])?;
             record_typed(TorusGeometry::with_angles(num("radius",1.0)?,num("tube",0.4)?,integer("radialSegments",12)?,

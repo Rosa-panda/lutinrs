@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 367,
+  "count": 369,
   "examples": [
     {
       "name": "model",
@@ -1888,7 +1888,7 @@
       "rust_path": "lutinrs_three::SeededRandom",
       "category": "math",
       "source_path": "src/lib.rs",
-      "source_line": 118,
+      "source_line": 120,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3709,6 +3709,26 @@
       "category": "typed geometry data",
       "source_path": "src/buffer_json.rs",
       "source_line": 62,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "CurveRecord3",
+      "rust_path": "lutinrs_three::CurveRecord3",
+      "category": "curve/path geometry",
+      "source_path": "src/curve_records.rs",
+      "source_line": 19,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "CurvePathRecord3",
+      "rust_path": "lutinrs_three::CurvePathRecord3",
+      "category": "curve/path geometry",
+      "source_path": "src/curve_records.rs",
+      "source_line": 65,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

@@ -408,8 +408,8 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | computeFrenetFrames | `compute_frenet_frames` — partial, compare signature and semantics |
 | clone | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
-| toJSON | Pending exact equivalent or additional source review |
-| fromJSON | Pending exact equivalent or additional source review |
+| toJSON | `CurveRecord3` / `CurvePathRecord3` known 3D types; Path/Shape known 2D. Generic user trait objects lack schema |
+| fromJSON | `CurveRecord3` / `CurvePathRecord3` known 3D types; custom/nested path records unsupported |
 
 ## CurvePath
 
@@ -427,8 +427,8 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | getSpacedPoints | `Curve::get_spaced_points` — native sampling/borrowed table, semantics partial |
 | getPoints | `Curve::get_points` — native sampling/borrowed table, semantics partial |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
-| toJSON | Pending exact equivalent or additional source review |
-| fromJSON | Pending exact equivalent or additional source review |
+| toJSON | `CurveRecord3` / `CurvePathRecord3` known 3D types; Path/Shape known 2D. Generic user trait objects lack schema |
+| fromJSON | `CurveRecord3` / `CurvePathRecord3` known 3D types; custom/nested path records unsupported |
 
 ## Path
 
