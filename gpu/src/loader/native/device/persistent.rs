@@ -459,6 +459,9 @@ const UNDEFINED: i32 = 0;
 const TRANSFER_SRC: i32 = 6;
 const TRANSFER_DST: i32 = 7;
 const COLOR_ATTACHMENT: i32 = 2;
+const SHADER_READ: i32 = 5;
+const SHADER_STAGE: u32 = 0x8 | 0x80;
+const SHADER_READ_ACCESS: u32 = 0x20;
 const COLOR_STAGE: u32 = 0x400;
 const COLOR_WRITE: u32 = 0x100;
 const UNKNOWN: i32 = -1;
@@ -488,16 +491,17 @@ impl PersistentTexture {
             TRANSFER_DST => (TRANSFER_STAGE, TRANSFER_WRITE),
             TRANSFER_SRC => (TRANSFER_STAGE, TRANSFER_READ),
             COLOR_ATTACHMENT => (COLOR_STAGE, COLOR_WRITE),
+            SHADER_READ => (SHADER_STAGE, SHADER_READ_ACCESS),
             _ => return Err(GpuError::InvalidDescriptor("texture layout unknown after failed submission")),
         };
-        if next == TRANSFER_SRC && previous == UNDEFINED {
+        if matches!(next, TRANSFER_SRC | SHADER_READ) && previous == UNDEFINED {
             return Err(GpuError::InvalidDescriptor("cannot read uninitialized texture mip"));
         }
-        let destination_access = match next { TRANSFER_SRC => TRANSFER_READ, COLOR_ATTACHMENT => COLOR_WRITE, _ => TRANSFER_WRITE };
+        let destination_access = match next { TRANSFER_SRC => TRANSFER_READ, COLOR_ATTACHMENT => COLOR_WRITE, SHADER_READ => SHADER_READ_ACCESS, _ => TRANSFER_WRITE };
         Ok((index, stage, ImageBarrier {
             s_type: 45, next: ptr::null(), src_access: access, dst_access: destination_access,
             old_layout: previous, new_layout: next, src_family: u32::MAX, dst_family: u32::MAX,
-            image: self.get_image()?, range: ImageRange { aspect_mask: 1, base_mip: mip, mip_count: 1,
+            image: self.get_image()?, range: ImageRange { aspect_mask: if self.descriptor.format().is_depth() { 2 } else { 1 }, base_mip: mip, mip_count: 1,
                 base_layer: 0, layer_count: 1 },
         }))
     }
@@ -795,6 +799,7 @@ pub(crate) struct PersistentRenderPipeline {
     pipeline: Option<RawResource>,
     layout: Option<RawResource>,
     render_pass: Option<RawResource>,
+    set_layout: Option<Rc<PersistentResource>>,
     context: Rc<Context>,
 }
 
@@ -813,7 +818,6 @@ impl PersistentDevice {
     pub(crate) fn create_graph_pipeline(&self, descriptor: crate::render_plan::GraphRenderDescriptor<'_>,
         plan: &crate::render_plan::RenderPlan) -> Result<Rc<PersistentRenderPipeline>, GpuError> {
         self.0.active()?;
-        if !plan.bindings().is_empty() { return Err(GpuError::NotImplemented(crate::Backend::Vulkan)); }
         let get_format = direct_command!(&self.0.library, c"vkGetPhysicalDeviceFormatProperties", "vkGetPhysicalDeviceFormatProperties", GetFormatProperties);
         let mut props = FormatProperties::default();
         // SAFETY: live physical device and writable exact Vulkan structure.
@@ -834,35 +838,18 @@ impl PersistentDevice {
                 if props.buffer & 0x40 == 0 { return Err(GpuError::InvalidDescriptor("native format lacks vertex buffer support")); }
             }
         }
-        let resources = offscreen::triangle::create_graph_pipeline(&self.0.library, self.0.reference(), descriptor, plan)?;
+        let set_layout = self.create_graph_set_layout(plan)?;
+        let set_handle = set_layout.as_ref().map(|layout| layout.handle()).transpose()?;
+        let resources = offscreen::triangle::create_graph_pipeline(&self.0.library, self.0.reference(), descriptor, plan, set_handle)?;
         Ok(Rc::new(PersistentRenderPipeline {
             pipeline: Some(resources.pipeline.into_raw()), layout: Some(resources.layout.into_raw()),
-            render_pass: Some(resources.render_pass.into_raw()), context: Rc::clone(&self.0),
+            render_pass: Some(resources.render_pass.into_raw()), set_layout, context: Rc::clone(&self.0),
         }))
     }
 
     pub(crate) fn draw_graph(&self, pipeline: &Rc<PersistentRenderPipeline>, _plan: &crate::render_plan::RenderPlan,
         draw: crate::render_plan::PreparedDraw<'_, PersistentTexture, PersistentBuffer, PersistentResource, PersistentResource>) -> Result<(), GpuError> {
         self.texture_owner(draw.target)?;
-        if !draw.bindings.is_empty() {
-            // Native descriptor execution is still pending; reject it before
-            // allocating/recording commands, while preserving owner checks.
-            use crate::render_plan::PreparedResource;
-            for binding in &draw.bindings {
-                let owner_matches = match &binding.resource {
-                    PreparedResource::Uniform(buffer) => Rc::ptr_eq(&self.0, &buffer.context),
-                    PreparedResource::Sampler(sampler) => Rc::ptr_eq(&self.0, &sampler.context),
-                    PreparedResource::Texture { texture, view, descriptor } => {
-                        descriptor.validate(texture.descriptor)?;
-                        Rc::ptr_eq(&self.0, &texture.context) && Rc::ptr_eq(&self.0, &view.context)
-                    }
-                };
-                if !owner_matches || binding.plan.visibility.contains(crate::api::ShaderStages::COMPUTE) {
-                    return Err(GpuError::InvalidDescriptor("graph binding resource owner/stage mismatch"));
-                }
-            }
-            return Err(GpuError::NotImplemented(crate::Backend::Vulkan));
-        }
         if !Rc::ptr_eq(&self.0, &pipeline.context) {
             return Err(GpuError::InvalidDescriptor("pipeline belongs to another Vulkan device owner"));
         }
@@ -879,6 +866,8 @@ impl PersistentDevice {
         } else { None };
         let pipeline_handle = pipeline.pipeline.as_ref().ok_or(GpuError::InvalidNativeHandle("graph pipeline"))?.handle;
         let render_pass = pipeline.render_pass.as_ref().ok_or(GpuError::InvalidNativeHandle("graph render pass"))?.handle;
+        let layout = pipeline.layout.as_ref().ok_or(GpuError::InvalidNativeHandle("graph pipeline layout"))?.handle;
+        let descriptors = self.prepare_graph_descriptors(pipeline, &draw)?;
         let (layout_index, source_stage, image_barrier) = draw.target.transition(draw.mip, COLOR_ATTACHMENT)?;
         let view = self.create_view(draw.target, draw.target.descriptor, TextureViewDescriptor {
             base_mip: draw.mip, mip_count: 1, aspect: TextureAspect::Color,
@@ -887,11 +876,20 @@ impl PersistentDevice {
         let framebuffer = Rc::new(offscreen::triangle::graph_framebuffer(library, self.0.reference(), render_pass, view.handle()?, draw.extent)?);
         let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
         let session = CommandSession::begin(&self.0)?;
+        if let Some(descriptors) = &descriptors {
+            for sampled in &descriptors.sampled {
+                // SAFETY: deduplicated owned sampled mip with tracked initialized
+                // layout; publish its prior writes to both graphics shader stages.
+                unsafe { barrier(session.command, sampled.source_stage, SHADER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
+                    (&sampled.barrier as *const ImageBarrier).cast()) };
+            }
+        }
         // SAFETY: tracked layout transition into the render-pass color attachment.
         unsafe { barrier(session.command, source_stage, COLOR_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1,
             (&image_barrier as *const ImageBarrier).cast()) };
         offscreen::triangle::record_graph(library, session.command, offscreen::triangle::GraphDrawCommands {
-            pipeline: pipeline_handle, render_pass, framebuffer: framebuffer.handle, extent: draw.extent,
+            pipeline: pipeline_handle, render_pass, framebuffer: framebuffer.handle, layout,
+            descriptor_set: descriptors.as_ref().map(|d| d.set), extent: draw.extent,
             clear: draw.clear, buffers: &vertices, index, range: draw.range, instances: draw.instances,
             base_vertex: draw.base_vertex,
         })?;
@@ -902,9 +900,152 @@ impl PersistentDevice {
             std::mem::forget(Rc::clone(&view));
             for (buffer, _) in &draw.vertices { std::mem::forget(Rc::clone(buffer)); }
             if let Some((buffer, _, _)) = draw.index { std::mem::forget(Rc::clone(buffer)); }
+            if let Some(descriptors) = &descriptors { std::mem::forget(Rc::clone(&descriptors.pool)); }
+            for binding in &draw.bindings {
+                use crate::render_plan::PreparedResource;
+                match &binding.resource {
+                    PreparedResource::Uniform(buffer) => std::mem::forget(Rc::clone(buffer)),
+                    PreparedResource::Sampler { sampler, .. } => std::mem::forget(Rc::clone(sampler)),
+                    PreparedResource::Texture { texture, view, .. } => {
+                        std::mem::forget(Rc::clone(texture)); std::mem::forget(Rc::clone(view));
+                    }
+                }
+            }
             std::mem::forget(Rc::clone(&self.0));
         });
         draw.target.set_layout(layout_index, if completed.is_ok() { COLOR_ATTACHMENT } else { UNKNOWN });
+        if let Some(descriptors) = descriptors {
+            for sampled in descriptors.sampled { sampled.texture.set_layout(sampled.index, if completed.is_ok() { SHADER_READ } else { UNKNOWN }); }
+        }
         completed
+    }
+}
+
+#[repr(C)]
+struct DescriptorImage { sampler: Resource, view: Resource, layout: i32 }
+
+struct SampledTransition<'a> {
+    texture: &'a Rc<PersistentTexture>,
+    index: usize,
+    source_stage: u32,
+    barrier: ImageBarrier,
+}
+
+struct GraphDescriptors<'a> {
+    pool: Rc<PersistentResource>,
+    set: Resource,
+    sampled: Vec<SampledTransition<'a>>,
+}
+
+fn descriptor_type(kind: crate::shader::BindingKind) -> i32 {
+    use crate::shader::BindingKind;
+    match kind {
+        BindingKind::Uniform(_) | BindingKind::UniformMat4 => 6,
+        BindingKind::ColorTexture2d | BindingKind::DepthTexture2d => 2,
+        BindingKind::Sampler | BindingKind::ComparisonSampler => 0,
+    }
+}
+
+impl PersistentDevice {
+    fn create_graph_set_layout(&self, plan: &crate::render_plan::RenderPlan) -> Result<Option<Rc<PersistentResource>>, GpuError> {
+        if plan.bindings().is_empty() { return Ok(None); }
+        use crate::api::ShaderStages;
+        let bindings: Vec<_> = plan.bindings().iter().map(|binding| {
+            let mut stages = 0;
+            if binding.visibility.contains(ShaderStages::VERTEX) { stages |= 1; }
+            if binding.visibility.contains(ShaderStages::FRAGMENT) { stages |= 0x10; }
+            DescriptorBinding { binding: u32::from(binding.shader.binding), ty: descriptor_type(binding.shader.kind),
+                count: 1, stages, immutable_samplers: ptr::null() }
+        }).collect();
+        let info = SetLayoutInfo { s_type: 32, next: ptr::null(), flags: 0,
+            count: bindings.len() as u32, bindings: bindings.as_ptr() };
+        let resource = create!(&self.0.library, self.0.reference(), info, SetLayoutInfo,
+            c"vkCreateDescriptorSetLayout", "vkCreateDescriptorSetLayout", c"vkDestroyDescriptorSetLayout", "vkDestroyDescriptorSetLayout");
+        Ok(Some(self.own_raw(resource)))
+    }
+
+    fn prepare_graph_descriptors<'a>(&self, pipeline: &PersistentRenderPipeline,
+        draw: &crate::render_plan::PreparedDraw<'a, PersistentTexture, PersistentBuffer, PersistentResource, PersistentResource>) -> Result<Option<GraphDescriptors<'a>>, GpuError> {
+        use crate::render_plan::PreparedResource;
+        if draw.bindings.is_empty() { return Ok(None); }
+        let set_layout = pipeline.set_layout.as_ref().ok_or(GpuError::InvalidDescriptor("graph pipeline has no native binding layout"))?.handle()?;
+        let device = self.0.reference();
+        let library = &self.0.library;
+        let mut counts = [0u32; 3]; // sampler, sampled image, uniform
+        let mut sampled = Vec::<SampledTransition<'a>>::new();
+        let mut buffer_infos = Vec::new();
+        let mut image_infos = Vec::new();
+        enum WriteIndex { Buffer(usize), Image(usize) }
+        let mut indices = Vec::with_capacity(draw.bindings.len());
+        let needs_linear = draw.bindings.iter().any(|binding| matches!(&binding.resource,
+            PreparedResource::Sampler { descriptor, .. } if descriptor.min_filter == FilterMode::Linear
+                || descriptor.mag_filter == FilterMode::Linear || descriptor.mip_filter == FilterMode::Linear));
+        let get_format = direct_command!(library, c"vkGetPhysicalDeviceFormatProperties", "vkGetPhysicalDeviceFormatProperties", GetFormatProperties);
+        for binding in &draw.bindings {
+            match &binding.resource {
+                PreparedResource::Uniform(buffer) => {
+                    let range = binding.plan.shader.minimum_uniform_bytes().ok_or(GpuError::InvalidDescriptor("graph uniform range"))?;
+                    self.check(buffer, 0, range as usize)?;
+                    let handle = buffer.buffer.as_ref().ok_or(GpuError::InvalidNativeHandle("uniform buffer"))?.handle;
+                    indices.push(WriteIndex::Buffer(buffer_infos.len()));
+                    buffer_infos.push(DescriptorBuffer { buffer: handle, offset: 0, range });
+                    counts[2] += 1;
+                }
+                PreparedResource::Sampler { sampler, .. } => {
+                    if !Rc::ptr_eq(&self.0, &sampler.context) { return Err(GpuError::InvalidDescriptor("foreign Vulkan sampler")); }
+                    indices.push(WriteIndex::Image(image_infos.len()));
+                    image_infos.push(DescriptorImage { sampler: sampler.handle()?, view: NULL_RESOURCE, layout: 0 });
+                    counts[0] += 1;
+                }
+                PreparedResource::Texture { texture, view, descriptor } => {
+                    self.texture_owner(texture)?;
+                    if !Rc::ptr_eq(&self.0, &view.context) || Rc::ptr_eq(texture, draw.target) {
+                        return Err(GpuError::InvalidDescriptor("foreign Vulkan texture view or feedback loop"));
+                    }
+                    descriptor.validate(texture.descriptor)?;
+                    let mut props = FormatProperties::default();
+                    // SAFETY: live physical device; exact writable format properties.
+                    unsafe { get_format(self.0.physical, offscreen::native_format(texture.descriptor.format()), &mut props) };
+                    if props.optimal & 1 == 0 || (needs_linear && props.optimal & 0x1000 == 0) {
+                        return Err(GpuError::InvalidDescriptor("native sampled texture/filter feature unavailable"));
+                    }
+                    for mip in descriptor.base_mip..descriptor.base_mip + descriptor.mip_count {
+                        if !sampled.iter().any(|entry| Rc::ptr_eq(entry.texture, texture) && entry.index == mip as usize) {
+                            let (index, source_stage, barrier) = texture.transition(mip, SHADER_READ)?;
+                            sampled.push(SampledTransition { texture: *texture, index, source_stage, barrier });
+                        }
+                    }
+                    indices.push(WriteIndex::Image(image_infos.len()));
+                    image_infos.push(DescriptorImage { sampler: NULL_RESOURCE, view: view.handle()?, layout: SHADER_READ });
+                    counts[1] += 1;
+                }
+            }
+        }
+        let sizes: Vec<_> = [0, 2, 6].into_iter().zip(counts).filter(|(_, count)| *count != 0)
+            .map(|(ty, count)| PoolSize { ty, count }).collect();
+        let info = DescriptorPoolInfo { s_type: 33, next: ptr::null(), flags: 0,
+            max_sets: 1, count: sizes.len() as u32, sizes: sizes.as_ptr() };
+        let pool = self.own_raw(create!(library, device, info, DescriptorPoolInfo,
+            c"vkCreateDescriptorPool", "vkCreateDescriptorPool", c"vkDestroyDescriptorPool", "vkDestroyDescriptorPool"));
+        let allocate = direct_command!(library, c"vkAllocateDescriptorSets", "vkAllocateDescriptorSets", AllocateDescriptors);
+        let update = direct_command!(library, c"vkUpdateDescriptorSets", "vkUpdateDescriptorSets", UpdateDescriptors);
+        let info = DescriptorAllocate { s_type: 34, next: ptr::null(), pool: pool.handle()?, count: 1, layouts: &set_layout };
+        let mut set = NULL_RESOURCE;
+        // SAFETY: pool capacity exactly covers typed graph binding layout.
+        result(unsafe { allocate(device.as_ptr(), &info, &mut set) })?;
+        if set == NULL_RESOURCE { return Err(GpuError::InvalidNativeHandle("vkAllocateDescriptorSets")); }
+        let writes: Vec<_> = draw.bindings.iter().zip(indices).map(|(binding, index)| {
+            let (image_info, buffer_info) = match index {
+                WriteIndex::Buffer(i) => (ptr::null(), &buffer_infos[i] as *const DescriptorBuffer),
+                WriteIndex::Image(i) => ((&image_infos[i] as *const DescriptorImage).cast(), ptr::null()),
+            };
+            DescriptorWrite { s_type: 35, next: ptr::null(), set, binding: u32::from(binding.plan.shader.binding),
+                array_element: 0, count: 1, ty: descriptor_type(binding.plan.shader.kind), image_info,
+                buffer_info, texel_views: ptr::null() }
+        }).collect();
+        // SAFETY: all descriptor arrays remain alive; owners retained until
+        // completion and sampled image layouts transition before the draw.
+        unsafe { update(device.as_ptr(), writes.len() as u32, writes.as_ptr(), 0, ptr::null()) };
+        Ok(Some(GraphDescriptors { pool, set, sampled }))
     }
 }

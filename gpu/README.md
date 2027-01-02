@@ -237,3 +237,15 @@ texture feedback from the active render target. Metal now binds actual uniform
 buffers, sampled texture views and samplers to their stage-specific indices.
 Vulkan descriptor-set wiring follows in the next stage; depth sampling still
 requires an initialized depth target (depth pass execution pending).
+
+The matching Vulkan graph binding path now creates a descriptor-set layout,
+pool/set and native descriptor writes from the merged typed shader interface.
+Sampled mip transitions are deduplicated and checked initialized, and image
+layouts are tracked through shader-read and later transfer/attachment use.
+Color/texture format filtering support is checked conservatively. Binding
+owners and descriptor pools remain live until synchronous completion; arbitrary
+binding arrays/sets, dynamic offsets and native storage bindings remain pending.
+
+The `textured_graph` example connects matrix and tint uniforms, a sampled
+2D texture and sampler to both native backends and reads a color target back.
+It is provided for local acceptance, not executed as part of authoring.

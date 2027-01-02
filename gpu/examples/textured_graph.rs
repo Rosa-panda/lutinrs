@@ -1,0 +1,81 @@
+//! Local consumer: typed matrix uniform, sampled 2D texture and sampler.
+use lutinrs_gpu::{Backend, BufferDescriptor, BufferUsage, Extent2d, TextureDescriptor, TextureFormat, TextureUsage};
+use lutinrs_gpu::api::{ColorTargetState, CullMode, DrawRange, FilterMode, FrontFace, PrimitiveTopology, SamplerDescriptor, TextureAspect, TextureViewDescriptor, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode};
+use lutinrs_gpu::native_device::{DrawRequest, GraphBinding, GraphBindingResource, NativeDevice, VertexBufferBinding};
+use lutinrs_gpu::render_plan::GraphRenderDescriptor;
+use lutinrs_gpu::shader::{Float2, Float4, Graph};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let backend = if cfg!(any(target_os = "macos", target_os = "ios")) { Backend::Metal } else { Backend::Vulkan };
+    let device = NativeDevice::open(backend)?;
+    let mut vertex = Graph::new()?;
+    let position = vertex.input::<Float4>(0)?;
+    let uv = vertex.input::<Float2>(1)?;
+    let matrix = vertex.uniform_mat4(2)?;
+    let position = vertex.transform(matrix, position)?;
+    let varying = vertex.varying(0, uv)?;
+    let vertex = vertex.vertex(position, &[varying])?;
+    let mut fragment = Graph::new()?;
+    let uv = fragment.input::<Float2>(0)?;
+    let texture_input = fragment.texture2d(0)?;
+    let sampler_input = fragment.sampler(1)?;
+    let tint = fragment.uniform::<Float4>(3)?;
+    let tint = fragment.load_uniform(tint)?;
+    let texel = fragment.sample(texture_input, sampler_input, uv)?;
+    let output = fragment.mul(texel, tint)?;
+    let fragment = fragment.fragment(output)?;
+    let attributes = [
+        VertexAttribute { location: 0, offset: 0, format: VertexFormat::Float32x4 },
+        VertexAttribute { location: 1, offset: 16, format: VertexFormat::Float32x2 },
+    ];
+    let layouts = [VertexBufferLayout { stride: 24, step: VertexStepMode::Vertex, attributes: &attributes }];
+    let pipeline = device.create_graph_pipeline(GraphRenderDescriptor {
+        vertex: &vertex, fragment: &fragment, vertex_buffers: &layouts,
+        color: ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: 0xf },
+        topology: PrimitiveTopology::TriangleList, front_face: FrontFace::CounterClockwise, cull: CullMode::None,
+    })?;
+    let values = [-0.75f32, -0.75, 0.0, 1.0, 0.0, 0.0,
+        0.75, -0.75, 0.0, 1.0, 1.0, 0.0, 0.0, 0.75, 0.0, 1.0, 0.5, 1.0];
+    let bytes: Vec<u8> = values.into_iter().flat_map(f32::to_ne_bytes).collect();
+    let vertices = device.create_buffer(BufferDescriptor::new(bytes.len() as u64, BufferUsage::VERTEX | BufferUsage::COPY_DESTINATION)?)?;
+    device.write_buffer(&vertices, 0, &bytes)?;
+    let texture = device.create_texture(TextureDescriptor::new(
+        Extent2d::new(2, 2)?, TextureFormat::Rgba8Unorm, 1, 1,
+        TextureUsage::SAMPLED | TextureUsage::COPY_DESTINATION,
+    )?)?;
+    device.upload_texture(&texture, 0, &[0, 255, 0, 255].repeat(4))?;
+    let view = device.create_texture_view(&texture, TextureViewDescriptor {
+        base_mip: 0, mip_count: 1, aspect: TextureAspect::Color,
+    })?;
+    let sampler = device.create_sampler(SamplerDescriptor {
+        min_filter: FilterMode::Nearest, mag_filter: FilterMode::Nearest, mip_filter: FilterMode::Nearest,
+        ..SamplerDescriptor::default()
+    })?;
+    let matrix = device.create_buffer(BufferDescriptor::new(64, BufferUsage::UNIFORM | BufferUsage::COPY_DESTINATION)?)?;
+    let identity: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+    let matrix_bytes: Vec<u8> = identity.into_iter().flat_map(f32::to_ne_bytes).collect();
+    device.write_buffer(&matrix, 0, &matrix_bytes)?;
+    let tint = device.create_buffer(BufferDescriptor::new(16, BufferUsage::UNIFORM | BufferUsage::COPY_DESTINATION)?)?;
+    let tint_bytes: Vec<u8> = [1.0f32; 4].into_iter().flat_map(f32::to_ne_bytes).collect();
+    device.write_buffer(&tint, 0, &tint_bytes)?;
+    let target = device.create_texture(TextureDescriptor::new(
+        Extent2d::new(8, 8)?, TextureFormat::Rgba8Unorm, 1, 1,
+        TextureUsage::RENDER_ATTACHMENT | TextureUsage::COPY_SOURCE,
+    )?)?;
+    let buffers = [VertexBufferBinding { buffer: &vertices, offset: 0 }];
+    let bindings = [
+        GraphBinding { binding: 0, resource: GraphBindingResource::Texture(&view) },
+        GraphBinding { binding: 1, resource: GraphBindingResource::Sampler(&sampler) },
+        GraphBinding { binding: 2, resource: GraphBindingResource::Uniform(&matrix) },
+        GraphBinding { binding: 3, resource: GraphBindingResource::Uniform(&tint) },
+    ];
+    device.draw_graph(&pipeline, &target, 0, DrawRequest {
+        vertex_buffers: &buffers, bindings: &bindings, index: None,
+        range: DrawRange { first: 0, count: 3 }, instances: DrawRange { first: 0, count: 1 }, base_vertex: 0,
+    }, [0.0, 0.0, 0.0, 1.0])?;
+    let mut pixels = vec![0; 256];
+    device.read_texture(&target, 0, &mut pixels)?;
+    assert_eq!(pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == [0, 255, 0, 255]).count(), 18);
+    println!("Persistent {backend:?} textured/uniform graph draw");
+    Ok(())
+}

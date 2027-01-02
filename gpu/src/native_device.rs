@@ -448,7 +448,7 @@ impl NativeDevice {
                 let resource = match binding.resource {
                     GraphBindingResource::Uniform(buffer) => PreparedResource::Uniform(&buffer.metal),
                     GraphBindingResource::Texture(view) => PreparedResource::Texture { texture: &view.texture.metal, view: &view.metal, descriptor: view.descriptor },
-                    GraphBindingResource::Sampler(sampler) => PreparedResource::Sampler(&sampler.metal),
+                    GraphBindingResource::Sampler(sampler) => PreparedResource::Sampler { sampler: &sampler.metal, descriptor: sampler.descriptor },
                 };
                 bindings.push(PreparedBinding { plan, resource });
             }
@@ -467,7 +467,7 @@ impl NativeDevice {
                 let resource = match binding.resource {
                     GraphBindingResource::Uniform(buffer) => PreparedResource::Uniform(&buffer.vulkan),
                     GraphBindingResource::Texture(view) => PreparedResource::Texture { texture: &view.texture.vulkan, view: &view.vulkan, descriptor: view.descriptor },
-                    GraphBindingResource::Sampler(sampler) => PreparedResource::Sampler(&sampler.vulkan),
+                    GraphBindingResource::Sampler(sampler) => PreparedResource::Sampler { sampler: &sampler.vulkan, descriptor: sampler.descriptor },
                 };
                 bindings.push(PreparedBinding { plan, resource });
             }

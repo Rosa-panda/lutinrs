@@ -679,7 +679,7 @@ mod native {
             for binding in &draw.bindings {
                 match &binding.resource {
                     PreparedResource::Uniform(buffer) => { self.same(buffer)?; owners.push(*buffer); }
-                    PreparedResource::Sampler(sampler) => { self.same(sampler)?; owners.push(*sampler); }
+                    PreparedResource::Sampler { sampler, .. } => { self.same(sampler)?; owners.push(*sampler); }
                     PreparedResource::Texture { texture, view, descriptor } => {
                         self.same(texture)?;
                         self.same(view)?;
@@ -732,7 +732,7 @@ mod native {
                         if vertex { send!(encoder.as_ptr(), c"setVertexTexture:atIndex:", (), Object => view.ptr(), usize => index); }
                         if fragment { send!(encoder.as_ptr(), c"setFragmentTexture:atIndex:", (), Object => view.ptr(), usize => index); }
                     }
-                    PreparedResource::Sampler(sampler) => {
+                    PreparedResource::Sampler { sampler, .. } => {
                         if vertex { send!(encoder.as_ptr(), c"setVertexSamplerState:atIndex:", (), Object => sampler.ptr(), usize => index); }
                         if fragment { send!(encoder.as_ptr(), c"setFragmentSamplerState:atIndex:", (), Object => sampler.ptr(), usize => index); }
                     }

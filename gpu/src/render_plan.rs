@@ -186,7 +186,7 @@ pub fn scan_index_chunk(bytes: &[u8], format: IndexFormat, base_vertex: i32) -> 
 pub(crate) enum PreparedResource<'a, T, B, V, S> {
     Uniform(&'a Rc<B>),
     Texture { texture: &'a Rc<T>, view: &'a Rc<V>, descriptor: TextureViewDescriptor },
-    Sampler(&'a Rc<S>),
+    Sampler { sampler: &'a Rc<S>, descriptor: crate::api::SamplerDescriptor },
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows"))]

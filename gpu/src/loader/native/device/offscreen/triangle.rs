@@ -298,7 +298,7 @@ pub(in crate::loader::native::device) struct GraphPipelineResources<'a> {
 
 pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
     library: &Library, device: DeviceRef<'a>, descriptor: crate::render_plan::GraphRenderDescriptor<'_>,
-    plan: &crate::render_plan::RenderPlan,
+    plan: &crate::render_plan::RenderPlan, set_layout: Option<Resource>,
 ) -> Result<GraphPipelineResources<'a>, GpuError> {
     use crate::api::{BlendFactor, BlendOperation, CullMode, FrontFace, PrimitiveTopology, VertexFormat, VertexStepMode};
     let format = super::native_format(plan.color.format);
@@ -318,8 +318,9 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
         code_size: std::mem::size_of_val(words), code: words.as_ptr() };
     let vertex_shader = create!(library, device, shader(descriptor.vertex.spirv()), ShaderInfo, c"vkCreateShaderModule", "vkCreateShaderModule", c"vkDestroyShaderModule", "vkDestroyShaderModule");
     let fragment_shader = create!(library, device, shader(descriptor.fragment.spirv()), ShaderInfo, c"vkCreateShaderModule", "vkCreateShaderModule", c"vkDestroyShaderModule", "vkDestroyShaderModule");
-    let layout_info = LayoutInfo { s_type: 30, next: ptr::null(), flags: 0, set_count: 0,
-        set_layouts: ptr::null(), push_count: 0, push_ranges: ptr::null() };
+    let layout_info = LayoutInfo { s_type: 30, next: ptr::null(), flags: 0, set_count: u32::from(set_layout.is_some()),
+        set_layouts: set_layout.as_ref().map_or(ptr::null(), |handle| handle as *const Resource),
+        push_count: 0, push_ranges: ptr::null() };
     let layout = create!(library, device, layout_info, LayoutInfo, c"vkCreatePipelineLayout", "vkCreatePipelineLayout", c"vkDestroyPipelineLayout", "vkDestroyPipelineLayout");
     let stage = |stage, module, name| ShaderStage {
         s_type: 18, next: ptr::null(), flags: 0, stage, module, name, specialization: ptr::null(),
@@ -409,6 +410,8 @@ pub(in crate::loader::native::device) struct GraphDrawCommands<'a> {
     pub pipeline: Resource,
     pub render_pass: Resource,
     pub framebuffer: Resource,
+    pub layout: Resource,
+    pub descriptor_set: Option<Resource>,
     pub extent: crate::Extent2d,
     pub clear: [f32; 4],
     pub buffers: &'a [(Resource, u64)],
@@ -421,6 +424,7 @@ pub(in crate::loader::native::device) struct GraphDrawCommands<'a> {
 type SetViewport = unsafe extern "system" fn(Handle, u32, u32, *const Viewport);
 type SetScissor = unsafe extern "system" fn(Handle, u32, u32, *const Rect2d);
 type BindIndex = unsafe extern "system" fn(Handle, Resource, u64, i32);
+type BindGraphDescriptors = unsafe extern "system" fn(Handle, i32, Resource, u32, u32, *const Resource, u32, *const u32);
 type DrawIndexed = unsafe extern "system" fn(Handle, u32, u32, u32, i32, u32);
 
 pub(in crate::loader::native::device) fn record_graph(library: &Library, command: Handle, draw: GraphDrawCommands<'_>) -> Result<(), GpuError> {
@@ -428,6 +432,7 @@ pub(in crate::loader::native::device) fn record_graph(library: &Library, command
     let bind_pipeline = direct_command!(library, c"vkCmdBindPipeline", "vkCmdBindPipeline", BindPipeline);
     let bind_vertices = direct_command!(library, c"vkCmdBindVertexBuffers", "vkCmdBindVertexBuffers", BindVertices);
     let bind_index = direct_command!(library, c"vkCmdBindIndexBuffer", "vkCmdBindIndexBuffer", BindIndex);
+    let bind_descriptors = direct_command!(library, c"vkCmdBindDescriptorSets", "vkCmdBindDescriptorSets", BindGraphDescriptors);
     let set_viewport = direct_command!(library, c"vkCmdSetViewport", "vkCmdSetViewport", SetViewport);
     let set_scissor = direct_command!(library, c"vkCmdSetScissor", "vkCmdSetScissor", SetScissor);
     let draw_vertices = direct_command!(library, c"vkCmdDraw", "vkCmdDraw", Draw);
@@ -445,6 +450,7 @@ pub(in crate::loader::native::device) fn record_graph(library: &Library, command
     unsafe {
         begin(command, &pass, 0);
         bind_pipeline(command, 0, draw.pipeline);
+        if let Some(set) = draw.descriptor_set { bind_descriptors(command, 0, draw.layout, 0, 1, &set, 0, ptr::null()); }
         set_viewport(command, 0, 1, &viewport);
         set_scissor(command, 0, 1, &scissor);
         if !buffers.is_empty() { bind_vertices(command, 0, buffers.len() as u32, buffers.as_ptr(), offsets.as_ptr()); }
