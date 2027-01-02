@@ -27,14 +27,16 @@ pub struct NativeBufferCopySubmission{
     _private:std::marker::PhantomData<Rc<()>>,
     #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
     native:crate::loader::PersistentBufferCopySubmission,
+    #[cfg(any(target_os="macos",target_os="ios"))]
+    native:crate::metal::PersistentBufferCopySubmission,
 }
 impl NativeBufferCopySubmission{
     pub fn poll(&mut self)->Result<bool,GpuError>{self.wait(0)}
     /// Wait up to timeout_ns nanoseconds; false means still busy, not failure.
     pub fn wait(&mut self,timeout_ns:u64)->Result<bool,GpuError>{
-        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows",target_os="macos",target_os="ios"))]
         {self.native.wait(timeout_ns)}
-        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows")))]
+        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows",target_os="macos",target_os="ios")))]
         {let _=timeout_ns;Err(GpuError::NotImplemented(crate::Backend::Metal))}
     }
 }
@@ -1173,11 +1175,16 @@ impl NativeDevice {
             crate::command_state::validate_buffer_copy(source.descriptor,source_offset,destination.descriptor,destination_offset,size,Rc::ptr_eq(&source.vulkan,&destination.vulkan))?;
             Ok(NativeBufferCopySubmission{_private:std::marker::PhantomData,native:self.vulkan.copy_buffer_async(&source.vulkan,source_offset,&destination.vulkan,destination_offset,size)?})
         }
-        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows")))]
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        {
+            crate::command_state::validate_buffer_copy(source.descriptor,source_offset,destination.descriptor,destination_offset,size,Rc::ptr_eq(&source.metal,&destination.metal))?;
+            Ok(NativeBufferCopySubmission{_private:std::marker::PhantomData,native:self.metal.copy_buffer_async(&source.metal,source_offset,&destination.metal,destination_offset,size)?})
+        }
+        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows",target_os="macos",target_os="ios")))]
         {Err(GpuError::NotImplemented(self.backend))}
     }
 
-    pub fn supports_async_buffer_copy(&self)->bool{self.backend==Backend::Vulkan}
+    pub fn supports_async_buffer_copy(&self)->bool{matches!(self.backend,Backend::Vulkan|Backend::Metal)}
 
     pub fn copy_buffer(&self, source: &NativeBuffer, source_offset: u64,
         destination: &NativeBuffer, destination_offset: u64, size: u64) -> Result<(), GpuError> {

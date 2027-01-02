@@ -300,11 +300,65 @@ mod native {
         queue: Owned,
         device: Owned,
         quarantined: Cell<bool>,
+        busy:Cell<bool>,
+        presentation_leases:Cell<u32>,
     }
 
     type StagingCache = Rc<RefCell<Option<(usize, Rc<PersistentResource>)>>>;
     #[derive(Clone)]
     pub(crate) struct PersistentDevice(Rc<Context>, StagingCache);
+
+    /// Retained native Metal command buffer plus owned graph resources.
+    pub(crate) struct PersistentBufferCopySubmission{
+        context:Rc<Context>,command:Option<Owned>,resources:Option<[Rc<PersistentResource>;2]>,error:Option<GpuError>
+    }
+    impl PersistentBufferCopySubmission{
+        fn finish_status(&mut self,status:usize,waited:bool)->Result<bool,GpuError>{
+            if status==STATUS_COMPLETED||status==5{
+                self.context.busy.set(false);
+                drop(self.command.take());drop(self.resources.take());
+                if status==5{let error=GpuError::MetalCommandFailed(status);self.error=Some(error);return Err(error);}
+                return Ok(true);
+            }
+            if waited||status>5{
+                // A conforming wait terminates in Completed/Error. Otherwise
+                // retain every potentially live resource, context and command.
+                self.context.quarantined.set(true);self.context.busy.set(false);
+                if let Some(command)=self.command.take(){std::mem::forget(command);}
+                if let Some(resources)=self.resources.take(){std::mem::forget(resources);}
+                std::mem::forget(Rc::clone(&self.context));
+                let error=GpuError::MetalCommandFailed(status);self.error=Some(error);Err(error)
+            }else{Ok(false)}
+        }
+        fn poll_native(&mut self)->Result<bool,GpuError>{
+            if let Some(error)=self.error{return Err(error);}
+            let Some(command)=self.command.as_ref()else{return Ok(true);};
+            let status=send!(command.ptr(),c"status",usize);
+            self.finish_status(status,false)
+        }
+        pub(crate) fn wait(&mut self,timeout_ns:u64)->Result<bool,GpuError>{
+            if timeout_ns==0{return self.poll_native();}
+            // Metal exposes status and an unbounded wait, not a timed wait.
+            // Poll native status with a bounded sleep; no callback worker.
+            let start=std::time::Instant::now();let timeout=std::time::Duration::from_nanos(timeout_ns);
+            loop{
+                if self.poll_native()?{return Ok(true);}
+                let remaining=timeout.saturating_sub(start.elapsed());
+                if remaining.is_zero(){return Ok(false);}
+                std::thread::sleep(remaining.min(std::time::Duration::from_millis(1)));
+            }
+        }
+    }
+    impl Drop for PersistentBufferCopySubmission{
+        fn drop(&mut self){
+            if let Some(command)=self.command.as_ref(){
+                let _pool=Pool::new().ok();
+                send!(command.ptr(),c"waitUntilCompleted",());
+                let status=send!(command.ptr(),c"status",usize);
+                let _=self.finish_status(status,true);
+            }
+        }
+    }
 
     pub(crate) type MetalSequenceDraw<'a> = crate::render_plan::PreparedDraw<'a, PersistentResource, PersistentResource, PersistentResource, PersistentResource, PersistentResource, PersistentResource>;
     pub(crate) type MetalPipelineDraw<'a> = (&'a Rc<PersistentGraphPipeline>, &'a crate::render_plan::RenderPlan, MetalSequenceDraw<'a>);
@@ -430,11 +484,11 @@ mod native {
             let _pool = Pool::new()?;
             let device = selected_device(choice)?;
             let queue = queue(&device)?;
-            Ok(Self(Rc::new(Context { queue, device, quarantined: Cell::new(false) }), Rc::new(RefCell::new(None))))
+            Ok(Self(Rc::new(Context { queue, device, quarantined: Cell::new(false),busy:Cell::new(false),presentation_leases:Cell::new(0) }), Rc::new(RefCell::new(None))))
         }
 
         fn active(&self) -> Result<(), GpuError> {
-            if self.0.quarantined.get() { Err(GpuError::DeviceQuarantined) } else { Ok(()) }
+            if self.0.quarantined.get(){Err(GpuError::DeviceQuarantined)}else if self.0.busy.get(){Err(GpuError::DeviceBusy)}else{Ok(())}
         }
 
         fn own(&self, object: Owned) -> Rc<PersistentResource> {
@@ -972,6 +1026,24 @@ mod native {
             }
             send!(blit.as_ptr(), c"endEncoding", ());
             self.complete(command, &[source, destination])
+        }
+
+        pub(crate) fn copy_buffer_async(&self,source:&Rc<PersistentResource>,source_offset:u64,destination:&Rc<PersistentResource>,destination_offset:u64,size:u64)->Result<PersistentBufferCopySubmission,GpuError>{
+            self.same(source)?;self.same(destination)?;
+            if self.0.presentation_leases.get()!=0{return Err(GpuError::DeviceBusy);}
+            let source_offset=usize::try_from(source_offset).map_err(|_|GpuError::SizeOverflow)?;
+            let destination_offset=usize::try_from(destination_offset).map_err(|_|GpuError::SizeOverflow)?;
+            let size=usize::try_from(size).map_err(|_|GpuError::SizeOverflow)?;
+            let _pool=Pool::new()?;
+            let command=object(send!(self.0.queue.ptr(),c"commandBuffer",Object),"async commandBuffer")?;
+            let command=Owned::new(send!(command.as_ptr(),c"retain",Object),"retain async command buffer")?;
+            let blit=object(send!(command.ptr(),c"blitCommandEncoder",Object),"async blitCommandEncoder")?;
+            send!(blit.as_ptr(),c"copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:",(),Object=>source.ptr(),usize=>source_offset,Object=>destination.ptr(),usize=>destination_offset,usize=>size);
+            send!(blit.as_ptr(),c"endEncoding",());
+            let resources=[Rc::clone(source),Rc::clone(destination)];
+            self.0.busy.set(true);
+            send!(command.ptr(),c"commit",());
+            Ok(PersistentBufferCopySubmission{context:Rc::clone(&self.0),command:Some(command),resources:Some(resources),error:None})
         }
 
         pub(crate) fn copy_buffer(&self, source: &Rc<PersistentResource>, source_offset: u64,
@@ -2258,7 +2330,7 @@ mod native {
     }
     struct LayerLease { layer: Rc<LayerInner>, device: PersistentDevice }
     impl Drop for LayerLease {
-        fn drop(&mut self) { self.layer.claimed.set(false); }
+        fn drop(&mut self) { self.layer.claimed.set(false);let count=self.device.0.presentation_leases.get();self.device.0.presentation_leases.set(count.saturating_sub(1)); }
     }
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum DrawableStatus { Acquired, Written, Ended }
@@ -2340,7 +2412,9 @@ mod native {
         pub(crate) fn create_metal_surface(&self, window: &MetalLayerWindow) -> Result<PersistentMetalSurface, SurfaceError> {
             self.active().map_err(SurfaceError::Device)?;
             if !window.0.available.get() { return Err(SurfaceError::Lost); }
+            let count=self.0.presentation_leases.get().checked_add(1).ok_or(SurfaceError::Device(GpuError::SizeOverflow))?;
             if window.0.claimed.replace(true) { return Err(SurfaceError::Device(GpuError::InvalidDescriptor("CAMetalLayer already claimed"))); }
+            self.0.presentation_leases.set(count);
             Ok(PersistentMetalSurface { lease: Rc::new(LayerLease { layer: Rc::clone(&window.0), device: self.clone() }), configuration: None, outstanding: None })
         }
     }
@@ -2445,7 +2519,7 @@ mod native {
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-pub(crate) use native::{PersistentDevice, PersistentResource, PersistentGraphPipeline, PersistentMetalSurface, PersistentMetalFrame};
+pub(crate) use native::{PersistentBufferCopySubmission,PersistentDevice, PersistentResource, PersistentGraphPipeline, PersistentMetalSurface, PersistentMetalFrame};
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub use native::MetalLayerWindow;
 
