@@ -435,3 +435,9 @@ pub(crate) struct PreparedDraw<'a, T, B, V, S, I, IV> {
 pub(crate) type PreparedColorCopy<'a, T> = (&'a Rc<T>, crate::native_device::ColorRegion, &'a Rc<T>, crate::native_device::ColorRegion, bool);
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows"))]
 pub(crate) type PreparedDepthClear<'a, T> = (&'a Rc<T>, TextureDescriptor, u32, f32, u8);
+
+/// Ordered color commands validated for shape/format by the public device.
+pub(crate) enum PreparedColorCommand<'a, T> {
+    Clear(&'a Rc<T>, u32, [f32;4]),
+    Copy(PreparedColorCopy<'a, T>),
+}

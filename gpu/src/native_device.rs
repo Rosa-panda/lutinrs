@@ -185,6 +185,10 @@ pub struct ColorCopy<'a> {
     pub destination: &'a NativeTexture, pub destination_region: ColorRegion,
 }
 
+/// Ordered color commands may depend on earlier writes in the same submission.
+#[derive(Clone, Copy)]
+pub enum ColorCommand<'a> { Clear(ColorClear<'a>), Copy(ColorCopy<'a>) }
+
 #[derive(Clone, Copy)]
 pub struct ColorTarget<'a> { pub texture: &'a NativeTexture, pub mip: u32, pub clear: [f32; 4], pub resolve: Option<(&'a NativeTexture, u32)> }
 #[derive(Clone, Copy)]
@@ -903,6 +907,55 @@ impl NativeDevice {
         { self.vulkan.copy_textures(&copies.iter().zip(whole).map(|(c, whole)| (&c.source.vulkan, c.source_region, &c.destination.vulkan, c.destination_region, whole)).collect::<Vec<_>>()) }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
         { let _ = whole; Err(GpuError::NotImplemented(self.backend)) }
+    }
+
+    /// Submit 1..64 ordered color commands in one native command buffer. Earlier
+    /// full clears/copies initialize later reads, unlike independent batches.
+    /// Distinct source and destination images are required for each copy.
+    pub fn execute_color_commands(&self, commands: &[ColorCommand<'_>]) -> Result<(), GpuError> {
+        if commands.is_empty() || commands.len() > 64 { return Err(GpuError::InvalidDescriptor("ordered color command count must be 1..64")); }
+        for command in commands {
+            match command {
+                ColorCommand::Clear(clear) => {
+                    self.texture_copy_size(clear.texture, clear.mip, TextureUsage::COPY_DESTINATION | TextureUsage::RENDER_ATTACHMENT)?;
+                    if clear.color.iter().any(|v| !v.is_finite()) { return Err(GpuError::InvalidDescriptor("non-finite clear color")); }
+                }
+                ColorCommand::Copy(copy) => {
+                    let (source, src, destination, dst) = (copy.source, copy.source_region, copy.destination, copy.destination_region);
+                    self.require_backend(source.backend)?;
+                    self.require_backend(destination.backend)?;
+                    src.validate(source.descriptor)?;
+                    dst.validate(destination.descriptor)?;
+                    if same_native_texture(source, destination) || source.descriptor.format() != destination.descriptor.format() || src.extent != dst.extent
+                        || !source.descriptor.usage().contains(TextureUsage::COPY_SOURCE)
+                        || !destination.descriptor.usage().contains(TextureUsage::COPY_DESTINATION) {
+                        return Err(GpuError::InvalidDescriptor("ordered color copy format, extent, owner or usage mismatch"));
+                    }
+                }
+            }
+        }
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
+        {
+            use crate::render_plan::PreparedColorCommand as Prepared;
+            let prepared = commands.iter().map(|command| Ok(match command {
+                ColorCommand::Clear(clear) => Prepared::Clear(&clear.texture.vulkan, clear.mip, clear.color),
+                ColorCommand::Copy(copy) => Prepared::Copy((&copy.source.vulkan, copy.source_region, &copy.destination.vulkan, copy.destination_region,
+                    copy.destination_region.validate(copy.destination.descriptor)?)),
+            })).collect::<Result<Vec<_>, GpuError>>()?;
+            self.vulkan.execute_color_commands(&prepared)
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            use crate::render_plan::PreparedColorCommand as Prepared;
+            let prepared = commands.iter().map(|command| Ok(match command {
+                ColorCommand::Clear(clear) => Prepared::Clear(&clear.texture.metal, clear.mip, clear.color),
+                ColorCommand::Copy(copy) => Prepared::Copy((&copy.source.metal, copy.source_region, &copy.destination.metal, copy.destination_region,
+                    copy.destination_region.validate(copy.destination.descriptor)?)),
+            })).collect::<Result<Vec<_>, GpuError>>()?;
+            self.metal.execute_color_commands(&prepared)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "linux", target_os = "windows")))]
+        { Err(GpuError::NotImplemented(self.backend)) }
     }
 
     /// Generate the complete color mip chain from initialized level zero.

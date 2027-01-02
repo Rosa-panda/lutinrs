@@ -1067,6 +1067,65 @@ mod native {
             completed
         }
 
+        pub(crate) fn execute_color_commands(&self, commands: &[crate::render_plan::PreparedColorCommand<'_, PersistentResource>]) -> Result<(), GpuError> {
+            use crate::render_plan::PreparedColorCommand as Command;
+            // Predict initialization for all ordered writes. Read-only mips
+            // retain their original initialization if a submission fails.
+            let mut writes: Vec<(&Rc<PersistentResource>, u32)> = Vec::with_capacity(commands.len());
+            let mut owners: Vec<&Rc<PersistentResource>> = Vec::with_capacity(commands.len() * 2);
+            let initialized = |writes: &[(&Rc<PersistentResource>, u32)], texture: &Rc<PersistentResource>, mip| {
+                texture.initialized_mips.get() & (1 << mip) != 0 || writes.iter().any(|(prior, level)| Rc::ptr_eq(prior, texture) && *level == mip)
+            };
+            for command in commands {
+                match *command {
+                    Command::Clear(texture, mip, _) => {
+                        self.same(texture)?;
+                        owners.push(texture); writes.push((texture, mip));
+                    }
+                    Command::Copy((source, src, destination, dst, whole)) => {
+                        self.same(source)?; self.same(destination)?;
+                        if Rc::ptr_eq(source, destination) || !initialized(&writes, source, src.mip)
+                            || !whole && !initialized(&writes, destination, dst.mip) {
+                            return Err(GpuError::InvalidDescriptor("ordered copy aliases source or requires initialized mip"));
+                        }
+                        owners.push(source); owners.push(destination); writes.push((destination, dst.mip));
+                    }
+                }
+            }
+            let _pool = Pool::new()?;
+            let class = class(c"MTLRenderPassDescriptor", "MTLRenderPassDescriptor")?;
+            let buffer = object(send!(self.0.queue.ptr(), c"commandBuffer", Object), "commandBuffer")?;
+            for command in commands {
+                match *command {
+                    Command::Clear(texture, mip, color) => {
+                        let pass = object(send!(class, c"renderPassDescriptor", Object), "renderPassDescriptor")?;
+                        let attachment = color_attachment(pass.as_ptr())?;
+                        send!(attachment, c"setTexture:", (), Object => texture.ptr());
+                        send!(attachment, c"setLevel:", (), usize => mip as usize);
+                        send!(attachment, c"setLoadAction:", (), usize => LOAD_CLEAR);
+                        send!(attachment, c"setStoreAction:", (), usize => STORE);
+                        let color = ClearColor { red: f64::from(color[0]), green: f64::from(color[1]), blue: f64::from(color[2]), alpha: f64::from(color[3]) };
+                        send!(attachment, c"setClearColor:", (), ClearColor => color);
+                        let encoder = object(send!(buffer.as_ptr(), c"renderCommandEncoderWithDescriptor:", Object, Object => pass.as_ptr()), "renderCommandEncoderWithDescriptor")?;
+                        send!(encoder.as_ptr(), c"endEncoding", ());
+                    }
+                    Command::Copy((source, src, destination, dst, _)) => {
+                        let encoder = object(send!(buffer.as_ptr(), c"blitCommandEncoder", Object), "blitCommandEncoder")?;
+                        let src_origin = Origin { x: src.x as usize, y: src.y as usize, z: 0 };
+                        let dst_origin = Origin { x: dst.x as usize, y: dst.y as usize, z: 0 };
+                        let size = Size { width: src.extent.width() as usize, height: src.extent.height() as usize, depth: 1 };
+                        send!(encoder.as_ptr(), c"copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:", (),
+                            Object => source.ptr(), usize => 0, usize => src.mip as usize, Origin => src_origin, Size => size,
+                            Object => destination.ptr(), usize => 0, usize => dst.mip as usize, Origin => dst_origin);
+                        send!(encoder.as_ptr(), c"endEncoding", ());
+                    }
+                }
+            }
+            let completed = self.complete(buffer, &owners);
+            for (texture, mip) in writes { Self::set_initialized(texture, mip, completed.is_ok()); }
+            completed
+        }
+
         pub(crate) fn supports_float32_filtering(&self) -> bool {
             // Fixed documented hardware capability; guard older runtimes.
             // https://developer.apple.com/documentation/metal/mtldevice/supports32bitfloatfiltering

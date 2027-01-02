@@ -929,6 +929,9 @@ impl PersistentTexture {
     fn transition(&self, mip: u32, next: i32) -> Result<(usize, u32, ImageBarrier), GpuError> {
         let index = self.mip_index(mip)?;
         let previous = self.layouts.get()[index];
+        self.transition_from(mip, index, previous, next)
+    }
+    fn transition_from(&self, mip: u32, index: usize, previous: i32, next: i32) -> Result<(usize, u32, ImageBarrier), GpuError> {
         let (stage, access) = match previous {
             UNDEFINED => (1, 0),
             GENERAL => (COMPUTE_STAGE, COMPUTE_ACCESS),
@@ -1130,6 +1133,77 @@ impl PersistentDevice {
             source.set_layout(src_index, if completed.is_ok() { TRANSFER_SRC } else { UNKNOWN });
             destination.set_layout(dst_index, if completed.is_ok() { TRANSFER_DST } else { UNKNOWN });
         }
+        completed
+    }
+
+    pub(crate) fn execute_color_commands(&self, commands: &[crate::render_plan::PreparedColorCommand<'_, PersistentTexture>]) -> Result<(), GpuError> {
+        use crate::render_plan::PreparedColorCommand as Command;
+        type Transition = (usize, u32, ImageBarrier);
+        enum Recorded {
+            Clear(Transition, [f32;4]),
+            Copy(Transition, Transition, ImageCopy),
+        }
+        // Track predicted layouts in the command stream without mutating the
+        // actual textures before all arguments and dependency edges validate.
+        fn advance<'a>(states: &mut Vec<(&'a Rc<PersistentTexture>, usize, i32)>, texture: &'a Rc<PersistentTexture>,
+            mip: u32, next: i32, require_initialized: bool) -> Result<Transition, GpuError> {
+            let index = texture.mip_index(mip)?;
+            let entry = states.iter().position(|(other, level, _)| Rc::ptr_eq(other, texture) && *level == index);
+            let previous = entry.map_or_else(|| texture.layouts.get()[index], |i| states[i].2);
+            if require_initialized && previous == UNDEFINED { return Err(GpuError::InvalidDescriptor("ordered copy reads or partially writes uninitialized mip")); }
+            let transition = texture.transition_from(mip, index, previous, next)?;
+            if let Some(entry) = entry { states[entry].2 = next; } else { states.push((texture, index, next)); }
+            Ok(transition)
+        }
+        let mut states = Vec::with_capacity(commands.len() * 2);
+        let mut prepared = Vec::with_capacity(commands.len());
+        for command in commands {
+            match *command {
+                Command::Clear(texture, mip, color) => {
+                    self.texture_owner(texture)?;
+                    prepared.push(Recorded::Clear(advance(&mut states, texture, mip, TRANSFER_DST, false)?, color));
+                }
+                Command::Copy((source, src, destination, dst, whole)) => {
+                    self.texture_owner(source)?;
+                    self.texture_owner(destination)?;
+                    if Rc::ptr_eq(source, destination) { return Err(GpuError::InvalidDescriptor("ordered copy aliases its source")); }
+                    let src_transition = advance(&mut states, source, src.mip, TRANSFER_SRC, true)?;
+                    let dst_transition = advance(&mut states, destination, dst.mip, TRANSFER_DST, !whole)?;
+                    let region = ImageCopy { src_layers: [1, src.mip, 0, 1], src_offset: [src.x as i32, src.y as i32, 0],
+                        dst_layers: [1, dst.mip, 0, 1], dst_offset: [dst.x as i32, dst.y as i32, 0],
+                        extent: [src.extent.width(), src.extent.height(), 1] };
+                    prepared.push(Recorded::Copy(src_transition, dst_transition, region));
+                }
+            }
+        }
+        let library = &self.0.library;
+        let clear = direct_command!(library, c"vkCmdClearColorImage", "vkCmdClearColorImage", ClearImage);
+        let copy = direct_command!(library, c"vkCmdCopyImage", "vkCmdCopyImage", CopyImage);
+        let barrier = direct_command!(library, c"vkCmdPipelineBarrier", "vkCmdPipelineBarrier", PipelineBarrier);
+        let session = CommandSession::begin(&self.0)?;
+        let transition = |(_, stage, image): &Transition| {
+            // SAFETY: exact admitted image subresource and dependency from predicted prior operation.
+            unsafe { barrier(session.command, *stage, TRANSFER_STAGE, 0, 0, ptr::null(), 0, ptr::null(), 1, (image as *const ImageBarrier).cast()); }
+        };
+        for operation in &prepared {
+            match operation {
+                Recorded::Clear(image, color) => {
+                    transition(image);
+                    // SAFETY: validated full target subresource, transitioned to transfer destination.
+                    unsafe { clear(session.command, image.2.image, TRANSFER_DST, color, 1, &image.2.range); }
+                }
+                Recorded::Copy(source, destination, region) => {
+                    transition(source); transition(destination);
+                    // SAFETY: own distinct textures, exact validated regions and dependencies.
+                    unsafe { copy(session.command, source.2.image, TRANSFER_SRC, destination.2.image, TRANSFER_DST, 1, region); }
+                }
+            }
+        }
+        let completed = session.finish(&self.0, || {
+            for &(texture, _, _) in &states { std::mem::forget(Rc::clone(texture)); }
+            std::mem::forget(Rc::clone(&self.0));
+        });
+        for (texture, index, layout) in states { texture.set_layout(index, if completed.is_ok() { layout } else { UNKNOWN }); }
         completed
     }
 
