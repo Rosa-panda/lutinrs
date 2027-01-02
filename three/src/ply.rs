@@ -626,3 +626,158 @@ impl PLYExporter{
         Ok(out)
     }
 }
+
+/// Missing attribute policy when flattening parts of a static scene.
+/// Custom properties always require a value on every included part.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub enum PlySceneAttributePolicy{#[default]RejectMissing,FillDefaults}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct PlySceneOptions{
+    pub export:PlyTypedExportOptions,pub only_visible:bool,pub missing_attributes:PlySceneAttributePolicy,
+}
+impl Default for PlySceneOptions{fn default()->Self{Self{export:PlyTypedExportOptions::default(),only_visible:true,missing_attributes:PlySceneAttributePolicy::RejectMissing}}}
+struct PlySceneCollector<'a>{
+    parts:Vec<crate::BufferGeometryData>,triangles:usize,vertices:usize,scalars:usize,nodes:usize,
+    options:&'a PlySceneOptions,
+}
+impl PlySceneCollector<'_>{
+    fn attr64(a:&crate::AttributeData)->Result<crate::AttributeData,PLYError>{
+        let mut v=Vec::with_capacity(a.count()*a.item_size());
+        for i in 0..a.count(){for j in 0..a.item_size(){v.push(a.get_component(i,j).map_err(typed_error)?);}}
+        Ok(crate::AttributeData::F64(crate::BufferAttribute::new(v,a.item_size(),false).map_err(typed_error)?))
+    }
+    fn legacy(g:&BufferGeometry)->Result<crate::BufferGeometryData,PLYError>{
+        g.validate()?;let mut out=crate::BufferGeometryData::new();
+        out.set_attribute("position",crate::BufferAttribute::new(g.positions.iter().flat_map(|p|p.to_array().map(f64::from)).collect(),3,false).map_err(typed_error)?).map_err(typed_error)?;
+        if !g.normals.is_empty(){out.set_attribute("normal",crate::BufferAttribute::new(g.normals.iter().flat_map(|p|p.to_array().map(f64::from)).collect(),3,false).map_err(typed_error)?).map_err(typed_error)?;}
+        if !g.uvs.is_empty(){out.set_attribute("uv",crate::BufferAttribute::new(g.uvs.iter().flat_map(|p|[f64::from(p.x),f64::from(p.y)]).collect(),2,false).map_err(typed_error)?).map_err(typed_error)?;}
+        if !g.colors.is_empty(){out.set_attribute("color",crate::BufferAttribute::new(g.colors.iter().flat_map(|p|p.to_array().map(f64::from)).collect(),3,false).map_err(typed_error)?).map_err(typed_error)?;}
+        out.index=Some(g.indices.clone());Ok(out)
+    }
+    fn append(&mut self,mut g:crate::BufferGeometryData,m:crate::Matrix4,points:bool,instance_color:Option<Color>)->Result<(),PLYError>{
+        g.validate().map_err(typed_error)?;
+        if !g.morph_attributes.is_empty()||!self.options.export.allow_drop_groups&&!g.groups.is_empty(){return Err(PLYError::Unsupported);}
+        let vertex_count=g.vertex_count().map_err(typed_error)?;let count=g.index.as_ref().map_or(vertex_count,Vec::len);
+        if g.draw_range.start!=0||g.draw_range.count.is_some_and(|n|n!=count){return Err(PLYError::Unsupported);}
+        if vertex_count==0||points&&vertex_count!=count||!points&&count%3!=0{return Err(PLYError::Unsupported);}
+        if self.parts.len()>=1024{return Err(PLYError::Limit);}
+        self.vertices=self.vertices.checked_add(vertex_count).filter(|&n|n<=MAX_VERTICES).ok_or(PLYError::Limit)?;
+        if !points{self.triangles=self.triangles.checked_add(count/3).filter(|&n|n<=MAX_TRIANGLES).ok_or(PLYError::Limit)?;}
+        let base=&self.options.export.base;
+        for name in g.attributes.keys(){
+            if !matches!(name.as_str(),"position"|"normal"|"uv"|"color")&&!self.options.export.custom_property_mapping.contains_key(name)&&!self.options.export.allow_unmapped_attributes{return Err(PLYError::Unsupported);}
+        }
+        g.attributes.retain(|name,_|match name.as_str(){
+            "position"=>true,"normal"=>base.normals,"uv"=>base.uvs,"color"=>base.colors,
+            _=>self.options.export.custom_property_mapping.contains_key(name),
+        });
+        self.scalars=g.attributes.values().try_fold(self.scalars,|n,a|n.checked_add(a.count()*a.item_size()).filter(|&n|n<=16_777_216).ok_or(PLYError::Limit))?;
+        for a in g.attributes.values_mut(){*a=Self::attr64(a)?;}
+        let e=m.elements;if e[3]!=0.0||e[7]!=0.0||e[11]!=0.0||e[15]!=1.0||e.iter().any(|v|!v.is_finite()){return Err(PLYError::Unsupported);}
+        if let Some(c)=instance_color.filter(|c|*c!=Color::WHITE).filter(|_|base.colors){
+            if !c.is_finite(){return Err(PLYError::InvalidValue);}
+            let mut a=if let Some(a)=g.get_attribute("color"){a.clone()}else{
+                self.scalars=self.scalars.checked_add(vertex_count*3).filter(|&n|n<=16_777_216).ok_or(PLYError::Limit)?;
+                crate::AttributeData::F64(crate::BufferAttribute::new(vec![1.0;vertex_count*3],3,false).map_err(typed_error)?)
+            };
+            if !matches!(a.item_size(),3|4){return Err(PLYError::IncompleteAttribute);}
+            for i in 0..a.count(){for (j,c) in c.to_array().into_iter().enumerate(){let x=a.get_component(i,j).map_err(typed_error)?*f64::from(c);a.set_component(i,j,x).map_err(typed_error)?;}}
+            g.set_attribute("color",a).map_err(typed_error)?;
+        }
+        g.apply_matrix4(m).map_err(typed_error)?;g.groups.clear();g.draw_range=crate::DrawRange{start:0,count:None};
+        if points{
+            // In a mixed PLY, point vertices are retained without a face. If
+            // there are no triangles the final output is a point-only PLY.
+            if g.index.is_some(){g=g.to_non_indexed().map_err(typed_error)?;}
+            g.index=Some(Vec::new());
+        }else{
+            let mut idx=g.index.take().unwrap_or_else(||(0..vertex_count as u32).collect());
+            let det=m.determinant_affine().map_err(|_|PLYError::InvalidValue)?;
+            if !det.is_finite()||det==0.0{return Err(PLYError::InvalidValue);}
+            if det<0.0{for t in idx.chunks_exact_mut(3){t.swap(1,2);}}
+            g.index=Some(idx);
+        }
+        g.validate().map_err(typed_error)?;self.parts.push(g);Ok(())
+    }
+    fn visit(&mut self,node:&crate::Node,parent:crate::Matrix4,depth:usize)->Result<(),PLYError>{
+        use crate::{Node,AdditionalObject};
+        self.nodes=self.nodes.checked_add(1).filter(|&n|n<=100_000).ok_or(PLYError::Limit)?;
+        if depth>=128{return Err(PLYError::Limit);}
+        if self.options.only_visible&&!node.object().visible{return Ok(());}
+        let world=parent.multiplied(node.object().local_matrix().map_err(|_|PLYError::InvalidValue)?);
+        match node{
+            Node::Mesh(m)=>self.append(Self::legacy(&m.geometry)?,world,false,None)?,
+            Node::Instanced(m)=>for(i,instance)in m.instances.iter().enumerate(){
+                if self.options.only_visible&&!instance.visible{continue;}
+                self.append(Self::legacy(&m.geometry)?,world.multiplied(instance.local_matrix().map_err(|_|PLYError::InvalidValue)?),false,m.instance_colors.get(&i).copied())?;
+            },
+            Node::Additional(a)=>match a.as_ref(){
+                AdditionalObject::TypedMesh(m)=>{let g=if m.geometry.morph_attributes.is_empty(){m.geometry.clone()}else{crate::compute_morphed_attributes(&m.geometry,&m.morph_weights).map_err(typed_error)?};self.append(g,world,false,None)?;},
+                AdditionalObject::MultiMesh(m)=>for p in &m.primitives{self.append(Self::legacy(&p.geometry)?,world,false,None)?;},
+                AdditionalObject::Batched(b)=>for instance in b.instances.iter().flatten(){
+                    if self.options.only_visible&&!instance.object.visible{continue;}
+                    let g=b.geometries.get(instance.geometry_id).and_then(Option::as_ref).ok_or(PLYError::InvalidValue)?;
+                    self.append(Self::legacy(g)?,world.multiplied(instance.object.local_matrix().map_err(|_|PLYError::InvalidValue)?),false,Some(instance.color))?;
+                },
+                AdditionalObject::Points(p)=>{
+                    p.geometry.validate().map_err(|_|PLYError::InvalidValue)?;let mut g=crate::BufferGeometryData::new();
+                    g.set_attribute("position",crate::BufferAttribute::new(p.geometry.positions.iter().flat_map(|p|p.to_array().map(f64::from)).collect(),3,false).map_err(typed_error)?).map_err(typed_error)?;
+                    if !p.geometry.colors.is_empty(){g.set_attribute("color",crate::BufferAttribute::new(p.geometry.colors.iter().flat_map(|c|c.to_array().map(f64::from)).collect(),3,false).map_err(typed_error)?).map_err(typed_error)?;}
+                    self.append(g,world,true,None)?;
+                },
+                AdditionalObject::Lod(_)=>return Err(PLYError::Unsupported),
+                // PLY supports points and meshes only. Lines, sprites and
+                // camera/light metadata are intentionally not exported.
+                _=>{}
+            },_=>{}
+        }
+        for child in node.children(){self.visit(child,world,depth+1)?;}Ok(())
+    }
+    fn finish(mut self)->Result<PlyTypedData,PLYError>{
+        if self.parts.is_empty(){return Err(PLYError::MissingPosition);}
+        let mut shape=std::collections::BTreeMap::<String,usize>::new();
+        for g in &self.parts{for (name,a) in &g.attributes{
+            let size=a.item_size();
+            if let Some(&old)=shape.get(name){
+                if old!=size&&name!="color"{return Err(PLYError::IncompleteAttribute);}
+                if name=="color"&&!matches!(size,3|4){return Err(PLYError::IncompleteAttribute);}
+            }
+            shape.entry(name.clone()).and_modify(|n|*n=(*n).max(size)).or_insert(size);
+        }}
+        let stride=shape.values().sum::<usize>();
+        if self.vertices.checked_mul(stride).and_then(|n|n.checked_add(self.triangles*3)).is_none_or(|n|n>16_777_216){return Err(PLYError::Limit);}
+        for g in &mut self.parts{
+            let n=g.vertex_count().map_err(typed_error)?;
+            for (name,&size) in &shape{
+                if let Some(a)=g.get_attribute(name){
+                    if name=="color"&&a.item_size()==3&&size==4{
+                        let mut v=Vec::with_capacity(n*4);for i in 0..n{for j in 0..3{v.push(a.get_component(i,j).map_err(typed_error)?);}v.push(1.0);}
+                        g.set_attribute(name.clone(),crate::BufferAttribute::new(v,4,false).map_err(typed_error)?).map_err(typed_error)?;
+                    }else if a.item_size()!=size{return Err(PLYError::IncompleteAttribute);}
+                    continue;
+                }
+                if self.options.missing_attributes==PlySceneAttributePolicy::RejectMissing||!matches!(name.as_str(),"normal"|"uv"|"color"){return Err(PLYError::IncompleteAttribute);}
+                let v=if name=="color"{1.0}else{0.0};g.set_attribute(name.clone(),crate::BufferAttribute::new(vec![v;n*size],size,false).map_err(typed_error)?).map_err(typed_error)?;
+            }
+        }
+        let refs:Vec<_>=self.parts.iter().collect();
+        let mut geometry=crate::merge_geometry_data(&refs,crate::GeometryMergeGroups::None).map_err(typed_error)?;
+        let primitive=if self.triangles==0{geometry.index=None;PlyPrimitive::Points}else{PlyPrimitive::Triangles};
+        geometry.validate().map_err(typed_error)?;
+        Ok(PlyTypedData{geometry,primitive,format:self.options.export.base.format,comments:Vec::new(),object_info:Vec::new()})
+    }
+}
+impl PLYExporter{
+    /// Static scene flattening in world coordinates. Mixed meshes and points
+    /// are represented by a vertex table with mesh faces and unreferenced point
+    /// vertices. PLY does not retain node hierarchy, materials or texture data.
+    pub fn parse_scene(&self,scene:&crate::Scene,options:&PlySceneOptions)->Result<Vec<u8>,PLYError>{
+        let mut c=PlySceneCollector{parts:Vec::new(),triangles:0,vertices:0,scalars:0,nodes:0,options};
+        for n in &scene.children{c.visit(n,crate::Matrix4::new(),0)?;}
+        self.parse_typed(&c.finish()?,&options.export)
+    }
+    pub fn parse_node(&self,node:&crate::Node,options:&PlySceneOptions)->Result<Vec<u8>,PLYError>{
+        let mut c=PlySceneCollector{parts:Vec::new(),triangles:0,vertices:0,scalars:0,nodes:0,options};c.visit(node,crate::Matrix4::new(),0)?;
+        self.parse_typed(&c.finish()?,&options.export)
+    }
+}

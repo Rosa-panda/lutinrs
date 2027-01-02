@@ -648,3 +648,6 @@ For individual upstream methods, see [THREE_R188_CORE_METHODS.md](THREE_R188_COR
 
 - `lutinrs_three::PlyColorEncoding` — [src/ply.rs](src/ply.rs#L515)
 - `lutinrs_three::PlyTypedExportOptions` — [src/ply.rs](src/ply.rs#L517)
+
+- `lutinrs_three::PlySceneAttributePolicy` — [src/ply.rs](src/ply.rs#L633)
+- `lutinrs_three::PlySceneOptions` — [src/ply.rs](src/ply.rs#L635)

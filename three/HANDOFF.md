@@ -129,3 +129,5 @@ All these are later source-only code stages. First run exact-head local formatti
 - `PLYLoader::parse_typed` / PlyReadOptions: native points, quads, property aliases/custom scalar tuples and per-face UV/RGBA, preserve legacy triangle API. Compare ASCII and binary endian variants, face ordering, UV/color overrides, custom raw numeric type and invalid polygon rejection.
 
 - Typed PLY export supports original scalar types/mapped custom properties, RGB(A) encoding choice, points and triangle index semantics; compare round trips with typed loader for every supported scalar/endianness, and explicit drop restrictions. No scene-world traversal yet.
+
+- PLY scene/node exporter: local compare world matrices, mirrored face winding, normal transforms, static morphs, instances/colors, mixed mesh and point output, missing-channel fill/reject policy. No material hierarchy or renderer/animation parity.
