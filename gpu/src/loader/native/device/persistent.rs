@@ -6,7 +6,7 @@ use crate::api::{AddressMode, CompareFunction, FilterMode, SamplerDescriptor, Te
 use std::ffi::c_void;
 use std::cell::{Cell, RefCell};
 use std::ptr::{self, NonNull};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 #[cfg(any(target_os = "windows", target_os = "android"))]
 mod presentation;
 #[cfg(any(target_os = "windows", target_os = "android"))]
@@ -1684,11 +1684,14 @@ pub(crate) struct PersistentRenderPipeline {
     layout: Option<RawResource>,
     render_pass: Option<RawResource>,
     set_layout: Option<Rc<PersistentResource>>,
+    descriptor_cache: RefCell<std::collections::VecDeque<CachedGraphDescriptor>>,
     context: Rc<Context>,
 }
 
 impl Drop for PersistentRenderPipeline {
     fn drop(&mut self) {
+        // Release descriptor pools before the pipeline/layout owners.
+        self.descriptor_cache.get_mut().clear();
         let device = self.context.device.as_ptr();
         // SAFETY: synchronous accepted operations complete before releasing
         // these owners; ambiguous commands retain the entire pipeline owner.
@@ -1755,7 +1758,7 @@ impl PersistentDevice {
         let resources = offscreen::triangle::create_graph_pipeline(&self.0.library, self.0.reference(), descriptor, plan, set_handle)?;
         Ok(Rc::new(PersistentRenderPipeline {
             pipeline: Some(resources.pipeline.into_raw()), layout: Some(resources.layout.into_raw()),
-            render_pass: Some(resources.render_pass.into_raw()), set_layout, context: Rc::clone(&self.0),
+            render_pass: Some(resources.render_pass.into_raw()), set_layout, descriptor_cache: RefCell::new(std::collections::VecDeque::new()), context: Rc::clone(&self.0),
         }))
     }
 
@@ -2030,6 +2033,38 @@ struct SampledTransition<'a> {
 
 struct ShapedSampledTransition<'a> { image: &'a Rc<ShapedImage>, index: usize, source_stage: u32, barrier: ImageBarrier }
 
+/// A descriptor set is immutable after its native update. Weak identities
+/// prevent address reuse and avoid retaining dead application resources.
+/// The current draw holds its normal strong references through completion.
+enum GraphDescriptorKey {
+    Buffer { binding: u8, buffer: Weak<PersistentBuffer>, offset: u64, range: u64 },
+    Sampler { binding: u8, sampler: Weak<PersistentResource> },
+    Texture { binding: u8, view: Weak<PersistentResource> },
+    Shaped { binding: u8, view: Weak<ShapedView> },
+}
+impl GraphDescriptorKey {
+    fn matches(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Buffer { binding: a, buffer: x, offset: ao, range: ar },
+                Self::Buffer { binding: b, buffer: y, offset: bo, range: br }) =>
+                a == b && ao == bo && ar == br && Weak::ptr_eq(x, y),
+            (Self::Sampler { binding: a, sampler: x }, Self::Sampler { binding: b, sampler: y }) =>
+                a == b && Weak::ptr_eq(x, y),
+            (Self::Texture { binding: a, view: x }, Self::Texture { binding: b, view: y }) =>
+                a == b && Weak::ptr_eq(x, y),
+            (Self::Shaped { binding: a, view: x }, Self::Shaped { binding: b, view: y }) =>
+                a == b && Weak::ptr_eq(x, y),
+            _ => false,
+        }
+    }
+}
+struct CachedGraphDescriptor {
+    key: Vec<GraphDescriptorKey>,
+    pool: Rc<PersistentResource>,
+    set: Resource,
+}
+const GRAPH_DESCRIPTOR_CACHE_CAPACITY: usize = 4;
+
 struct GraphDescriptors<'a> {
     pool: Rc<PersistentResource>,
     set: Resource,
@@ -2079,6 +2114,7 @@ impl PersistentDevice {
         let mut image_infos = Vec::new();
         enum WriteIndex { Buffer(usize), Image(usize) }
         let mut indices = Vec::with_capacity(bindings.len());
+        let mut key = Vec::with_capacity(bindings.len());
         let needs_linear = bindings.iter().any(|binding| matches!(&binding.resource,
             PreparedResource::Sampler { descriptor, .. } if descriptor.min_filter == FilterMode::Linear
                 || descriptor.mag_filter == FilterMode::Linear || descriptor.mip_filter == FilterMode::Linear));
@@ -2092,12 +2128,14 @@ impl PersistentDevice {
                     indices.push(WriteIndex::Buffer(buffer_infos.len()));
                     buffer_infos.push(DescriptorBuffer { buffer: handle, offset: *offset, range });
                     counts[2] += 1;
+                    key.push(GraphDescriptorKey::Buffer { binding: binding.plan.shader.binding, buffer: Rc::downgrade(buffer), offset: *offset, range });
                 }
                 PreparedResource::Sampler { sampler, .. } => {
                     if !Rc::ptr_eq(&self.0, &sampler.context) { return Err(GpuError::InvalidDescriptor("foreign Vulkan sampler")); }
                     indices.push(WriteIndex::Image(image_infos.len()));
                     image_infos.push(DescriptorImage { sampler: sampler.handle()?, view: NULL_RESOURCE, layout: 0 });
                     counts[0] += 1;
+                    key.push(GraphDescriptorKey::Sampler { binding: binding.plan.shader.binding, sampler: Rc::downgrade(sampler) });
                 }
                 PreparedResource::ShapedTexture { image, view, descriptor, format } => {
                     if !Rc::ptr_eq(&self.0, &image.context) || !Rc::ptr_eq(image, &view._parent) {
@@ -2123,6 +2161,7 @@ impl PersistentDevice {
                     indices.push(WriteIndex::Image(image_infos.len()));
                     image_infos.push(DescriptorImage { sampler: NULL_RESOURCE, view: handle, layout: SHADER_READ });
                     counts[1] += 1;
+                    key.push(GraphDescriptorKey::Shaped { binding: binding.plan.shader.binding, view: Rc::downgrade(view) });
                 }
                 PreparedResource::Texture { texture, view, descriptor } => {
                     self.texture_owner(texture)?;
@@ -2148,7 +2187,20 @@ impl PersistentDevice {
                     indices.push(WriteIndex::Image(image_infos.len()));
                     image_infos.push(DescriptorImage { sampler: NULL_RESOURCE, view: view.handle()?, layout: SHADER_READ });
                     counts[1] += 1;
+                    key.push(GraphDescriptorKey::Texture { binding: binding.plan.shader.binding, view: Rc::downgrade(view) });
                 }
+            }
+        }
+        // Keep native allocations reusable without skipping any per-draw
+        // ownership, feedback, format feature or layout/initialization checks.
+        {
+            let mut cache = pipeline.descriptor_cache.borrow_mut();
+            if let Some(index) = cache.iter().position(|entry| entry.key.len() == key.len()
+                && entry.key.iter().zip(&key).all(|(a,b)| a.matches(b))) {
+                let entry = cache.remove(index).ok_or(GpuError::InvalidDescriptor("descriptor cache index"))?;
+                let result = GraphDescriptors { pool: Rc::clone(&entry.pool), set: entry.set, sampled, shaped };
+                cache.push_front(entry);
+                return Ok(Some(result));
             }
         }
         let sizes: Vec<_> = [0, 2, 6].into_iter().zip(counts).filter(|(_, count)| *count != 0)
@@ -2176,6 +2228,9 @@ impl PersistentDevice {
         // SAFETY: all descriptor arrays remain alive; owners retained until
         // completion and sampled image layouts transition before the draw.
         unsafe { update(device.as_ptr(), writes.len() as u32, writes.as_ptr(), 0, ptr::null()) };
+        let mut cache = pipeline.descriptor_cache.borrow_mut();
+        cache.push_front(CachedGraphDescriptor { key, pool: Rc::clone(&pool), set });
+        if cache.len() > GRAPH_DESCRIPTOR_CACHE_CAPACITY { drop(cache.pop_back()); }
         Ok(Some(GraphDescriptors { pool, set, sampled, shaped }))
     }
 }
