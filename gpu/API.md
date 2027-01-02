@@ -497,3 +497,5 @@ RGBA8 SNORM also supports native typed storage-image map/zip and explicit format
 - `copy_depth_mips(&[DepthCopy])` batches up to 64 independent complete depth-only mip copies in one native command submission and exact completion, with no repeated subresource in a batch. The single-copy wrapper uses the same full validation.
 
 - Local consumers: `depth_only --copy-depth` samples and renders the copied depth rather than the initial render target; `storage_image --packed` exercises two dependent native passes through R11G11B10 and back into RGBA32Float for exactly representable RGB. These are source examples for local execution, not claims of execution on new hardware.
+
+- `gather_color_taps` and `gather_depth_comparison_taps` return the ordinary native four base-level taps instead of forcing an equal average. Vulkan/Metal use the existing bounded 2D gather operations with no new offsets or capability. Lane order is backend-native; write order-independent reductions for portable results (e.g. min/max/mean). Fragment-only. New source is not manually validated.
