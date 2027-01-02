@@ -61,8 +61,9 @@ impl Drop for Context {
     }
 }
 
+type StagingCache = Rc<RefCell<Option<Rc<PersistentBuffer>>>>;
 #[derive(Clone)]
-pub(crate) struct PersistentDevice(Rc<Context>);
+pub(crate) struct PersistentDevice(Rc<Context>, StagingCache);
 
 pub(crate) struct PersistentBuffer {
     // Active coherent map survives the creation call and is unmapped before
@@ -107,7 +108,7 @@ fn buffer_usage(usage: BufferUsage) -> u32 {
 impl PersistentDevice {
     pub(super) fn from_parts(library: Library, instance: RawHandle, device: RawHandle, physical: Handle, queue: Handle, family: u32, graphics_options: (u32, bool, bool, bool, bool, bool, [bool; 3])) -> Self {
         let (queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures) = graphics_options;
-        Self(Rc::new(Context { device, #[cfg(any(target_os = "windows", target_os = "android"))] presentation: None, #[cfg(any(target_os = "windows", target_os = "android"))] presentation_claimed: Cell::new(false), _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, state: Cell::new(DeviceState::Active), idle_command_pool: RefCell::new(None) }))
+        Self(Rc::new(Context { device, #[cfg(any(target_os = "windows", target_os = "android"))] presentation: None, #[cfg(any(target_os = "windows", target_os = "android"))] presentation_claimed: Cell::new(false), _instance: instance, library, physical, queue, family, queue_flags, image_cube_array, independent_blend, fill_mode_non_solid, large_points, sampler_anisotropy, compressed_textures, state: Cell::new(DeviceState::Active), idle_command_pool: RefCell::new(None) }), Rc::new(RefCell::new(None)))
     }
 
     #[cfg(any(target_os = "windows", target_os = "android"))]
@@ -1049,8 +1050,23 @@ impl PersistentDevice {
     }
 
     fn staging(&self, bytes: usize) -> Result<Rc<PersistentBuffer>, GpuError> {
-        self.create_buffer(BufferDescriptor::new(u64::try_from(bytes).map_err(|_| GpuError::SizeOverflow)?,
-            BufferUsage::COPY_SOURCE | BufferUsage::COPY_DESTINATION)?)
+        self.0.active()?;
+        // The cache lives beside (not inside) Context: its buffer may retain
+        // Context without creating a cycle. Only exclusive idle staging is
+        // reused, and large one-off transfers do not inflate the cache.
+        const LIMIT: usize = 32 * 1024 * 1024;
+        let mut cache = self.1.borrow_mut();
+        if let Some(buffer) = cache.as_ref() {
+            if Rc::strong_count(buffer) == 1 && buffer.size >= bytes && bytes != 0 {
+                return Ok(Rc::clone(buffer));
+            }
+        }
+        let reusable = bytes != 0 && bytes <= LIMIT && cache.as_ref().is_none_or(|buffer| Rc::strong_count(buffer) == 1);
+        let capacity = if reusable { bytes.max(4096).next_power_of_two() } else { bytes };
+        let staging = self.create_buffer(BufferDescriptor::new(u64::try_from(capacity).map_err(|_| GpuError::SizeOverflow)?,
+            BufferUsage::COPY_SOURCE | BufferUsage::COPY_DESTINATION)?)?;
+        if reusable { *cache = Some(Rc::clone(&staging)); }
+        Ok(staging)
     }
 
     pub(crate) fn upload_texture_regions(&self, texture: &Rc<PersistentTexture>, uploads: &[crate::native_device::ColorUpload<'_>]) -> Result<(), GpuError> {

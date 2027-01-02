@@ -292,7 +292,7 @@ mod native {
     // Objective-C pointer. Rc intentionally keeps initial adapters thread-local;
     // future command owners will retain these same resources until completion.
     use std::rc::Rc;
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use crate::{BufferDescriptor, TextureDescriptor, TextureFormat, TextureUsage};
     use crate::api::{AddressMode, FilterMode, SamplerDescriptor, CompareFunction, TextureViewDescriptor};
 
@@ -302,8 +302,9 @@ mod native {
         quarantined: Cell<bool>,
     }
 
+    type StagingCache = Rc<RefCell<Option<(usize, Rc<PersistentResource>)>>>;
     #[derive(Clone)]
-    pub(crate) struct PersistentDevice(Rc<Context>);
+    pub(crate) struct PersistentDevice(Rc<Context>, StagingCache);
 
     pub(crate) struct PersistentGraphPipeline {
         pipeline: Rc<PersistentResource>,
@@ -389,7 +390,7 @@ mod native {
             let _pool = Pool::new()?;
             let device = selected_device(choice)?;
             let queue = queue(&device)?;
-            Ok(Self(Rc::new(Context { queue, device, quarantined: Cell::new(false) })))
+            Ok(Self(Rc::new(Context { queue, device, quarantined: Cell::new(false) }), Rc::new(RefCell::new(None))))
         }
 
         fn active(&self) -> Result<(), GpuError> {
@@ -896,9 +897,18 @@ mod native {
         }
 
         fn staging(&self, size: usize) -> Result<Rc<PersistentResource>, GpuError> {
-            let resource = new_buffer(&self.0.device, size)?;
+            self.active()?;
+            const LIMIT: usize = 32 * 1024 * 1024;
+            let mut cache = self.1.borrow_mut();
+            if let Some((capacity, buffer)) = cache.as_ref() {
+                if Rc::strong_count(buffer) == 1 && *capacity >= size && size != 0 { return Ok(Rc::clone(buffer)); }
+            }
+            let reusable = size != 0 && size <= LIMIT && cache.as_ref().is_none_or(|(_, buffer)| Rc::strong_count(buffer) == 1);
+            let capacity = if reusable { size.max(4096).next_power_of_two() } else { size };
+            let resource = new_buffer(&self.0.device, capacity)?;
             let resource = self.own(resource);
-            self.initialize_buffer(&resource, size as u64)?;
+            self.initialize_buffer(&resource, capacity as u64)?;
+            if reusable { *cache = Some((capacity, Rc::clone(&resource))); }
             Ok(resource)
         }
 
