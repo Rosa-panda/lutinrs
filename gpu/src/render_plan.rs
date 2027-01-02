@@ -79,13 +79,15 @@ pub struct RenderPlan {
 
 fn invalid(reason: &'static str) -> GpuError { GpuError::InvalidDescriptor(reason) }
 
-fn attribute_kind(format: VertexFormat) -> Option<ValueKind> {
+fn attribute_kind(format: VertexFormat) -> (ValueKind, bool) {
     match format {
-        VertexFormat::Float32 => Some(ValueKind::Scalar),
-        VertexFormat::Float32x2 => Some(ValueKind::Vec2),
-        VertexFormat::Float32x3 => Some(ValueKind::Vec3),
-        VertexFormat::Float32x4 | VertexFormat::Unorm8x4 | VertexFormat::Snorm8x4 => Some(ValueKind::Vec4),
-        VertexFormat::Uint32 | VertexFormat::Uint32x2 | VertexFormat::Uint32x4 => None,
+        VertexFormat::Float32 => (ValueKind::Scalar, false),
+        VertexFormat::Float32x2 => (ValueKind::Vec2, false),
+        VertexFormat::Float32x3 => (ValueKind::Vec3, false),
+        VertexFormat::Float32x4 | VertexFormat::Unorm8x4 | VertexFormat::Snorm8x4 => (ValueKind::Vec4, false),
+        VertexFormat::Uint32 => (ValueKind::Scalar, true),
+        VertexFormat::Uint32x2 => (ValueKind::Vec2, true),
+        VertexFormat::Uint32x4 => (ValueKind::Vec4, true),
     }
 }
 
@@ -148,7 +150,7 @@ impl GraphRenderDescriptor<'_> {
             layout.validate()?;
             if layout.stride > 2048 { return Err(invalid("vertex stride exceeds portable limit")); }
             for attribute in layout.attributes {
-                let kind = attribute_kind(attribute.format).ok_or(invalid("integer vertex input not supported by float graph"))?;
+                let kind = attribute_kind(attribute.format);
                 if attribute.location >= 16 || attributes.insert(attribute.location, kind).is_some() {
                     return Err(invalid("duplicate or out-of-range graph vertex attribute"));
                 }
@@ -156,7 +158,7 @@ impl GraphRenderDescriptor<'_> {
             layouts.push(OwnedVertexLayout { stride: layout.stride, step: layout.step, attributes: layout.attributes.to_vec() });
         }
         for input in self.vertex.inputs() {
-            if attributes.get(&u32::from(input.location)) != Some(&input.kind) {
+            if attributes.get(&u32::from(input.location)) != Some(&(input.kind, input.unsigned_input)) {
                 return Err(invalid("vertex layout does not provide required typed graph input"));
             }
         }

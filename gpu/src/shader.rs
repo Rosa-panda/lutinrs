@@ -118,7 +118,7 @@ enum ArrayLayer { Fixed(u32), Bounded { index: usize, count: u32 } }
 
 #[derive(Clone, Copy)]
 enum Op {
-    Constant([f32; 4]), Input(u8), Binary(Binary, usize, usize), Scale(usize, usize),
+    Constant([f32; 4]), Input(u8), UintInput(u8), Binary(Binary, usize, usize), Scale(usize, usize),
     Dot(usize, usize), Normalize(usize), Cross(usize, usize), Reflect(usize, usize),
     Select(ScalarComparison, usize, usize, usize, usize),
     Clamp(usize, usize, usize), Mix(usize, usize, usize), Pow(usize, usize),
@@ -149,7 +149,7 @@ pub struct Graph {
 /// Native shader source for one fragment entry named gpu_fragment. SPIR-V
 /// is a full module and MSL is a complete fragment translation unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct InterfaceVariable { pub location: u8, pub kind: ValueKind }
+pub struct InterfaceVariable { pub location: u8, pub kind: ValueKind, pub unsigned_input: bool }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BindingKind { ColorTexture1d, ColorTexture1dArray, ColorTexture2d, ColorTexture3d, ColorTextureCube, ColorTexture2dArray, ColorTextureCubeArray, DepthTexture2d, Sampler, ComparisonSampler, Uniform(ValueKind), UniformMat3, UniformMat4 }
@@ -367,7 +367,7 @@ impl Graph {
         let slot = usize::from(location);
         if slot >= MAX_INPUTS { return Err(GpuError::InvalidDescriptor("shader input location limit")); }
         if let Some(index) = self.inputs[slot] {
-            if self.nodes[index].kind != T::KIND {
+            if self.nodes[index].kind != T::KIND || !matches!(self.nodes[index].op, Op::Input(_)) {
                 return Err(GpuError::InvalidDescriptor("shader input location type mismatch"));
             }
             return Ok(Expr { graph: self.id, index, marker: PhantomData });
@@ -375,6 +375,30 @@ impl Graph {
         let expr = self.push(Op::Input(location))?;
         self.inputs[slot] = Some(expr.index);
         Ok(expr)
+    }
+
+    /// Read an unsigned integer vertex attribute and convert explicitly into
+    /// the corresponding float graph value. Integers beyond float32 exact
+    /// precision may round; this is not an integer arithmetic expression.
+    pub fn vertex_uint_input_as_float<T: Value>(&mut self, location: u8) -> Result<Expr<T>, GpuError> {
+        let slot = usize::from(location);
+        if slot >= MAX_INPUTS || T::KIND == ValueKind::Vec3 { return Err(GpuError::InvalidDescriptor("unsigned vertex input requires 1, 2 or 4 components")); }
+        if let Some(index) = self.inputs[slot] {
+            if self.nodes[index].kind != T::KIND || !matches!(self.nodes[index].op, Op::UintInput(_)) {
+                return Err(GpuError::InvalidDescriptor("shader input location type mismatch"));
+            }
+            return Ok(Expr { graph: self.id, index, marker: PhantomData });
+        }
+        let expr = self.push(Op::UintInput(location))?;
+        self.inputs[slot] = Some(expr.index);
+        Ok(expr)
+    }
+
+    fn validate_fragment_inputs(&self) -> Result<(), GpuError> {
+        if self.nodes.iter().any(|node| matches!(node.op, Op::UintInput(_))) {
+            return Err(GpuError::InvalidDescriptor("unsigned vertex input is only available in vertex stage"));
+        }
+        Ok(())
     }
 
     fn bind(&mut self, binding: u8, kind: BindingKind) -> Result<(), GpuError> {
@@ -859,18 +883,21 @@ impl Graph {
     /// Produce two complete fragment shader inputs. Node emission is linear in
     /// the DAG size; shared intermediates are calculated once in either output.
     pub fn fragment(&self, output: Expr<Float4>) -> Result<FragmentShader, GpuError> {
+        self.validate_fragment_inputs()?;
         let stage = StageOutput::Fragment(self.get(output)?);
         Ok(FragmentShader { color_outputs: 1, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
     }
 
     /// Fragment alpha cutout: discard when output alpha is below a typed threshold.
     pub fn fragment_cutout(&self, output: Expr<Float4>, threshold: Expr<Float>) -> Result<FragmentShader, GpuError> {
+        self.validate_fragment_inputs()?;
         let stage = StageOutput::FragmentCutout(self.get(output)?, self.get(threshold)?);
         Ok(FragmentShader { color_outputs: 1, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
     }
 
     /// Compile two independently typed color outputs at locations zero and one.
     pub fn fragment_pair(&self, first: Expr<Float4>, second: Expr<Float4>) -> Result<FragmentShader, GpuError> {
+        self.validate_fragment_inputs()?;
         let stage = StageOutput::FragmentPair(self.get(first)?, self.get(second)?);
         Ok(FragmentShader { color_outputs: 2, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage), inputs: self.interface(), bindings: self.resource_interface() })
     }
@@ -878,6 +905,7 @@ impl Graph {
     /// Compile one to four typed color outputs. Native attachment creation must
     /// accept exactly this number; no output is silently discarded.
     pub fn fragment_colors(&self, colors: &[Expr<Float4>]) -> Result<FragmentShader, GpuError> {
+        self.validate_fragment_inputs()?;
         if !(1..=4).contains(&colors.len()) { return Err(GpuError::InvalidDescriptor("fragment color output count must be 1..4")); }
         let indices: Vec<_> = colors.iter().copied().map(|color| self.get(color)).collect::<Result<_, _>>()?;
         let stage = StageOutput::FragmentColors(&indices);
@@ -886,7 +914,7 @@ impl Graph {
 
     fn interface(&self) -> Vec<InterfaceVariable> {
         self.inputs.iter().enumerate().filter_map(|(location, index)| {
-            index.map(|index| InterfaceVariable { location: location as u8, kind: self.nodes[index].kind })
+            index.map(|index| InterfaceVariable { location: location as u8, kind: self.nodes[index].kind, unsigned_input: matches!(self.nodes[index].op, Op::UintInput(_)) })
         }).collect()
     }
 
@@ -898,7 +926,7 @@ impl Graph {
 
     pub fn varying<T: Value>(&self, location: u8, value: Expr<T>) -> Result<Varying, GpuError> {
         if usize::from(location) >= MAX_INPUTS { return Err(GpuError::InvalidDescriptor("shader varying location limit")); }
-        Ok(Varying { graph: self.id, index: self.get(value)?, variable: InterfaceVariable { location, kind: T::KIND } })
+        Ok(Varying { graph: self.id, index: self.get(value)?, variable: InterfaceVariable { location, kind: T::KIND, unsigned_input: false } })
     }
 
     /// Lower clip-space position and typed vertex outputs. Metal flips clip
@@ -942,7 +970,9 @@ impl Graph {
             for (location, index) in self.inputs.iter().enumerate() {
                 if let Some(index) = index {
                     if output.is_vertex() {
-                        let _ = writeln!(source, "  {} i{} [[attribute({})]];", self.nodes[*index].kind.msl(), location, location);
+                        let node = self.nodes[*index];
+                        let kind = if matches!(node.op, Op::UintInput(_)) { match node.kind { ValueKind::Scalar => "uint", ValueKind::Vec2 => "uint2", ValueKind::Vec4 => "uint4", _ => unreachable!("uint input validated") } } else { node.kind.msl() };
+                        let _ = writeln!(source, "  {kind} i{location} [[attribute({location})]];");
                     } else {
                         let _ = writeln!(source, "  {} i{} [[user(locn{})]];", self.nodes[*index].kind.msl(), location, location);
                     }
@@ -1032,6 +1062,7 @@ impl Graph {
                     if compute { if location == 1 { source.push_str("second[gid]"); } else { source.push_str("source[gid]"); } }
                     else { let _ = write!(source, "input.i{location}"); }
                 }
+                Op::UintInput(location) => { let _ = write!(source, "{}(input.i{location})", node.kind.msl()); }
                 Op::Binary(op, a, b) => { let _ = write!(source, "n{a} {} n{b}", op.symbol()); }
                 Op::Scale(a, b) => { let _ = write!(source, "n{a} * n{b}"); }
                 Op::Dot(a, b) => { let _ = write!(source, "dot(n{a}, n{b})"); }
@@ -1116,6 +1147,7 @@ impl Graph {
     }
 
     fn compute_element_map(&self, output: Expr<Float4>, workgroup_size: u32, source_count: u8) -> Result<ComputeMapShader, GpuError> {
+        self.validate_fragment_inputs()?;
         let output = self.get(output)?;
         if !(1..=128).contains(&workgroup_size)
             || self.inputs[..usize::from(source_count)].iter().any(|input| input.is_none_or(|index| self.nodes[index].kind != ValueKind::Vec4))
@@ -1402,7 +1434,9 @@ impl Graph {
         let has_images = self.bindings.iter().flatten().any(|kind| matches!(kind,
             BindingKind::ColorTexture1d | BindingKind::ColorTexture1dArray | BindingKind::ColorTexture2d | BindingKind::ColorTexture3d | BindingKind::ColorTextureCube | BindingKind::ColorTexture2dArray | BindingKind::ColorTextureCubeArray | BindingKind::DepthTexture2d | BindingKind::Sampler | BindingKind::ComparisonSampler));
         let has_uniform = self.bindings.iter().flatten().any(|kind| matches!(kind, BindingKind::Uniform(_) | BindingKind::UniformMat3 | BindingKind::UniformMat4));
-        let fetch_coordinate_type = if self.nodes.iter().any(|node| matches!(node.op, Op::Fetch2d { .. })) { Some(alloc()) } else { None };
+        let mut uint_lanes = [false; 4];
+        for node in &self.nodes { if matches!(node.op, Op::UintInput(_)) { uint_lanes[node.kind.lanes() - 1] = true; } }
+        let fetch_coordinate_type = if uint_lanes[1] || self.nodes.iter().any(|node| matches!(node.op, Op::Fetch2d { .. })) { Some(alloc()) } else { None };
         let fetch_coordinate3_type = if self.nodes.iter().any(|node| matches!(node.op, Op::Fetch3 { .. })) { Some(alloc()) } else { None };
         if output.is_vertex() || has_uniform || fetch_coordinate_type.is_some() || fetch_coordinate3_type.is_some() {
             inst(&mut globals, 21, &[UINT, 32, 0]);
@@ -1410,6 +1444,12 @@ impl Graph {
         }
         if let Some(coordinate_type) = fetch_coordinate_type { inst(&mut globals, 23, &[coordinate_type, UINT, 2]); }
         if let Some(coordinate_type) = fetch_coordinate3_type { inst(&mut globals, 23, &[coordinate_type, UINT, 3]); }
+        let uint4 = if uint_lanes[3] { let id = alloc(); inst(&mut globals, 23, &[id, UINT, 4]); id } else { 0 };
+        let uint_types = [UINT, fetch_coordinate_type.unwrap_or(0), 0, uint4];
+        let mut uint_pointers = [0; 4];
+        for (lane, used) in uint_lanes.into_iter().enumerate() {
+            if used { uint_pointers[lane] = alloc(); inst(&mut globals, 32, &[uint_pointers[lane], 1, uint_types[lane]]); }
+        }
         if has_images {
             inst(&mut globals, 25, &[image_type, 1, 1, 0, 0, 0, 1, 0]); // color 2D image
             inst(&mut globals, 25, &[depth_image_type, 1, 1, 1, 0, 0, 1, 0]); // depth 2D image
@@ -1559,6 +1599,16 @@ impl Graph {
                     inst(&mut annotations, 71, &[variable, 30, u32::from(location)]);
                     inst(&mut globals, 59, &[node.kind.input_pointer(), variable, 1]);
                     inst(&mut body, 61, &[ty, value, variable]);
+                }
+                Op::UintInput(location) => {
+                    let lane = node.kind.lanes() - 1;
+                    let variable = alloc();
+                    let loaded = alloc();
+                    interface.push(variable);
+                    inst(&mut annotations, 71, &[variable, 30, u32::from(location)]);
+                    inst(&mut globals, 59, &[uint_pointers[lane], variable, 1]);
+                    inst(&mut body, 61, &[uint_types[lane], loaded, variable]);
+                    inst(&mut body, 112, &[ty, value, loaded]); // OpConvertUToF
                 }
                 Op::Binary(op, a, b) => inst(&mut body, op.opcode(), &[ty, value, id(a), id(b)]),
                 Op::Scale(a, b) => inst(&mut body, if node.kind == ValueKind::Scalar { 133 } else { 142 }, &[ty, value, id(a), id(b)]),

@@ -181,3 +181,5 @@ on both native backends. The #185 window/scene integration remains gated.
 `fetch_depth2d` / `fetch_depth2d_dynamic` read scalar depth texels without comparison filtering; the same checked view bounds and dynamic clamp-floor apply as color texel reads. Vulkan extracts the first component of its texel fetch; Metal reads its typed depth texture. Combined stencil formats remain attachment-only.
 
 Additional typed scalar/vector material math: `tan/asin/acos/atan/atan2`, `sinh/cosh/tanh`, `exp/log`, `trunc/round_even`, `distance/face_forward`, `fma`. Graphics and bounded element compute lower through GLSL.std.450 and corresponding MSL functions; domain/precision remain the native math contract.
+
+`vertex_uint_input_as_float<T>` accepts Uint32 / Uint32x2 / Uint32x4 native attributes and explicitly converts them into float graph values (useful for small bone/material indices). Layout validation checks unsigned source type and lane count; no implicit integer-to-float conversion. Above 2^24, float32 may round; general integer math and dynamic indexing of resources are not supplied by this entry.
