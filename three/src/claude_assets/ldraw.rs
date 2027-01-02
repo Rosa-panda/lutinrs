@@ -120,11 +120,19 @@ pub enum LDrawError {
     Unsupported(&'static str),
     Limit,
     /// JS: `Unknown line type "<token>" at line <n>.`
-    UnknownLineType { token: String, line: usize },
+    UnknownLineType {
+        token: String,
+        line: usize,
+    },
     /// JS errors thrown by `parseColorMetaDirective`.
-    Material { reason: &'static str, line: Option<usize> },
+    Material {
+        reason: &'static str,
+        line: Option<usize>,
+    },
     /// A number in line types 1 to 5 is not finite (JS would keep NaN).
-    NonFinite { line: usize },
+    NonFinite {
+        line: usize,
+    },
     /// JS: `Subobject "<name>" could not be loaded.` (name lower-cased, as JS).
     NotFound(String),
     Attribute(AttributeError),
@@ -136,8 +144,13 @@ impl fmt::Display for LDrawError {
             Self::Malformed(m) => write!(f, "LDraw: malformed input: {m}"),
             Self::Unsupported(m) => write!(f, "LDraw: unsupported: {m}"),
             Self::Limit => write!(f, "LDraw: size or count limit exceeded"),
-            Self::UnknownLineType { token, line } => write!(f, "LDraw: unknown line type \"{token}\" at line {line}"),
-            Self::Material { reason, line: Some(l) } => write!(f, "LDraw: {reason} at line {l}"),
+            Self::UnknownLineType { token, line } => {
+                write!(f, "LDraw: unknown line type \"{token}\" at line {line}")
+            }
+            Self::Material {
+                reason,
+                line: Some(l),
+            } => write!(f, "LDraw: {reason} at line {l}"),
             Self::Material { reason, line: None } => write!(f, "LDraw: {reason}"),
             Self::NonFinite { line } => write!(f, "LDraw: non-finite number at line {line}"),
             Self::NotFound(name) => write!(f, "LDraw: subobject \"{name}\" could not be loaded"),
@@ -300,8 +313,17 @@ impl Default for LDrawGroup {
 // ---------------------------------------------------------------- JS helpers
 
 fn is_js_ws(c: char) -> bool {
-    matches!(c, '\u{9}' | '\u{A}' | '\u{B}' | '\u{C}' | '\u{D}' | ' ' | '\u{A0}' | '\u{1680}'
-        | '\u{2000}'..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}')
+    matches!(
+        c,
+        '\u{9}' | '\u{A}' | '\u{B}' | '\u{C}' | '\u{D}' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200A}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202F}'
+                | '\u{205F}'
+                | '\u{3000}'
+                | '\u{FEFF}'
+    )
 }
 fn js_trim(s: &str) -> &str {
     s.trim_matches(is_js_ws)
@@ -324,7 +346,11 @@ fn js_parse_float(s: &str) -> f64 {
         i += 1;
     }
     if t[i..].starts_with("Infinity") {
-        return if negative { f64::NEG_INFINITY } else { f64::INFINITY };
+        return if negative {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        };
     }
     let digits_start = i;
     while i < b.len() && b[i].is_ascii_digit() {
@@ -381,7 +407,9 @@ fn js_parse_int(s: &str) -> Option<f64> {
     let mut value = 0.0f64;
     let mut any = false;
     while i < b.len() {
-        let Some(d) = (b[i] as char).to_digit(radix) else { break };
+        let Some(d) = (b[i] as char).to_digit(radix) else {
+            break;
+        };
         value = value * f64::from(radix) + f64::from(d);
         any = true;
         i += 1;
@@ -394,7 +422,11 @@ fn to_int32(x: f64) -> i32 {
         return 0;
     }
     let m = x.trunc().rem_euclid(4_294_967_296.0);
-    let m = if m >= 2_147_483_648.0 { m - 4_294_967_296.0 } else { m };
+    let m = if m >= 2_147_483_648.0 {
+        m - 4_294_967_296.0
+    } else {
+        m
+    };
     m as i32
 }
 
@@ -406,7 +438,11 @@ fn v_dot(a: V3, b: V3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 fn v_cross(a: V3, b: V3) -> V3 {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 fn v_add(a: V3, b: V3) -> V3 {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
@@ -488,15 +524,28 @@ fn decompose(te: &[f64; 16]) -> (V3, [f64; 4], V3) {
 }
 
 fn srgb_to_linear(c: f64) -> f64 {
-    if c < 0.04045 { c * 0.0773993808 } else { (c * 0.9478672986 + 0.0521327014).powf(2.4) }
+    if c < 0.04045 {
+        c * 0.0773993808
+    } else {
+        (c * 0.9478672986 + 0.0521327014).powf(2.4)
+    }
 }
 /// `Color.setStyle(style, SRGBColorSpace)` for the hex forms the loader can
 /// reach; anything else leaves the colour unchanged with a warning, as JS.
 fn set_style(style: &str, current: V3, warnings: &mut Vec<String>) -> V3 {
-    if let Some(hex) = style.strip_prefix('#').filter(|h| !h.is_empty() && h.bytes().all(|c| c.is_ascii_hexdigit())) {
+    if let Some(hex) = style
+        .strip_prefix('#')
+        .filter(|h| !h.is_empty() && h.bytes().all(|c| c.is_ascii_hexdigit()))
+    {
         let digit = |i: usize| f64::from((hex.as_bytes()[i] as char).to_digit(16).unwrap_or(0));
         match hex.len() {
-            3 => return [srgb_to_linear(digit(0) / 15.0), srgb_to_linear(digit(1) / 15.0), srgb_to_linear(digit(2) / 15.0)],
+            3 => {
+                return [
+                    srgb_to_linear(digit(0) / 15.0),
+                    srgb_to_linear(digit(1) / 15.0),
+                    srgb_to_linear(digit(2) / 15.0),
+                ]
+            }
             6 => {
                 let v = u32::from_str_radix(hex, 16).unwrap_or(0);
                 let c = |s: u32| srgb_to_linear(f64::from((v >> s) & 255) / 255.0);
@@ -547,7 +596,13 @@ pub struct LineParser<'a> {
 }
 impl<'a> LineParser<'a> {
     pub fn new(line: &'a str, line_number: Option<usize>) -> Self {
-        Self { line, line_length: line.len(), current_char_index: 0, current_char: b' ', line_number }
+        Self {
+            line,
+            line_length: line.len(),
+            current_char_index: 0,
+            current_char: b' ',
+            line_number,
+        }
     }
     /// Last byte examined (`currentChar`).
     pub fn current_char(&self) -> u8 {
@@ -595,7 +650,8 @@ impl<'a> LineParser<'a> {
         self.current_char_index = self.line_length;
     }
     pub fn get_line_number_string(&self) -> String {
-        self.line_number.map_or_else(String::new, |n| format!(" at line {n}"))
+        self.line_number
+            .map_or_else(String::new, |n| format!(" at line {n}"))
     }
 }
 
@@ -722,7 +778,10 @@ impl MaterialStore {
         };
         let color = set_style(&fill_color, [1.0; 3], &mut self.warnings);
         let emissive = if luminance != 0.0 {
-            v_scale(set_style(&fill_color, [0.0; 3], &mut self.warnings), luminance)
+            v_scale(
+                set_style(&fill_color, [0.0; 3], &mut self.warnings),
+                luminance,
+            )
         } else {
             [0.0; 3]
         };
@@ -789,7 +848,12 @@ impl Default for LDrawLoader {
 }
 impl LDrawLoader {
     pub fn new() -> Self {
-        Self { store: MaterialStore::default(), file_map: BTreeMap::new(), smooth_normals: true, parts_library_path: String::new() }
+        Self {
+            store: MaterialStore::default(),
+            file_map: BTreeMap::new(),
+            smooth_normals: true,
+            parts_library_path: String::new(),
+        }
     }
     /// `missingColorMaterial` with its edge and conditional-edge records.
     pub fn missing_color_material() -> LDrawMaterial {
@@ -844,7 +908,10 @@ impl LDrawLoader {
         self
     }
     /// `setMaterials`: clears the library, then adds in order.
-    pub fn set_materials(&mut self, materials: Vec<LDrawMaterial>) -> Result<&mut Self, LDrawError> {
+    pub fn set_materials(
+        &mut self,
+        materials: Vec<LDrawMaterial>,
+    ) -> Result<&mut Self, LDrawError> {
         self.clear_materials();
         self.add_materials(materials)
     }
@@ -852,7 +919,10 @@ impl LDrawLoader {
         self.store = MaterialStore::default();
         self
     }
-    pub fn add_materials(&mut self, materials: Vec<LDrawMaterial>) -> Result<&mut Self, LDrawError> {
+    pub fn add_materials(
+        &mut self,
+        materials: Vec<LDrawMaterial>,
+    ) -> Result<&mut Self, LDrawError> {
         for m in materials {
             self.add_material(m)?;
         }
@@ -887,14 +957,20 @@ impl LDrawLoader {
     }
     /// `parseColorMetaDirective` on a directive without the `0 !COLOUR`
     /// prefix; the material is also added to the library (first code wins).
-    pub fn parse_color_meta_directive(&mut self, directive: &str) -> Result<LDrawMaterial, LDrawError> {
+    pub fn parse_color_meta_directive(
+        &mut self,
+        directive: &str,
+    ) -> Result<LDrawMaterial, LDrawError> {
         let mut lp = LineParser::new(directive, None);
         let idx = self.store.parse_color_meta_directive(&mut lp)?;
         Ok(self.store.arena[idx].clone())
     }
     /// `getMaterial` (`0x2RRGGBB` direct colours are created on demand).
     pub fn get_material(&mut self, color_code: &str) -> Result<Option<LDrawMaterial>, LDrawError> {
-        Ok(self.store.get_material(color_code)?.map(|i| self.store.arena[i].clone()))
+        Ok(self
+            .store
+            .get_material(color_code)?
+            .map(|i| self.store.arena[i].clone()))
     }
     pub fn get_main_material(&mut self) -> Result<Option<LDrawMaterial>, LDrawError> {
         self.get_material(MAIN_COLOUR_CODE)
@@ -904,7 +980,11 @@ impl LDrawLoader {
     }
     /// `loader.materials` in insertion order.
     pub fn materials(&self) -> Vec<&LDrawMaterial> {
-        self.store.order.iter().map(|&i| &self.store.arena[i]).collect()
+        self.store
+            .order
+            .iter()
+            .map(|&i| &self.store.arena[i])
+            .collect()
     }
     /// Library names tried by `fetchData` for a referenced sub-file, in order,
     /// each prefixed with the parts library path (duplicates kept).
@@ -953,7 +1033,11 @@ impl LDrawLoader {
     /// the library and computes building steps. `resolver` receives each
     /// candidate path of [`candidate_paths`](Self::candidate_paths) for
     /// sub-files that are not embedded in the text.
-    pub fn parse(&self, text: &str, resolver: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<LDrawGroup, LDrawError> {
+    pub fn parse(
+        &self,
+        text: &str,
+        resolver: &dyn Fn(&str) -> Option<Vec<u8>>,
+    ) -> Result<LDrawGroup, LDrawError> {
         let mut store = self.store.clone();
         store.warnings.clear();
         let mut session = Session {
@@ -970,7 +1054,13 @@ impl LDrawLoader {
         let info = session.parse_text(text, None, 0)?;
         // parseModel: the cached-part shortcut needs a file name; none here.
         let mut group = session.process_into_mesh(info, 0)?;
-        session.apply_materials_to_mesh(&mut group, MAIN_COLOUR_CODE, &Hierarchy::Library, true, 0)?;
+        session.apply_materials_to_mesh(
+            &mut group,
+            MAIN_COLOUR_CODE,
+            &Hierarchy::Library,
+            true,
+            0,
+        )?;
         let mut step = 0;
         compute_building_steps(&mut group, &mut step, 0)?;
         group.user_data.num_building_steps = Some(step + 1);
@@ -981,7 +1071,11 @@ impl LDrawLoader {
     }
 }
 
-fn compute_building_steps(g: &mut LDrawGroup, step: &mut usize, depth: usize) -> Result<(), LDrawError> {
+fn compute_building_steps(
+    g: &mut LDrawGroup,
+    step: &mut usize,
+    depth: usize,
+) -> Result<(), LDrawError> {
     if depth > MAX_GROUP_DEPTH {
         return Err(LDrawError::Limit);
     }
@@ -1005,9 +1099,14 @@ fn group_scalars(g: &LDrawGroup, depth: usize) -> Result<usize, LDrawError> {
     for c in &g.children {
         let add = match c {
             LDrawObject::Group(cg) => group_scalars(cg, depth + 1)?,
-            LDrawObject::Mesh(p) | LDrawObject::LineSegments(p) | LDrawObject::ConditionalLineSegments(p) => {
-                p.geometry.attributes.values().map(|a| a.count().saturating_mul(a.item_size())).sum()
-            }
+            LDrawObject::Mesh(p)
+            | LDrawObject::LineSegments(p)
+            | LDrawObject::ConditionalLineSegments(p) => p
+                .geometry
+                .attributes
+                .values()
+                .map(|a| a.count().saturating_mul(a.item_size()))
+                .sum(),
         };
         n = n.saturating_add(add);
     }
@@ -1102,11 +1201,19 @@ impl Session<'_> {
         push_warning(&mut self.store.warnings, w);
     }
     fn count_elements(&mut self, n: usize) -> Result<(), LDrawError> {
-        self.elements = self.elements.checked_add(n).filter(|&e| e <= MAX_ELEMENTS).ok_or(LDrawError::Limit)?;
+        self.elements = self
+            .elements
+            .checked_add(n)
+            .filter(|&e| e <= MAX_ELEMENTS)
+            .ok_or(LDrawError::Limit)?;
         Ok(())
     }
     fn count_output(&mut self, n: usize) -> Result<(), LDrawError> {
-        self.output_scalars = self.output_scalars.checked_add(n).filter(|&e| e <= MAX_OUTPUT_SCALARS).ok_or(LDrawError::Limit)?;
+        self.output_scalars = self
+            .output_scalars
+            .checked_add(n)
+            .filter(|&e| e <= MAX_OUTPUT_SCALARS)
+            .ok_or(LDrawError::Limit)?;
         Ok(())
     }
     fn missing_material(&mut self) -> Result<usize, LDrawError> {
@@ -1125,7 +1232,11 @@ impl Session<'_> {
                 if bytes.len() > MAX_TEXT_BYTES {
                     return Err(LDrawError::Limit);
                 }
-                self.fetched_bytes = self.fetched_bytes.checked_add(bytes.len()).filter(|&n| n <= MAX_TOTAL_BYTES).ok_or(LDrawError::Limit)?;
+                self.fetched_bytes = self
+                    .fetched_bytes
+                    .checked_add(bytes.len())
+                    .filter(|&n| n <= MAX_TOTAL_BYTES)
+                    .ok_or(LDrawError::Limit)?;
                 return Ok(decode_text(&bytes));
             }
         }
@@ -1136,7 +1247,9 @@ impl Session<'_> {
     fn ensure_data_loaded(&mut self, file_name: &str) -> Result<(), LDrawError> {
         let key = lower(file_name);
         if !self.parsed.contains_key(&key) {
-            let result = self.fetch_data(file_name).and_then(|text| self.parse_text(&text, Some(file_name), 0));
+            let result = self
+                .fetch_data(file_name)
+                .and_then(|text| self.parse_text(&text, Some(file_name), 0));
             if result.as_ref().err() == Some(&LDrawError::Limit) {
                 return Err(LDrawError::Limit);
             }
@@ -1180,7 +1293,9 @@ impl Session<'_> {
             materials: Rc::clone(&o.materials),
             file_name: o.file_name.clone(),
         };
-        self.count_elements(result.faces.len() + result.conditional_segments.len() + result.line_segments.len())?;
+        self.count_elements(
+            result.faces.len() + result.conditional_segments.len() + result.line_segments.len(),
+        )?;
         Ok(result)
     }
 
@@ -1192,7 +1307,12 @@ impl Session<'_> {
     }
 
     /// `LDrawParsedCache.parse`.
-    fn parse_text(&mut self, text: &str, file_name: Option<&str>, depth: usize) -> Result<ParsedInfo, LDrawError> {
+    fn parse_text(
+        &mut self,
+        text: &str,
+        file_name: Option<&str>,
+        depth: usize,
+    ) -> Result<ParsedInfo, LDrawError> {
         if depth > MAX_DEPTH || text.len() > MAX_TEXT_BYTES {
             return Err(LDrawError::Limit);
         }
@@ -1230,7 +1350,10 @@ impl Session<'_> {
             }
             if parsing_embedded_files {
                 if let Some(rest) = line.strip_prefix("0 FILE ") {
-                    let (name, body) = (std::mem::take(&mut current_embedded_file_name), std::mem::take(&mut current_embedded_text));
+                    let (name, body) = (
+                        std::mem::take(&mut current_embedded_file_name),
+                        std::mem::take(&mut current_embedded_text),
+                    );
                     self.set_data(&name, &body, depth)?;
                     current_embedded_file_name = rest.to_string();
                 } else {
@@ -1248,9 +1371,15 @@ impl Session<'_> {
             let line_type = lp.get_token();
             let num = |lp: &mut LineParser<'_>| -> Result<f64, LDrawError> {
                 let v = js_parse_float(lp.get_token());
-                if v.is_finite() { Ok(v) } else { Err(LDrawError::NonFinite { line: line_number }) }
+                if v.is_finite() {
+                    Ok(v)
+                } else {
+                    Err(LDrawError::NonFinite { line: line_number })
+                }
             };
-            let vec3 = |lp: &mut LineParser<'_>| -> Result<V3, LDrawError> { Ok([num(lp)?, num(lp)?, num(lp)?]) };
+            let vec3 = |lp: &mut LineParser<'_>| -> Result<V3, LDrawError> {
+                Ok([num(lp)?, num(lp)?, num(lp)?])
+            };
             match line_type {
                 "0" => {
                     let meta = lp.get_token();
@@ -1259,7 +1388,8 @@ impl Session<'_> {
                         "!LDRAW_ORG" => ldraw_type = lp.get_token().to_string(),
                         "!COLOUR" => {
                             let idx = self.store.parse_color_meta_directive(&mut lp)?;
-                            materials.insert(code_key(&self.store.arena[idx].code).to_string(), idx);
+                            materials
+                                .insert(code_key(&self.store.arena[idx].code).to_string(), idx);
                         }
                         "!CATEGORY" => category = Some(lp.get_token().to_string()),
                         "!KEYWORDS" => {
@@ -1288,7 +1418,9 @@ impl Session<'_> {
                                     "CW" | "CCW" => bfc_ccw = token == "CCW",
                                     "INVERTNEXT" => bfc_inverted = true,
                                     "CLIP" | "NOCLIP" => bfc_cull = token == "CLIP",
-                                    _ => self.warn(format!("THREE.LDrawLoader: BFC directive \"{token}\" is unknown.")),
+                                    _ => self.warn(format!(
+                                        "THREE.LDrawLoader: BFC directive \"{token}\" is unknown."
+                                    )),
                                 }
                             }
                         }
@@ -1308,9 +1440,17 @@ impl Session<'_> {
                         *v = num(&mut lp)?;
                     }
                     // Matrix4.set(m0,m1,m2,posX, m3,m4,m5,posY, m6,m7,m8,posZ, 0,0,0,1)
-                    let matrix = [m[0], m[3], m[6], 0.0, m[1], m[4], m[7], 0.0, m[2], m[5], m[8], 0.0, pos_x, pos_y, pos_z, 1.0];
+                    let matrix = [
+                        m[0], m[3], m[6], 0.0, m[1], m[4], m[7], 0.0, m[2], m[5], m[8], 0.0, pos_x,
+                        pos_y, pos_z, 1.0,
+                    ];
                     let mut file_name = js_trim(lp.get_remaining_string()).replace('\\', "/");
-                    if let Some(mapped) = self.loader.file_map.get(&file_name).filter(|m| !m.is_empty()) {
+                    if let Some(mapped) = self
+                        .loader
+                        .file_map
+                        .get(&file_name)
+                        .filter(|m| !m.is_empty())
+                    {
                         file_name = mapped.clone();
                     } else if file_name.starts_with("s/") {
                         file_name = format!("parts/{file_name}");
@@ -1335,7 +1475,12 @@ impl Session<'_> {
                     let v0 = vec3(&mut lp)?;
                     let v1 = vec3(&mut lp)?;
                     self.count_elements(1)?;
-                    line_segments.push(Segment { material, color_code, vertices: [v0, v1], control_points: [[0.0; 3]; 2] });
+                    line_segments.push(Segment {
+                        material,
+                        color_code,
+                        vertices: [v0, v1],
+                        control_points: [[0.0; 3]; 2],
+                    });
                 }
                 "5" => {
                     let color_code = lp.get_token().to_string();
@@ -1345,7 +1490,12 @@ impl Session<'_> {
                     let c0 = vec3(&mut lp)?;
                     let c1 = vec3(&mut lp)?;
                     self.count_elements(1)?;
-                    conditional_segments.push(Segment { material, color_code, vertices: [v0, v1], control_points: [c0, c1] });
+                    conditional_segments.push(Segment {
+                        material,
+                        color_code,
+                        vertices: [v0, v1],
+                        control_points: [c0, c1],
+                    });
                 }
                 "3" | "4" => {
                     let quad = line_type == "4";
@@ -1375,7 +1525,12 @@ impl Session<'_> {
                     };
                     total_faces = total_faces.checked_add(add).ok_or(LDrawError::Limit)?;
                 }
-                _ => return Err(LDrawError::UnknownLineType { token: line_type.to_string(), line: line_number }),
+                _ => {
+                    return Err(LDrawError::UnknownLineType {
+                        token: line_type.to_string(),
+                        line: line_number,
+                    })
+                }
             }
         }
         if parsing_embedded_files {
@@ -1424,16 +1579,26 @@ impl Session<'_> {
     }
 
     /// `LDrawPartsGeometryCache.processIntoMesh`.
-    fn process_into_mesh(&mut self, mut info: ParsedInfo, depth: usize) -> Result<LDrawGroup, LDrawError> {
+    fn process_into_mesh(
+        &mut self,
+        mut info: ParsedInfo,
+        depth: usize,
+    ) -> Result<LDrawGroup, LDrawError> {
         let mut face_materials = BTreeSet::new();
         // r188 seeds faceMaterials with `for (i = 0, l = info.faces; i < l; ...)`,
         // which compares against the array itself and never runs.
-        let mut group = self.process_info_subobjects(&mut info, None, &mut face_materials, depth)?;
+        let mut group =
+            self.process_info_subobjects(&mut info, None, &mut face_materials, depth)?;
         let mut arena = NormalArena::default();
         if self.loader.smooth_normals {
             let check_sub_segments = face_materials.len() > 1;
             generate_face_normals(&mut info.faces);
-            smooth_normals(&mut info.faces, &info.line_segments, check_sub_segments, &mut arena);
+            smooth_normals(
+                &mut info.faces,
+                &info.line_segments,
+                check_sub_segments,
+                &mut arena,
+            );
         }
         if !info.faces.is_empty() {
             let p = self.create_faces(&mut info.faces, info.total_faces, &arena)?;
@@ -1484,7 +1649,12 @@ impl Session<'_> {
                 }
             } else {
                 let mut sub_info = self.get_data_clone(&sub.file_name)?;
-                let g = self.process_info_subobjects(&mut sub_info, Some(sub), face_materials, depth + 1)?;
+                let g = self.process_info_subobjects(
+                    &mut sub_info,
+                    Some(sub),
+                    face_materials,
+                    depth + 1,
+                )?;
                 loaded.push(Loaded::Info(Box::new(sub_info), g));
             }
         }
@@ -1519,7 +1689,11 @@ impl Session<'_> {
                     let matrix = &sub.matrix;
                     let matrix_scale_inverted = determinant(matrix) < 0.0;
                     let color_code = sub.color_code.as_str();
-                    let line_color_code = if color_code == MAIN_COLOUR_CODE { MAIN_EDGE_COLOUR_CODE } else { color_code };
+                    let line_color_code = if color_code == MAIN_COLOUR_CODE {
+                        MAIN_EDGE_COLOUR_CODE
+                    } else {
+                        color_code
+                    };
                     for mut ls in sub_info.line_segments.drain(..) {
                         ls.vertices[0] = apply_matrix4(ls.vertices[0], matrix);
                         ls.vertices[1] = apply_matrix4(ls.vertices[1], matrix);
@@ -1527,7 +1701,12 @@ impl Session<'_> {
                             ls.color_code = line_color_code.to_string();
                         }
                         if ls.material.is_none() {
-                            ls.material = get_material_from_code(&ls.color_code, &ls.color_code, &info.materials, true);
+                            ls.material = get_material_from_code(
+                                &ls.color_code,
+                                &ls.color_code,
+                                &info.materials,
+                                true,
+                            );
                         }
                         info.line_segments.push(ls);
                     }
@@ -1540,7 +1719,12 @@ impl Session<'_> {
                             os.color_code = line_color_code.to_string();
                         }
                         if os.material.is_none() {
-                            os.material = get_material_from_code(&os.color_code, &os.color_code, &info.materials, true);
+                            os.material = get_material_from_code(
+                                &os.color_code,
+                                &os.color_code,
+                                &info.materials,
+                                true,
+                            );
                         }
                         info.conditional_segments.push(os);
                     }
@@ -1552,7 +1736,12 @@ impl Session<'_> {
                             tri.color_code = color_code.to_string();
                         }
                         if tri.material.is_none() {
-                            tri.material = get_material_from_code(&tri.color_code, color_code, &info.materials, false);
+                            tri.material = get_material_from_code(
+                                &tri.color_code,
+                                color_code,
+                                &info.materials,
+                                false,
+                            );
                         }
                         face_materials.insert(tri.color_code.clone());
                         if matrix_scale_inverted != sub.inverted {
@@ -1560,7 +1749,10 @@ impl Session<'_> {
                         }
                         info.faces.push(tri);
                     }
-                    info.total_faces = info.total_faces.checked_add(sub_info.total_faces).ok_or(LDrawError::Limit)?;
+                    info.total_faces = info
+                        .total_faces
+                        .checked_add(sub_info.total_faces)
+                        .ok_or(LDrawError::Limit)?;
                 }
             }
         }
@@ -1593,7 +1785,13 @@ impl Session<'_> {
         for child in &mut group.children {
             let (kind, prim) = match child {
                 LDrawObject::Group(g) => {
-                    self.apply_materials_to_mesh(g, parent_color_code, hierarchy, final_pass, depth + 1)?;
+                    self.apply_materials_to_mesh(
+                        g,
+                        parent_color_code,
+                        hierarchy,
+                        final_pass,
+                        depth + 1,
+                    )?;
                     continue;
                 }
                 LDrawObject::Mesh(p) => (PrimitiveKind::Mesh, p),
@@ -1603,7 +1801,13 @@ impl Session<'_> {
             for slot in &mut prim.materials {
                 if let LDrawMaterialSlot::Pending(code) = slot {
                     let code = std::mem::take(code);
-                    *slot = self.material_for_slot(kind, code, parent_color_code, hierarchy, final_pass)?;
+                    *slot = self.material_for_slot(
+                        kind,
+                        code,
+                        parent_color_code,
+                        hierarchy,
+                        final_pass,
+                    )?;
                 }
             }
         }
@@ -1620,11 +1824,15 @@ impl Session<'_> {
         final_pass: bool,
     ) -> Result<LDrawMaterialSlot, LDrawError> {
         let parent_is_passthrough = parent_color_code == MAIN_COLOUR_CODE;
-        if parent_is_passthrough && self.hierarchy_get(hierarchy, &color_code).is_none() && !final_pass {
+        if parent_is_passthrough
+            && self.hierarchy_get(hierarchy, &color_code).is_none()
+            && !final_pass
+        {
             return Ok(LDrawMaterialSlot::Pending(color_code));
         }
         let for_edge = kind != PrimitiveKind::Mesh;
-        let is_passthrough = (!for_edge && color_code == MAIN_COLOUR_CODE) || (for_edge && color_code == MAIN_EDGE_COLOUR_CODE);
+        let is_passthrough = (!for_edge && color_code == MAIN_COLOUR_CODE)
+            || (for_edge && color_code == MAIN_EDGE_COLOUR_CODE);
         if is_passthrough {
             color_code = parent_color_code.to_string();
         }
@@ -1634,7 +1842,9 @@ impl Session<'_> {
             match self.store.get_material(&color_code)? {
                 Some(m) => m,
                 None => {
-                    self.warn(format!("LDrawLoader: Material properties for code {color_code} not available."));
+                    self.warn(format!(
+                        "LDrawLoader: Material properties for code {color_code} not available."
+                    ));
                     self.missing_material()?
                 }
             }
@@ -1649,9 +1859,17 @@ impl Session<'_> {
     }
 
     /// `createObject(loader, faces, 3, false, totalFaces)`.
-    fn create_faces(&mut self, elements: &mut [Face], total_elements: usize, arena: &NormalArena) -> Result<LDrawPrimitive, LDrawError> {
+    fn create_faces(
+        &mut self,
+        elements: &mut [Face],
+        total_elements: usize,
+        arena: &NormalArena,
+    ) -> Result<LDrawPrimitive, LDrawError> {
         elements.sort_by(|a, b| a.color_code.cmp(&b.color_code));
-        let n = total_elements.checked_mul(9).filter(|&n| n <= MAX_SCALARS).ok_or(LDrawError::Limit)?;
+        let n = total_elements
+            .checked_mul(9)
+            .filter(|&n| n <= MAX_SCALARS)
+            .ok_or(LDrawError::Limit)?;
         self.count_output(n.saturating_mul(2))?;
         let mut positions = vec![0.0f32; n];
         let mut normals = vec![0.0f32; n];
@@ -1660,21 +1878,26 @@ impl Session<'_> {
         let mut prev_material: Option<&str> = None;
         let (mut index0, mut num_group_verts, mut offset) = (0usize, 0usize, 0usize);
         for elem in elements.iter() {
-            let (vertices, elem_normals, count): ([V3; 6], [Option<usize>; 6], usize) = if elem.vertices.len() == 4 {
-                let v = &elem.vertices;
-                let m = &elem.normals;
-                let nm = |i: usize| m.get(i).copied().flatten();
-                ([v[0], v[1], v[2], v[0], v[2], v[3]], [nm(0), nm(1), nm(2), nm(0), nm(2), nm(3)], 6)
-            } else {
-                let mut vs = [[0.0; 3]; 6];
-                let mut ns = [None; 6];
-                let c = elem.vertices.len().min(6);
-                vs[..c].copy_from_slice(&elem.vertices[..c]);
-                for (k, slot) in ns.iter_mut().enumerate().take(c) {
-                    *slot = elem.normals.get(k).copied().flatten();
-                }
-                (vs, ns, c)
-            };
+            let (vertices, elem_normals, count): ([V3; 6], [Option<usize>; 6], usize) =
+                if elem.vertices.len() == 4 {
+                    let v = &elem.vertices;
+                    let m = &elem.normals;
+                    let nm = |i: usize| m.get(i).copied().flatten();
+                    (
+                        [v[0], v[1], v[2], v[0], v[2], v[3]],
+                        [nm(0), nm(1), nm(2), nm(0), nm(2), nm(3)],
+                        6,
+                    )
+                } else {
+                    let mut vs = [[0.0; 3]; 6];
+                    let mut ns = [None; 6];
+                    let c = elem.vertices.len().min(6);
+                    vs[..c].copy_from_slice(&elem.vertices[..c]);
+                    for (k, slot) in ns.iter_mut().enumerate().take(c) {
+                        *slot = elem.normals.get(k).copied().flatten();
+                    }
+                    (vs, ns, c)
+                };
             if count < 3 {
                 return Err(LDrawError::Malformed("face with fewer than three vertices"));
             }
@@ -1687,13 +1910,17 @@ impl Session<'_> {
                 }
             }
             let face_normal = elem.face_normal.unwrap_or_else(|| {
-                v_normalize(v_cross(v_sub(vertices[1], vertices[0]), v_sub(vertices[2], vertices[1])))
+                v_normalize(v_cross(
+                    v_sub(vertices[1], vertices[0]),
+                    v_sub(vertices[2], vertices[1]),
+                ))
             });
             for s in 0..side_count {
                 let sign = if s == 0 { 1.0 } else { -1.0 };
                 for j in 0..count {
                     let idx = if s == 0 { j } else { count - 1 - j };
-                    let n = elem_normals[idx].map_or(face_normal, |w| arena.norms[arena.wrappers[w]]);
+                    let n =
+                        elem_normals[idx].map_or(face_normal, |w| arena.norms[arena.wrappers[w]]);
                     write3(&mut normals, offset + (s * count + j) * 3, v_scale(n, sign));
                 }
             }
@@ -1719,13 +1946,24 @@ impl Session<'_> {
         geometry.set_attribute("position", BufferAttribute::new(positions, 3, false)?)?;
         geometry.set_attribute("normal", BufferAttribute::new(normals, 3, false)?)?;
         geometry.validate()?;
-        Ok(LDrawPrimitive { geometry, materials })
+        Ok(LDrawPrimitive {
+            geometry,
+            materials,
+        })
     }
 
     /// `createObject(loader, segments, 2, isConditionalSegments)`.
-    fn create_segments(&mut self, elements: &mut [Segment], conditional: bool) -> Result<LDrawPrimitive, LDrawError> {
+    fn create_segments(
+        &mut self,
+        elements: &mut [Segment],
+        conditional: bool,
+    ) -> Result<LDrawPrimitive, LDrawError> {
         elements.sort_by(|a, b| a.color_code.cmp(&b.color_code));
-        let n = elements.len().checked_mul(6).filter(|&n| n <= MAX_SCALARS).ok_or(LDrawError::Limit)?;
+        let n = elements
+            .len()
+            .checked_mul(6)
+            .filter(|&n| n <= MAX_SCALARS)
+            .ok_or(LDrawError::Limit)?;
         self.count_output(n.saturating_mul(if conditional { 4 } else { 1 }))?;
         let mut positions = vec![0.0f32; n];
         let mut materials = Vec::new();
@@ -1777,7 +2015,10 @@ impl Session<'_> {
             geometry.set_attribute("direction", BufferAttribute::new(direction, 3, false)?)?;
         }
         geometry.validate()?;
-        Ok(LDrawPrimitive { geometry, materials })
+        Ok(LDrawPrimitive {
+            geometry,
+            materials,
+        })
     }
 }
 
@@ -1789,9 +2030,19 @@ fn write3(buf: &mut [f32], index: usize, v: V3) {
 }
 
 /// Module-level `getMaterialFromCode`.
-fn get_material_from_code(color_code: &str, parent_color_code: &str, hierarchy: &BTreeMap<String, usize>, for_edge: bool) -> Option<usize> {
-    let is_passthrough = (!for_edge && color_code == MAIN_COLOUR_CODE) || (for_edge && color_code == MAIN_EDGE_COLOUR_CODE);
-    let code = if is_passthrough { parent_color_code } else { color_code };
+fn get_material_from_code(
+    color_code: &str,
+    parent_color_code: &str,
+    hierarchy: &BTreeMap<String, usize>,
+    for_edge: bool,
+) -> Option<usize> {
+    let is_passthrough = (!for_edge && color_code == MAIN_COLOUR_CODE)
+        || (for_edge && color_code == MAIN_EDGE_COLOUR_CODE);
+    let code = if is_passthrough {
+        parent_color_code
+    } else {
+        color_code
+    };
     hierarchy.get(code).copied()
 }
 
@@ -1841,10 +2092,19 @@ impl OrderedHalfEdges {
 }
 
 /// `smoothNormals(faces, lineSegments, checkSubSegments)`.
-fn smooth_normals(faces: &mut [Face], line_segments: &[Segment], check_sub_segments: bool, arena: &mut NormalArena) {
+fn smooth_normals(
+    faces: &mut [Face],
+    line_segments: &[Segment],
+    check_sub_segments: bool,
+    arena: &mut NormalArena,
+) {
     let hash_multiplier = (1.0 + 1e-10) * 1e2;
     let hash_vertex = |v: V3| -> VertexHash {
-        (to_int32(v[0] * hash_multiplier), to_int32(v[1] * hash_multiplier), to_int32(v[2] * hash_multiplier))
+        (
+            to_int32(v[0] * hash_multiplier),
+            to_int32(v[1] * hash_multiplier),
+            to_int32(v[2] * hash_multiplier),
+        )
     };
     let hash_edge = |a: V3, b: V3| -> EdgeHash { (hash_vertex(a), hash_vertex(b)) };
     // toNormalizedRay -> (origin, direction)
@@ -1873,7 +2133,10 @@ fn smooth_normals(faces: &mut [Face], line_segments: &[Segment], check_sub_segme
             if !hard_edge_rays.contains_key(&rh1) {
                 let (o2, d2) = to_normalized_ray(v1, v0);
                 let rh2 = hash_edge(o2, d2);
-                ray_infos.push(RayInfo { direction: d2, distances: Vec::new() });
+                ray_infos.push(RayInfo {
+                    direction: d2,
+                    distances: Vec::new(),
+                });
                 let idx = ray_infos.len() - 1;
                 hard_edge_rays.insert(rh1, idx);
                 hard_edge_rays.insert(rh2, idx);
@@ -1911,7 +2174,12 @@ fn smooth_normals(faces: &mut [Face], line_segments: &[Segment], check_sub_segme
                     if d0 > d1 {
                         std::mem::swap(&mut d0, &mut d1);
                     }
-                    let found = info.distances.as_chunks::<2>().0.iter().any(|p| d0 >= p[0] && d1 <= p[1]);
+                    let found = info
+                        .distances
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .any(|p| d0 >= p[0] && d1 <= p[1]);
                     if found {
                         continue;
                     }
@@ -1927,7 +2195,12 @@ fn smooth_normals(faces: &mut [Face], line_segments: &[Segment], check_sub_segme
         arena.wrappers.len() - 1
     };
     // Share `index` of `tri` with `other_slot` of `other`.
-    let share = |faces: &mut [Face], arena: &mut NormalArena, tri: usize, slot: usize, other: usize, other_slot: usize| {
+    let share = |faces: &mut [Face],
+                 arena: &mut NormalArena,
+                 tri: usize,
+                 slot: usize,
+                 other: usize,
+                 other_slot: usize| {
         let a = faces[tri].normals[slot];
         let b = faces[other].normals[other_slot];
         if let (Some(a), Some(b)) = (a, b) {
@@ -1975,7 +2248,9 @@ fn smooth_normals(faces: &mut [Face], line_segments: &[Segment], check_sub_segme
                 let hash = hash_edge(v0, v1);
                 half_edge_list.delete(&hash);
                 let reverse_hash = hash_edge(v1, v0);
-                let Some(other_info) = half_edge_list.get(&reverse_hash) else { continue };
+                let Some(other_info) = half_edge_list.get(&reverse_hash) else {
+                    continue;
+                };
                 let other_tri = other_info.tri;
                 let other_index = other_info.index;
                 let other_vert_count = faces[other_tri].normals.len();

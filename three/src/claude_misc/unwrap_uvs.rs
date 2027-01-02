@@ -170,7 +170,9 @@ impl UnwrapMesh {
         Self {
             name: String::new(),
             geometry,
-            matrix_world: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+            matrix_world: [
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ],
             morph_target_influences: None,
             kind: UnwrapMeshKind::Mesh,
         }
@@ -327,7 +329,11 @@ fn dot(a: V, b: V) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 fn cross(a: V, b: V) -> V {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 fn length(a: V) -> f64 {
     dot(a, a).sqrt()
@@ -385,7 +391,10 @@ struct Bounds {
 }
 /// `getBounds(points)`: `Box2.expandByPoint` with `Math.min` / `Math.max`.
 fn get_bounds<'a>(points: impl IntoIterator<Item = &'a U>) -> Bounds {
-    let mut b = Bounds { min: [f64::INFINITY; 2], max: [f64::NEG_INFINITY; 2] };
+    let mut b = Bounds {
+        min: [f64::INFINITY; 2],
+        max: [f64::NEG_INFINITY; 2],
+    };
     for p in points {
         b.min = [jmin(b.min[0], p[0]), jmin(b.min[1], p[1])];
         b.max = [jmax(b.max[0], p[0]), jmax(b.max[1], p[1])];
@@ -395,11 +404,25 @@ fn get_bounds<'a>(points: impl IntoIterator<Item = &'a U>) -> Bounds {
 
 // ------------------------------------------------------------ readMesh
 
-fn get_vertex_position(g: &BufferGeometryData, influences: Option<&[f64]>, index: usize) -> Result<V, UnwrapUVsError> {
-    let position = g.get_attribute("position").ok_or(UnwrapUVsError::Malformed("missing position"))?;
-    let read = |a: &crate::AttributeData, i: usize| -> Result<V, AttributeError> { Ok([a.get_component(i, 0)?, a.get_component(i, 1)?, a.get_component(i, 2)?]) };
+fn get_vertex_position(
+    g: &BufferGeometryData,
+    influences: Option<&[f64]>,
+    index: usize,
+) -> Result<V, UnwrapUVsError> {
+    let position = g
+        .get_attribute("position")
+        .ok_or(UnwrapUVsError::Malformed("missing position"))?;
+    let read = |a: &crate::AttributeData, i: usize| -> Result<V, AttributeError> {
+        Ok([
+            a.get_component(i, 0)?,
+            a.get_component(i, 1)?,
+            a.get_component(i, 2)?,
+        ])
+    };
     let mut target = read(position, index)?;
-    if let (Some(morph_position), Some(influences)) = (g.morph_attributes.get("position"), influences) {
+    if let (Some(morph_position), Some(influences)) =
+        (g.morph_attributes.get("position"), influences)
+    {
         let mut morph = [0.0; 3];
         for (i, morph_attribute) in morph_position.iter().enumerate() {
             let influence = influences.get(i).copied().unwrap_or(f64::NAN);
@@ -407,7 +430,11 @@ fn get_vertex_position(g: &BufferGeometryData, influences: Option<&[f64]>, index
                 continue;
             }
             let temp = read(morph_attribute, index)?;
-            let temp = if g.morph_targets_relative { temp } else { sub(temp, target) };
+            let temp = if g.morph_targets_relative {
+                temp
+            } else {
+                sub(temp, target)
+            };
             for k in 0..3 {
                 morph[k] += temp[k] * influence;
             }
@@ -419,13 +446,19 @@ fn get_vertex_position(g: &BufferGeometryData, influences: Option<&[f64]>, index
     Ok(target)
 }
 
-fn read_mesh(mesh_index: usize, mesh: &UnwrapMesh, settings: &Settings) -> Result<Record, UnwrapUVsError> {
+fn read_mesh(
+    mesh_index: usize,
+    mesh: &UnwrapMesh,
+    settings: &Settings,
+) -> Result<Record, UnwrapUVsError> {
     if mesh.kind == UnwrapMeshKind::SkinnedMesh {
         return Err(UnwrapUVsError::Unsupported("SkinnedMesh bone transforms"));
     }
     let geometry = &mesh.geometry;
     geometry.validate()?;
-    let position = geometry.get_attribute("position").ok_or(UnwrapUVsError::Malformed("missing position"))?;
+    let position = geometry
+        .get_attribute("position")
+        .ok_or(UnwrapUVsError::Malformed("missing position"))?;
     if position.item_size() < 3 {
         return Err(UnwrapUVsError::Malformed("position item size"));
     }
@@ -437,11 +470,18 @@ fn read_mesh(mesh_index: usize, mesh: &UnwrapMesh, settings: &Settings) -> Resul
     let influences = mesh.morph_target_influences.as_deref();
     for i in 0..position.count() {
         // Exact positional welding only, for topology; output attributes keep original identity.
-        let key = [num_key(position.get_component(i, 0)?), num_key(position.get_component(i, 1)?), num_key(position.get_component(i, 2)?)];
+        let key = [
+            num_key(position.get_component(i, 0)?),
+            num_key(position.get_component(i, 1)?),
+            num_key(position.get_component(i, 2)?),
+        ];
         let next = unique.len();
         let id = *unique.entry(key).or_insert(next);
         welds.push(id);
-        points.push(apply_matrix4(get_vertex_position(geometry, influences, i)?, &mesh.matrix_world));
+        points.push(apply_matrix4(
+            get_vertex_position(geometry, influences, i)?,
+            &mesh.matrix_world,
+        ));
     }
 
     if !count.is_multiple_of(3) {
@@ -473,12 +513,24 @@ fn read_mesh(mesh_index: usize, mesh: &UnwrapMesh, settings: &Settings) -> Resul
             Some(ix) => ix[offset + j] as usize,
             None => offset + j,
         });
-        let normal = cross(sub(points[vertices[1]], points[vertices[0]]), sub(points[vertices[2]], points[vertices[0]]));
+        let normal = cross(
+            sub(points[vertices[1]], points[vertices[0]]),
+            sub(points[vertices[2]], points[vertices[0]]),
+        );
         let area = length(normal) * 0.5;
-        let longest = (0..3).map(|j| distance_to_squared(points[vertices[j]], points[vertices[(j + 1) % 3]])).fold(f64::NEG_INFINITY, jmax);
+        let longest = (0..3)
+            .map(|j| distance_to_squared(points[vertices[j]], points[vertices[(j + 1) % 3]]))
+            .fold(f64::NEG_INFINITY, jmax);
         // slivers beyond Float32 precision are excluded from the atlas
         let ignored = !(area > longest * 1e-6);
-        let face = Face { vertices, welds: vertices.map(|v| welds[v]), normal: normalize(normal), area, ignored, neighbors: Vec::new() };
+        let face = Face {
+            vertices,
+            welds: vertices.map(|v| welds[v]),
+            normal: normalize(normal),
+            area,
+            ignored,
+            neighbors: Vec::new(),
+        };
         let f = faces.len();
         let face_welds = face.welds;
         faces.push(face);
@@ -517,7 +569,12 @@ fn read_mesh(mesh_index: usize, mesh: &UnwrapMesh, settings: &Settings) -> Resul
             let mut best: Option<usize> = None;
             let mut best_dot = f64::NEG_INFINITY;
             for (yi, y) in edge.iter().enumerate() {
-                if used.contains(&xi) || used.contains(&yi) || y.a != x.b || y.b != x.a || materials[x.f] != materials[y.f] {
+                if used.contains(&xi)
+                    || used.contains(&yi)
+                    || y.a != x.b
+                    || y.b != x.a
+                    || materials[x.f] != materials[y.f]
+                {
                     continue;
                 }
                 let d = dot(faces[x.f].normal, faces[y.f].normal);
@@ -557,7 +614,15 @@ fn read_mesh(mesh_index: usize, mesh: &UnwrapMesh, settings: &Settings) -> Resul
         })
         .collect();
     let face_charts = vec![-1; faces.len()];
-    Ok(Record { mesh: mesh_index, points, faces, vertex_keys, face_charts, input_uv: uv, source_vertices: Vec::new() })
+    Ok(Record {
+        mesh: mesh_index,
+        points,
+        faces,
+        vertex_keys,
+        face_charts,
+        input_uv: uv,
+        source_vertices: Vec::new(),
+    })
 }
 
 // ------------------------------------------------------------ charts
@@ -566,7 +631,11 @@ fn grow_charts(record: &Record, settings: &Settings) -> Vec<Vec<usize>> {
     let mut assigned = vec![false; record.faces.len()];
     let mut charts = Vec::new();
     // Lightmap charts use planar projection; keep the costlier LSCM charts smaller.
-    let limit = if settings.mode == UnwrapMode::Lightmap { 8192 } else { 2048 };
+    let limit = if settings.mode == UnwrapMode::Lightmap {
+        8192
+    } else {
+        2048
+    };
     // Wider normal cones in normal mode give LSCM useful curved patches to solve.
     let cosine = if settings.use_input_uvs && record.input_uv.is_some() {
         -1.0
@@ -601,7 +670,13 @@ fn grow_charts(record: &Record, settings: &Settings) -> Vec<Vec<usize>> {
     charts
 }
 
-fn parameterize(records: &mut [Record], r: usize, faces: Vec<usize>, settings: &Settings, charts: &mut Vec<Chart>) {
+fn parameterize(
+    records: &mut [Record],
+    r: usize,
+    faces: Vec<usize>,
+    settings: &Settings,
+    charts: &mut Vec<Chart>,
+) {
     let record = &records[r];
     let mut normal = [0.0; 3];
     for &f in &faces {
@@ -611,14 +686,22 @@ fn parameterize(records: &mut [Record], r: usize, faces: Vec<usize>, settings: &
         }
     }
     let normal = normalize(normal);
-    let axis = if normal[0].abs() < 0.8 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let axis = if normal[0].abs() < 0.8 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
     let u = normalize(cross(axis, normal));
     let v = cross(normal, u);
     let mut vertex_map: HashMap<VKey, usize> = HashMap::new();
     let mut positions: Vec<V> = Vec::new();
     let mut uv: Vec<U> = Vec::new();
     let mut triangles: Vec<[usize; 3]> = Vec::with_capacity(faces.len());
-    let use_input = if settings.use_input_uvs { record.input_uv.as_ref() } else { None };
+    let use_input = if settings.use_input_uvs {
+        record.input_uv.as_ref()
+    } else {
+        None
+    };
     let origin = record.points[record.faces[faces[0]].vertices[0]];
     let mut world_area = 0.0;
     for &f in &faces {
@@ -639,18 +722,41 @@ fn parameterize(records: &mut [Record], r: usize, faces: Vec<usize>, settings: &
         triangles.push(tri);
     }
 
-    if use_input.is_some() && triangles.iter().map(|t| cross2(uv[t[0]], uv[t[1]], uv[t[2]])).sum::<f64>() < 0.0 {
+    if use_input.is_some()
+        && triangles
+            .iter()
+            .map(|t| cross2(uv[t[0]], uv[t[1]], uv[t[2]]))
+            .sum::<f64>()
+            < 0.0
+    {
         for p in uv.iter_mut() {
             p[1] = -p[1];
         }
     }
 
     let mut candidate = uv;
-    let initial_quality = check_chart(&positions, &triangles, &candidate, world_area, settings.max_stretch, settings.max_area_ratio);
+    let initial_quality = check_chart(
+        &positions,
+        &triangles,
+        &candidate,
+        world_area,
+        settings.max_stretch,
+        settings.max_area_ratio,
+    );
     let mut quality = initial_quality;
-    if settings.mode == UnwrapMode::Normal && faces.len() > 1 && !initial_quality.is_some_and(|q| use_input.is_some() || q.max_stretch < 1.000001) {
+    if settings.mode == UnwrapMode::Normal
+        && faces.len() > 1
+        && !initial_quality.is_some_and(|q| use_input.is_some() || q.max_stretch < 1.000001)
+    {
         if let Some(conformal) = solve_lscm(&positions, &triangles, &candidate) {
-            if let Some(cq) = check_chart(&positions, &triangles, &conformal, world_area, settings.max_stretch, settings.max_area_ratio) {
+            if let Some(cq) = check_chart(
+                &positions,
+                &triangles,
+                &conformal,
+                world_area,
+                settings.max_stretch,
+                settings.max_area_ratio,
+            ) {
                 candidate = conformal;
                 quality = Some(cq);
             }
@@ -661,7 +767,10 @@ fn parameterize(records: &mut [Record], r: usize, faces: Vec<usize>, settings: &
         if use_input.is_some() && (settings.mode == UnwrapMode::Lightmap || faces.len() == 1) {
             // Reproject a rejected lightmap island before splitting its authored UVs
             // into one chart per triangle. Normal mode already tries LSCM above.
-            let reprojection = Settings { use_input_uvs: false, ..settings.clone() };
+            let reprojection = Settings {
+                use_input_uvs: false,
+                ..settings.clone()
+            };
             parameterize(records, r, faces, &reprojection, charts);
             return;
         }
@@ -695,13 +804,24 @@ fn parameterize(records: &mut [Record], r: usize, faces: Vec<usize>, settings: &
         height: bounds.max[1] - bounds.min[1],
         positions,
         triangles,
-        rect: ChartRect { x: f64::NAN, y: f64::NAN, w: f64::NAN, h: f64::NAN },
+        rect: ChartRect {
+            x: f64::NAN,
+            y: f64::NAN,
+            w: f64::NAN,
+            h: f64::NAN,
+        },
         output_uv: Vec::new(),
         dropped: BTreeSet::new(),
     });
 }
 
-fn split_faces(records: &mut [Record], r: usize, faces: &[usize], settings: &Settings, charts: &mut Vec<Chart>) {
+fn split_faces(
+    records: &mut [Record],
+    r: usize,
+    faces: &[usize],
+    settings: &Settings,
+    charts: &mut Vec<Chart>,
+) {
     let half = faces.len() / 2;
     for subset in [&faces[..half], &faces[half..]] {
         for component in connected_components(&records[r], subset) {
@@ -732,7 +852,14 @@ fn connected_components(record: &Record, faces: &[usize]) -> Vec<Vec<usize>> {
     components
 }
 
-fn check_chart(positions: &[V], triangles: &[[usize; 3]], uv: &[U], world_area: f64, max_stretch_limit: f64, max_area_ratio: f64) -> Option<Quality> {
+fn check_chart(
+    positions: &[V],
+    triangles: &[[usize; 3]],
+    uv: &[U],
+    world_area: f64,
+    max_stretch_limit: f64,
+    max_area_ratio: f64,
+) -> Option<Quality> {
     if uv.iter().any(|p| !(p[0] + p[1]).is_finite()) {
         return None;
     }
@@ -826,7 +953,12 @@ fn overlap_sat(a: &[U; 3], b: &[U; 3], epsilon: f64) -> bool {
             let q = tri[(j + 1) % 3];
             let nx = p[1] - q[1];
             let ny = q[0] - p[0];
-            let (mut min_a, mut max_a, mut min_b, mut max_b) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+            let (mut min_a, mut max_a, mut min_b, mut max_b) = (
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+            );
             for k in 0..3 {
                 let da = a[k][0] * nx + a[k][1] * ny;
                 let db = b[k][0] * nx + b[k][1] * ny;
@@ -858,10 +990,14 @@ fn align_chart(uv: &mut [U]) {
     }
     let angle = 0.5 * (2.0 * xy).atan2(xx - yy);
     let (cosine, sine) = (angle.cos(), angle.sin());
-    let rotated: Vec<U> = uv.iter().map(|p| [cosine * p[0] + sine * p[1], -sine * p[0] + cosine * p[1]]).collect();
+    let rotated: Vec<U> = uv
+        .iter()
+        .map(|p| [cosine * p[0] + sine * p[1], -sine * p[0] + cosine * p[1]])
+        .collect();
     let a = get_bounds(uv.iter());
     let b = get_bounds(&rotated);
-    if (b.max[0] - b.min[0]) * (b.max[1] - b.min[1]) < (a.max[0] - a.min[0]) * (a.max[1] - a.min[1]) {
+    if (b.max[0] - b.min[0]) * (b.max[1] - b.min[1]) < (a.max[0] - a.min[0]) * (a.max[1] - a.min[1])
+    {
         uv.copy_from_slice(&rotated);
     }
 }
@@ -909,13 +1045,21 @@ fn pack(charts: &[Chart], settings: &Settings, density: f64) -> Option<Vec<PackB
     Some(boxes)
 }
 
-fn pack_charts(charts: &mut [Chart], settings: &Settings, messages: &mut Vec<String>) -> Option<f64> {
+fn pack_charts(
+    charts: &mut [Chart],
+    settings: &Settings,
+    messages: &mut Vec<String>,
+) -> Option<f64> {
     if charts.is_empty() {
         return Some(0.0);
     }
     // Half a pixel beyond the requested gutter protects the texel-center boundary.
     let mut density = settings.texels_per_unit;
-    let mut boxes = if density > 0.0 { pack(charts, settings, density) } else { None };
+    let mut boxes = if density > 0.0 {
+        pack(charts, settings, density)
+    } else {
+        None
+    };
     if density > 0.0 && boxes.is_none() {
         messages.push("THREE.unwrapUVs(): Charts do not fit at the requested texelsPerUnit. Fitting the atlas instead.".into());
     }
@@ -940,7 +1084,12 @@ fn pack_charts(charts: &mut [Chart], settings: &Settings, messages: &mut Vec<Str
         }
     }
     for b in boxes.iter().flatten() {
-        charts[b.chart].rect = ChartRect { x: b.x, y: b.y, w: b.w, h: b.h };
+        charts[b.chart].rect = ChartRect {
+            x: b.x,
+            y: b.y,
+            w: b.w,
+            h: b.h,
+        };
     }
     Some(density)
 }
@@ -960,7 +1109,10 @@ fn pack_shelves(mut boxes: Vec<PackBox>, resolution: f64) -> Option<Vec<PackBox>
         }
         let mut best: Option<usize> = None;
         for (s, shelf) in shelves.iter().enumerate() {
-            if shelf.h >= b.h && shelf.x + b.w <= resolution && best.is_none_or(|bi| shelf.x > shelves[bi].x) {
+            if shelf.h >= b.h
+                && shelf.x + b.w <= resolution
+                && best.is_none_or(|bi| shelf.x > shelves[bi].x)
+            {
                 best = Some(s);
             }
         }
@@ -970,7 +1122,11 @@ fn pack_shelves(mut boxes: Vec<PackBox>, resolution: f64) -> Option<Vec<PackBox>
                 if height + b.h > resolution {
                     return None;
                 }
-                shelves.push(Shelf { x: 0.0, y: height, h: b.h });
+                shelves.push(Shelf {
+                    x: 0.0,
+                    y: height,
+                    h: b.h,
+                });
                 height += b.h;
                 shelves.len() - 1
             }
@@ -986,13 +1142,23 @@ fn fround(x: f64) -> f64 {
     x as f32 as f64
 }
 
-fn validate_float32_chart(chart: &mut Chart, records: &[Record], settings: &Settings, density: f64) -> bool {
+fn validate_float32_chart(
+    chart: &mut Chart,
+    records: &[Record],
+    settings: &Settings,
+    density: f64,
+) -> bool {
     let border = settings.padding + 0.5;
     let rect = chart.rect;
     chart.output_uv = chart
         .uv
         .iter()
-        .map(|p| [fround((rect.x + border + p[0] * density) / settings.resolution), fround((rect.y + border + p[1] * density) / settings.resolution)])
+        .map(|p| {
+            [
+                fround((rect.x + border + p[0] * density) / settings.resolution),
+                fround((rect.y + border + p[1] * density) / settings.resolution),
+            ]
+        })
         .collect();
     // Validate the coordinates the GPU actually receives, not just the solver's
     // doubles. Slivers can collapse or reverse after atlas translation/rounding.
@@ -1000,7 +1166,16 @@ fn validate_float32_chart(chart: &mut Chart, records: &[Record], settings: &Sett
     let max_area_ratio = settings.max_area_ratio * (1.0 + 5e-4);
     // Drops are recomputed on every pass, so a repack at another density can restore them.
     chart.dropped = BTreeSet::new();
-    if check_chart(&chart.positions, &chart.triangles, &chart.output_uv, chart.world_area, max_stretch, max_area_ratio).is_some() {
+    if check_chart(
+        &chart.positions,
+        &chart.triangles,
+        &chart.output_uv,
+        chart.world_area,
+        max_stretch,
+        max_area_ratio,
+    )
+    .is_some()
+    {
         return true;
     }
     // Drop failing single faces and subtexel faces; anything else needs a split.
@@ -1009,7 +1184,16 @@ fn validate_float32_chart(chart: &mut Chart, records: &[Record], settings: &Sett
     for (i, triangle) in chart.triangles.iter().enumerate() {
         let face = &records[chart.record].faces[chart.faces[i]];
         if chart.triangles.len() == 1
-            || face.area * density * density < 1.0 && check_chart(&chart.positions, std::slice::from_ref(triangle), &chart.output_uv, face.area, max_stretch, max_area_ratio).is_none()
+            || face.area * density * density < 1.0
+                && check_chart(
+                    &chart.positions,
+                    std::slice::from_ref(triangle),
+                    &chart.output_uv,
+                    face.area,
+                    max_stretch,
+                    max_area_ratio,
+                )
+                .is_none()
         {
             chart.dropped.insert(i);
             world_area -= face.area;
@@ -1017,7 +1201,16 @@ fn validate_float32_chart(chart: &mut Chart, records: &[Record], settings: &Sett
             triangles.push(*triangle);
         }
     }
-    triangles.is_empty() || check_chart(&chart.positions, &triangles, &chart.output_uv, world_area, max_stretch, max_area_ratio).is_some()
+    triangles.is_empty()
+        || check_chart(
+            &chart.positions,
+            &triangles,
+            &chart.output_uv,
+            world_area,
+            max_stretch,
+            max_area_ratio,
+        )
+        .is_some()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -1026,12 +1219,21 @@ enum LookupKey {
     Fallback(usize, u64, u64),
 }
 
-fn rebuild_geometry(record: &mut Record, original: &BufferGeometryData, charts: &[Chart], settings: &Settings) -> Result<BufferGeometryData, UnwrapUVsError> {
+fn rebuild_geometry(
+    record: &mut Record,
+    original: &BufferGeometryData,
+    charts: &[Chart],
+    settings: &Settings,
+) -> Result<BufferGeometryData, UnwrapUVsError> {
     let mut lookup: HashMap<LookupKey, u32> = HashMap::new();
     let mut source: Vec<u32> = Vec::new();
     let mut values: Vec<f32> = Vec::new();
     let mut indices: Vec<u32> = Vec::with_capacity(record.faces.len() * 3);
-    let chart_of = |f: usize| -> Option<&Chart> { usize::try_from(record.face_charts[f]).ok().and_then(|i| charts.get(i)) };
+    let chart_of = |f: usize| -> Option<&Chart> {
+        usize::try_from(record.face_charts[f])
+            .ok()
+            .and_then(|i| charts.get(i))
+    };
     let chart_uv = |chart: &Chart, vertex: usize| -> Result<U, UnwrapUVsError> {
         chart
             .vertex_map
@@ -1057,7 +1259,11 @@ fn rebuild_geometry(record: &mut Record, original: &BufferGeometryData, charts: 
         let chart = chart_of(f);
         let fallback = match chart {
             Some(_) => [0.0, 0.0],
-            None => face.welds.iter().find_map(|w| weld_uvs.get(w).copied()).unwrap_or([0.0, 0.0]),
+            None => face
+                .welds
+                .iter()
+                .find_map(|w| weld_uvs.get(w).copied())
+                .unwrap_or([0.0, 0.0]),
         };
         for j in 0..3 {
             let vertex = face.vertices[j];
@@ -1091,14 +1297,23 @@ fn rebuild_geometry(record: &mut Record, original: &BufferGeometryData, charts: 
         geometry.add_group(group.start, group.count, group.material_index)?;
     }
     for (name, attribute) in &original.attributes {
-        geometry.set_attribute(name.clone(), geometry_utils::remap_attribute(attribute, &source)?)?;
+        geometry.set_attribute(
+            name.clone(),
+            geometry_utils::remap_attribute(attribute, &source)?,
+        )?;
     }
     for (name, list) in &original.morph_attributes {
-        let remapped = list.iter().map(|a| geometry_utils::remap_attribute(a, &source)).collect::<Result<Vec<_>, _>>()?;
+        let remapped = list
+            .iter()
+            .map(|a| geometry_utils::remap_attribute(a, &source))
+            .collect::<Result<Vec<_>, _>>()?;
         geometry.morph_attributes.insert(name.clone(), remapped);
     }
     geometry.set_index(Some(indices))?;
-    geometry.set_attribute(settings.attribute.clone(), BufferAttribute::new(values, 2, false)?)?;
+    geometry.set_attribute(
+        settings.attribute.clone(),
+        BufferAttribute::new(values, 2, false)?,
+    )?;
     if settings.attribute == "uv" {
         geometry.delete_attribute("tangent");
     }
@@ -1107,7 +1322,11 @@ fn rebuild_geometry(record: &mut Record, original: &BufferGeometryData, charts: 
 }
 
 fn triangle_frame(positions: &[V], triangle: &[usize; 3]) -> (f64, f64, f64, f64) {
-    let (a, b, c) = (positions[triangle[0]], positions[triangle[1]], positions[triangle[2]]);
+    let (a, b, c) = (
+        positions[triangle[0]],
+        positions[triangle[1]],
+        positions[triangle[2]],
+    );
     let ab = sub(b, a);
     let ac = sub(c, a);
     let len = length(ab);
@@ -1125,7 +1344,8 @@ fn solve_lscm(positions: &[V], triangles: &[[usize; 3]], initial: &[U]) -> Optio
         }
     }
     for i in 0..initial.len() {
-        let d = (initial[i][0] - initial[pin_a][0]).powi(2) + (initial[i][1] - initial[pin_a][1]).powi(2);
+        let d = (initial[i][0] - initial[pin_a][0]).powi(2)
+            + (initial[i][1] - initial[pin_a][1]).powi(2);
         if d > distance {
             distance = d;
             pin_b = i;
@@ -1153,7 +1373,14 @@ fn solve_lscm(positions: &[V], triangles: &[[usize; 3]], initial: &[U]) -> Optio
         let weight = (len * y * 0.5).sqrt();
         let gx = [-1.0 / len, 1.0 / len, 0.0];
         let gy = [(x - len) / (len * y), -x / (len * y), 1.0 / y];
-        let indices = [tri[0] * 2, tri[0] * 2 + 1, tri[1] * 2, tri[1] * 2 + 1, tri[2] * 2, tri[2] * 2 + 1];
+        let indices = [
+            tri[0] * 2,
+            tri[0] * 2 + 1,
+            tri[1] * 2,
+            tri[1] * 2 + 1,
+            tri[2] * 2,
+            tri[2] * 2 + 1,
+        ];
         let mut v1 = [0.0; 6];
         let mut v2 = [0.0; 6];
         for i in 0..3 {
@@ -1162,8 +1389,14 @@ fn solve_lscm(positions: &[V], triangles: &[[usize; 3]], initial: &[U]) -> Optio
             v2[2 * i] = gy[i] * weight;
             v2[2 * i + 1] = gx[i] * weight;
         }
-        rows.push(Row { indices, values: v1 });
-        rows.push(Row { indices, values: v2 });
+        rows.push(Row {
+            indices,
+            values: v1,
+        });
+        rows.push(Row {
+            indices,
+            values: v2,
+        });
     }
     let mut diagonal = vec![0.0f64; n];
     let mut rhs = vec![0.0f64; n];
@@ -1212,7 +1445,11 @@ fn solve_lscm(positions: &[V], triangles: &[[usize; 3]], initial: &[U]) -> Optio
     let mut rz = 0.0;
     for i in 0..n {
         residual[i] = rhs[i] - product[i];
-        direction[i] = if diagonal[i] > 0.0 { residual[i] / diagonal[i] } else { 0.0 };
+        direction[i] = if diagonal[i] > 0.0 {
+            residual[i] / diagonal[i]
+        } else {
+            0.0
+        };
         rz += residual[i] * direction[i];
     }
     let tolerance = rz * 1e-12;
@@ -1237,12 +1474,28 @@ fn solve_lscm(positions: &[V], triangles: &[[usize; 3]], initial: &[U]) -> Optio
         }
         let beta = next / rz;
         for i in 0..n {
-            direction[i] = (if diagonal[i] > 0.0 { residual[i] / diagonal[i] } else { 0.0 }) + beta * direction[i];
+            direction[i] = (if diagonal[i] > 0.0 {
+                residual[i] / diagonal[i]
+            } else {
+                0.0
+            }) + beta * direction[i];
         }
         rz = next;
         iteration += 1;
     }
-    Some(initial.iter().enumerate().map(|(i, p)| if fixed[i * 2] { *p } else { [solution[i * 2], solution[i * 2 + 1]] }).collect())
+    Some(
+        initial
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                if fixed[i * 2] {
+                    *p
+                } else {
+                    [solution[i * 2], solution[i * 2 + 1]]
+                }
+            })
+            .collect(),
+    )
 }
 
 // ------------------------------------------------------------ entry
@@ -1251,7 +1504,10 @@ fn solve_lscm(positions: &[V], triangles: &[[usize; 3]], initial: &[U]) -> Optio
 /// success every unwrapped mesh gets its rebuilt geometry; when the JS would
 /// return `null` (`result: None`) or on error, `meshes` is left unchanged.
 #[doc(alias = "unwrapUVs")]
-pub fn unwrap_uvs(meshes: &mut [UnwrapMesh], options: &UnwrapUVsOptions) -> Result<UnwrapUVsOutput, UnwrapUVsError> {
+pub fn unwrap_uvs(
+    meshes: &mut [UnwrapMesh],
+    options: &UnwrapUVsOptions,
+) -> Result<UnwrapUVsOutput, UnwrapUVsError> {
     if options.attribute.is_empty() {
         return Err(UnwrapUVsError::InvalidOption("attribute"));
     }
@@ -1271,15 +1527,24 @@ pub fn unwrap_uvs(meshes: &mut [UnwrapMesh], options: &UnwrapUVsOptions) -> Resu
         padding: options.padding,
         texels_per_unit: options.texels_per_unit,
         use_input_uvs: options.use_input_uvs,
-        respect_uv_seams: options.respect_uv_seams.unwrap_or(options.mode == UnwrapMode::Normal),
+        respect_uv_seams: options
+            .respect_uv_seams
+            .unwrap_or(options.mode == UnwrapMode::Normal),
         max_area_ratio: 2.0,
-        max_stretch: if options.mode == UnwrapMode::Normal { 2.0 } else { 1.5 },
+        max_stretch: if options.mode == UnwrapMode::Normal {
+            2.0
+        } else {
+            1.5
+        },
     };
     let mut messages = Vec::new();
 
     let mut records = Vec::new();
     for (i, mesh) in meshes.iter().enumerate() {
-        if matches!(mesh.kind, UnwrapMeshKind::InstancedMesh | UnwrapMeshKind::BatchedMesh) {
+        if matches!(
+            mesh.kind,
+            UnwrapMeshKind::InstancedMesh | UnwrapMeshKind::BatchedMesh
+        ) {
             messages.push(format!("THREE.unwrapUVs(): InstancedMesh and BatchedMesh are not supported. Skipping mesh. {}", mesh.name));
             continue;
         }
@@ -1295,7 +1560,10 @@ pub fn unwrap_uvs(meshes: &mut [UnwrapMesh], options: &UnwrapUVsOptions) -> Resu
 
     let density = loop {
         let Some(density) = pack_charts(&mut charts, &settings, &mut messages) else {
-            return Ok(UnwrapUVsOutput { result: None, messages });
+            return Ok(UnwrapUVsOutput {
+                result: None,
+                messages,
+            });
         };
         let mut failed = Vec::new();
         for i in (0..charts.len()).rev() {
@@ -1308,7 +1576,13 @@ pub fn unwrap_uvs(meshes: &mut [UnwrapMesh], options: &UnwrapUVsOptions) -> Resu
         }
         // Float32 rounding broke these charts at this density; split them and repack.
         for chart in failed {
-            split_faces(&mut records, chart.record, &chart.faces, &settings, &mut charts);
+            split_faces(
+                &mut records,
+                chart.record,
+                &chart.faces,
+                &settings,
+                &mut charts,
+            );
         }
     };
 
@@ -1332,12 +1606,25 @@ pub fn unwrap_uvs(meshes: &mut [UnwrapMesh], options: &UnwrapUVsOptions) -> Resu
     let res2 = settings.resolution * settings.resolution;
     for chart in &charts {
         for (t, tri) in chart.triangles.iter().enumerate() {
-            if !chart.dropped.contains(&t) && cross2(chart.output_uv[tri[0]], chart.output_uv[tri[1]], chart.output_uv[tri[2]]).abs() * res2 / 2.0 < 0.01 {
+            if !chart.dropped.contains(&t)
+                && cross2(
+                    chart.output_uv[tri[0]],
+                    chart.output_uv[tri[1]],
+                    chart.output_uv[tri[2]],
+                )
+                .abs()
+                    * res2
+                    / 2.0
+                    < 0.01
+            {
                 tiny_faces += 1;
             }
         }
     }
-    let excluded_faces = records.iter().map(|r| r.face_charts.iter().filter(|&&c| c == -1).count()).sum();
+    let excluded_faces = records
+        .iter()
+        .map(|r| r.face_charts.iter().filter(|&&c| c == -1).count())
+        .sum();
     let single_triangle_charts = charts.iter().filter(|c| c.faces.len() == 1).count();
 
     for (record, geometry) in records.iter().zip(geometries) {
@@ -1348,12 +1635,31 @@ pub fn unwrap_uvs(meshes: &mut [UnwrapMesh], options: &UnwrapUVsOptions) -> Resu
         resolution: settings.resolution,
         padding: settings.padding,
         texels_per_unit: density,
-        charts: charts.iter().map(|c| UnwrapChartBox { x: c.rect.x, y: c.rect.y, width: c.rect.w, height: c.rect.h }).collect(),
+        charts: charts
+            .iter()
+            .map(|c| UnwrapChartBox {
+                x: c.rect.x,
+                y: c.rect.y,
+                width: c.rect.w,
+                height: c.rect.h,
+            })
+            .collect(),
         meshes: records
             .into_iter()
-            .map(|r| UnwrapMeshMapping { mesh: r.mesh, source_vertices: r.source_vertices, face_charts: r.face_charts })
+            .map(|r| UnwrapMeshMapping {
+                mesh: r.mesh,
+                source_vertices: r.source_vertices,
+                face_charts: r.face_charts,
+            })
             .collect(),
-        warnings: UnwrapWarnings { excluded_faces, tiny_faces, single_triangle_charts },
+        warnings: UnwrapWarnings {
+            excluded_faces,
+            tiny_faces,
+            single_triangle_charts,
+        },
     };
-    Ok(UnwrapUVsOutput { result: Some(result), messages })
+    Ok(UnwrapUVsOutput {
+        result: Some(result),
+        messages,
+    })
 }

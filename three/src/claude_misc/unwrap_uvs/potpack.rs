@@ -33,7 +33,12 @@ pub struct PotpackBox {
 }
 impl PotpackBox {
     pub fn new(w: f64, h: f64) -> Self {
-        Self { w, h, x: f64::NAN, y: f64::NAN }
+        Self {
+            w,
+            h,
+            x: f64::NAN,
+            y: f64::NAN,
+        }
     }
 }
 impl PotpackItem for PotpackBox {
@@ -105,7 +110,12 @@ pub fn potpack<T: PotpackItem>(boxes: &mut [T]) -> PotpackResult {
     let start_width = jmax((area / 0.95).sqrt().ceil(), max_width);
 
     // start with a single empty space, unbounded at the bottom
-    let mut spaces = vec![Space { x: 0.0, y: 0.0, w: start_width, h: f64::INFINITY }];
+    let mut spaces = vec![Space {
+        x: 0.0,
+        y: 0.0,
+        w: start_width,
+        h: f64::INFINITY,
+    }];
 
     let mut width = 0.0;
     let mut height = 0.0;
@@ -137,7 +147,12 @@ pub fn potpack<T: PotpackItem>(boxes: &mut [T]) -> PotpackResult {
                 spaces[i].h -= bh;
             } else {
                 // otherwise the box splits the space into two spaces
-                spaces.push(Space { x: space.x + bw, y: space.y, w: space.w - bw, h: bh });
+                spaces.push(Space {
+                    x: space.x + bw,
+                    y: space.y,
+                    w: space.w - bw,
+                    h: bh,
+                });
                 spaces[i].y += bh;
                 spaces[i].h -= bh;
             }
@@ -146,5 +161,13 @@ pub fn potpack<T: PotpackItem>(boxes: &mut [T]) -> PotpackResult {
     }
 
     let fill = area / (width * height);
-    PotpackResult { w: width, h: height, fill: if fill == 0.0 || fill.is_nan() { 0.0 } else { fill } }
+    PotpackResult {
+        w: width,
+        h: height,
+        fill: if fill == 0.0 || fill.is_nan() {
+            0.0
+        } else {
+            fill
+        },
+    }
 }

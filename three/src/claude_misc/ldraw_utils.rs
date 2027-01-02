@@ -57,7 +57,9 @@
 //!   concatenation since no groups are kept.
 //! - Morph attributes are cloned untransformed, as JS `applyMatrix4` leaves
 //!   them; the crate merge then requires them to match.
-use crate::claude_assets::ldraw::{LDrawGroup, LDrawGroupUserData, LDrawMaterialSlot, LDrawObject, LDrawPrimitive};
+use crate::claude_assets::ldraw::{
+    LDrawGroup, LDrawGroupUserData, LDrawMaterialSlot, LDrawObject, LDrawPrimitive,
+};
 use crate::{geometry_utils, AttributeData, AttributeError, BufferGeometryData};
 use std::collections::HashMap;
 use std::fmt;
@@ -141,7 +143,8 @@ fn determinant(te: &M4) -> f64 {
     let t21 = n21 * n34 - n24 * n31;
     let t22 = n21 * n33 - n23 * n31;
     let t23 = n21 * n32 - n22 * n31;
-    n11 * (n42 * t11 - n43 * t12 + n44 * t13) - n12 * (n41 * t11 - n43 * t21 + n44 * t22) + n13 * (n41 * t12 - n42 * t21 + n44 * t23)
+    n11 * (n42 * t11 - n43 * t12 + n44 * t13) - n12 * (n41 * t11 - n43 * t21 + n44 * t22)
+        + n13 * (n41 * t12 - n42 * t21 + n44 * t23)
         - n14 * (n41 * t13 - n42 * t22 + n43 * t23)
 }
 /// `Matrix3.getNormalMatrix(m)`: `setFromMatrix4(m).invert().transpose()`;
@@ -171,7 +174,9 @@ fn normal_matrix(m: &M4) -> [f64; 9] {
         (n22 * n11 - n21 * n12) * d,
     ];
     // transpose
-    [inv[0], inv[3], inv[6], inv[1], inv[4], inv[7], inv[2], inv[5], inv[8]]
+    [
+        inv[0], inv[3], inv[6], inv[1], inv[4], inv[7], inv[2], inv[5], inv[8],
+    ]
 }
 fn normalize(v: [f64; 3]) -> [f64; 3] {
     let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
@@ -180,7 +185,11 @@ fn normalize(v: [f64; 3]) -> [f64; 3] {
 }
 
 fn read3(a: &AttributeData, i: usize) -> Result<[f64; 3], AttributeError> {
-    Ok([a.get_component(i, 0)?, a.get_component(i, 1)?, a.get_component(i, 2)?])
+    Ok([
+        a.get_component(i, 0)?,
+        a.get_component(i, 1)?,
+        a.get_component(i, 2)?,
+    ])
 }
 fn write3(a: &mut AttributeData, i: usize, v: [f64; 3]) -> Result<(), AttributeError> {
     for (c, x) in v.into_iter().enumerate() {
@@ -215,7 +224,11 @@ fn apply_normal_matrix(a: &mut AttributeData, e: &[f64; 9]) -> Result<(), Attrib
     }
     for i in 0..a.count() {
         let [x, y, z] = read3(a, i)?;
-        let v = [e[0] * x + e[3] * y + e[6] * z, e[1] * x + e[4] * y + e[7] * z, e[2] * x + e[5] * y + e[8] * z];
+        let v = [
+            e[0] * x + e[3] * y + e[6] * z,
+            e[1] * x + e[4] * y + e[7] * z,
+            e[2] * x + e[5] * y + e[8] * z,
+        ];
         write3(a, i, normalize(v))?;
     }
     Ok(())
@@ -227,7 +240,11 @@ fn transform_direction(a: &mut AttributeData, e: &M4) -> Result<(), AttributeErr
     }
     for i in 0..a.count() {
         let [x, y, z] = read3(a, i)?;
-        let v = [e[0] * x + e[4] * y + e[8] * z, e[1] * x + e[5] * y + e[9] * z, e[2] * x + e[6] * y + e[10] * z];
+        let v = [
+            e[0] * x + e[4] * y + e[8] * z,
+            e[1] * x + e[5] * y + e[9] * z,
+            e[2] * x + e[6] * y + e[10] * z,
+        ];
         write3(a, i, normalize(v))?;
     }
     Ok(())
@@ -250,7 +267,10 @@ fn geometry_apply_matrix4(g: &mut BufferGeometryData, m: &M4) -> Result<(), Attr
 }
 
 /// Inner `permuteAttribute(attribute, elemSize)` over the flat array.
-fn permute_attribute(attribute: Option<&mut AttributeData>, elem_size: usize) -> Result<(), LDrawUtilsError> {
+fn permute_attribute(
+    attribute: Option<&mut AttributeData>,
+    elem_size: usize,
+) -> Result<(), LDrawUtilsError> {
     let Some(a) = attribute else { return Ok(()) };
     let size = a.item_size();
     let len = a.count() * size;
@@ -262,10 +282,16 @@ fn permute_attribute(attribute: Option<&mut AttributeData>, elem_size: usize) ->
             break; // every further read/write is out of range: no effect in JS
         }
         if offset + 6 > len {
-            return Err(LDrawUtilsError::Malformed("partial element in permuted attribute"));
+            return Err(LDrawUtilsError::Malformed(
+                "partial element in permuted attribute",
+            ));
         }
         let first = [get(a, offset)?, get(a, offset + 1)?, get(a, offset + 2)?];
-        let second = [get(a, offset + 3)?, get(a, offset + 4)?, get(a, offset + 5)?];
+        let second = [
+            get(a, offset + 3)?,
+            get(a, offset + 4)?,
+            get(a, offset + 5)?,
+        ];
         for k in 0..3 {
             a.set_component((offset + k) / size, (offset + k) % size, second[k])?;
             a.set_component((offset + 3 + k) / size, (offset + 3 + k) % size, first[k])?;
@@ -276,15 +302,27 @@ fn permute_attribute(attribute: Option<&mut AttributeData>, elem_size: usize) ->
 }
 
 /// Inner `extractGroup(geometry, group, elementSize, isConditionalLine)`.
-fn extract_group(geometry: &BufferGeometryData, start: usize, count: usize, element_size: usize, is_conditional_line: bool) -> Result<BufferGeometryData, LDrawUtilsError> {
-    let positions = geometry.get_attribute("position").ok_or(LDrawUtilsError::Malformed("missing position"))?;
+fn extract_group(
+    geometry: &BufferGeometryData,
+    start: usize,
+    count: usize,
+    element_size: usize,
+    is_conditional_line: bool,
+) -> Result<BufferGeometryData, LDrawUtilsError> {
+    let positions = geometry
+        .get_attribute("position")
+        .ok_or(LDrawUtilsError::Malformed("missing position"))?;
     let vertex_len = (positions.count() * positions.item_size()) / 3;
     let num_verts_group = count.min(vertex_len.saturating_sub(start));
     let end = start + num_verts_group;
     // `subarray(vertStart, vertEnd)` of item-size-3 attributes == items start..end.
-    let ids: Vec<u32> = (start..end).map(|i| u32::try_from(i).map_err(|_| LDrawUtilsError::Limit)).collect::<Result<_, _>>()?;
+    let ids: Vec<u32> = (start..end)
+        .map(|i| u32::try_from(i).map_err(|_| LDrawUtilsError::Limit))
+        .collect::<Result<_, _>>()?;
     let sub = |name: &'static str| -> Result<AttributeData, LDrawUtilsError> {
-        let a = geometry.get_attribute(name).ok_or(LDrawUtilsError::Malformed("missing attribute"))?;
+        let a = geometry
+            .get_attribute(name)
+            .ok_or(LDrawUtilsError::Malformed("missing attribute"))?;
         if a.item_size() != 3 {
             return Err(LDrawUtilsError::Malformed("attribute item size"));
         }
@@ -384,9 +422,24 @@ impl LDrawUtils {
             geometry_apply_matrix4(&mut geometry, world)?;
             if is_conditional {
                 let missing = LDrawUtilsError::Malformed("conditional line attribute missing");
-                apply_matrix4(geometry.attributes.get_mut("control0").ok_or(missing.clone())?, world)?;
-                apply_matrix4(geometry.attributes.get_mut("control1").ok_or(missing.clone())?, world)?;
-                apply_normal_matrix(geometry.attributes.get_mut("direction").ok_or(missing)?, &normal_matrix(world))?;
+                apply_matrix4(
+                    geometry
+                        .attributes
+                        .get_mut("control0")
+                        .ok_or(missing.clone())?,
+                    world,
+                )?;
+                apply_matrix4(
+                    geometry
+                        .attributes
+                        .get_mut("control1")
+                        .ok_or(missing.clone())?,
+                    world,
+                )?;
+                apply_normal_matrix(
+                    geometry.attributes.get_mut("direction").ok_or(missing)?,
+                    &normal_matrix(world),
+                )?;
             }
             let target = match kind {
                 Kind::Mesh => 0,
@@ -395,8 +448,19 @@ impl LDrawUtils {
             };
             if p.materials.len() != 1 {
                 for group in &geometry.groups {
-                    let mat = p.materials.get(group.material_index).ok_or(LDrawUtilsError::Malformed("group material index out of range"))?;
-                    let new_geometry = extract_group(&geometry, group.start, group.count, elem_size, is_conditional)?;
+                    let mat =
+                        p.materials
+                            .get(group.material_index)
+                            .ok_or(LDrawUtilsError::Malformed(
+                                "group material index out of range",
+                            ))?;
+                    let new_geometry = extract_group(
+                        &geometry,
+                        group.start,
+                        group.count,
+                        elem_size,
+                        is_conditional,
+                    )?;
                     buckets[target].add(mat, new_geometry);
                 }
             } else {
@@ -405,7 +469,12 @@ impl LDrawUtils {
             }
             Ok(())
         }
-        fn visit_group(g: &LDrawGroup, parent: &M4, depth: usize, buckets: &mut [&mut Buckets; 3]) -> Result<(), LDrawUtilsError> {
+        fn visit_group(
+            g: &LDrawGroup,
+            parent: &M4,
+            depth: usize,
+            buckets: &mut [&mut Buckets; 3],
+        ) -> Result<(), LDrawUtilsError> {
             if depth > MAX_DEPTH {
                 return Err(LDrawUtilsError::Limit);
             }
@@ -414,35 +483,62 @@ impl LDrawUtils {
                 match child {
                     LDrawObject::Group(c) => visit_group(c, &world, depth + 1, buckets)?,
                     LDrawObject::Mesh(p) => visit_primitive(p, Kind::Mesh, &world, buckets)?,
-                    LDrawObject::LineSegments(p) => visit_primitive(p, Kind::Lines, &world, buckets)?,
-                    LDrawObject::ConditionalLineSegments(p) => visit_primitive(p, Kind::Conditional, &world, buckets)?,
+                    LDrawObject::LineSegments(p) => {
+                        visit_primitive(p, Kind::Lines, &world, buckets)?
+                    }
+                    LDrawObject::ConditionalLineSegments(p) => {
+                        visit_primitive(p, Kind::Conditional, &world, buckets)?
+                    }
                 }
             }
             Ok(())
         }
-        let identity: M4 = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        let identity: M4 = [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ];
         {
-            let mut buckets = [&mut mesh_geometries, &mut lines_geometries, &mut cond_lines_geometries];
+            let mut buckets = [
+                &mut mesh_geometries,
+                &mut lines_geometries,
+                &mut cond_lines_geometries,
+            ];
             visit_group(object, &identity, 0, &mut buckets)?;
         }
 
         // Create object with merged geometries
         let mut merged_object = LDrawGroup {
-            user_data: LDrawGroupUserData { building_step: Some(0), num_building_steps: Some(1), ..LDrawGroupUserData::default() },
+            user_data: LDrawGroupUserData {
+                building_step: Some(0),
+                num_building_steps: Some(1),
+                ..LDrawGroupUserData::default()
+            },
             materials: object.materials.clone(),
             warnings: object.warnings.clone(),
             ..LDrawGroup::default()
         };
         for (mat, arr) in &mesh_geometries.list {
-            merged_object.children.push(LDrawObject::Mesh(LDrawPrimitive { geometry: merge(arr)?, materials: vec![mat.clone()] }));
+            merged_object
+                .children
+                .push(LDrawObject::Mesh(LDrawPrimitive {
+                    geometry: merge(arr)?,
+                    materials: vec![mat.clone()],
+                }));
         }
         for (mat, arr) in &lines_geometries.list {
-            merged_object.children.push(LDrawObject::LineSegments(LDrawPrimitive { geometry: merge(arr)?, materials: vec![mat.clone()] }));
+            merged_object
+                .children
+                .push(LDrawObject::LineSegments(LDrawPrimitive {
+                    geometry: merge(arr)?,
+                    materials: vec![mat.clone()],
+                }));
         }
         for (mat, arr) in &cond_lines_geometries.list {
             merged_object
                 .children
-                .push(LDrawObject::ConditionalLineSegments(LDrawPrimitive { geometry: merge(arr)?, materials: vec![mat.clone()] }));
+                .push(LDrawObject::ConditionalLineSegments(LDrawPrimitive {
+                    geometry: merge(arr)?,
+                    materials: vec![mat.clone()],
+                }));
         }
         Ok(merged_object)
     }

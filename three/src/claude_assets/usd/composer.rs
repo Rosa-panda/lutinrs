@@ -4,15 +4,18 @@
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 
-use super::value::{at, at_opt, LayerData, OrderedMap, Spec, UsdValue, SPEC_ATTRIBUTE, SPEC_PRIM, SPEC_RELATIONSHIP};
+use super::value::{
+    at, at_opt, LayerData, OrderedMap, Spec, UsdValue, SPEC_ATTRIBUTE, SPEC_PRIM, SPEC_RELATIONSHIP,
+};
 use super::xmath::{self, M4};
 use super::{
-    UsdAsset, UsdAssets, UsdCamera, UsdCameraProjection, UsdColorSpace, UsdError, UsdLight, UsdLightKind, UsdMaterial,
-    UsdMaterialRef, UsdMesh, UsdNode, UsdNodeKind, UsdScene, UsdSkin, UsdTexture, UsdTextureSource, UsdWrapping,
+    UsdAsset, UsdAssets, UsdCamera, UsdCameraProjection, UsdColorSpace, UsdError, UsdLight,
+    UsdLightKind, UsdMaterial, UsdMaterialRef, UsdMesh, UsdNode, UsdNodeKind, UsdScene, UsdSkin,
+    UsdTexture, UsdTextureSource, UsdWrapping,
 };
 use crate::{
-    BufferAttribute, BufferGeometry, BufferGeometryData, CapsuleGeometry, ConeGeometry, CylinderGeometry, ShapeUtils,
-    SphereGeometry, Vector2,
+    BufferAttribute, BufferGeometry, BufferGeometryData, CapsuleGeometry, ConeGeometry,
+    CylinderGeometry, ShapeUtils, SphereGeometry, Vector2,
 };
 
 const MAX_HIERARCHY_DEPTH: usize = 512;
@@ -56,7 +59,14 @@ impl USDComposer {
         base_path: &str,
     ) -> Result<UsdScene, UsdError> {
         let mut out = Out::default();
-        let mut c = Composer::new(data, assets, variant_selections.clone(), base_path, 0, &mut out);
+        let mut c = Composer::new(
+            data,
+            assets,
+            variant_selections.clone(),
+            base_path,
+            0,
+            &mut out,
+        );
         let root = c.compose()?;
         let fps = c.fps;
         let (skel_animation_paths, time_sampled) = c.animation_records();
@@ -122,7 +132,11 @@ fn key(x: f64) -> u64 {
 
 /// `Array.from({ length: n }, (_, i) => i)`.
 fn identity(n: f64) -> Result<Vec<f64>, UsdError> {
-    let n = if n.is_nan() || n <= 0.0 { 0.0 } else { n.trunc() };
+    let n = if n.is_nan() || n <= 0.0 {
+        0.0
+    } else {
+        n.trunc()
+    };
     if n > MAX_SCALARS as f64 {
         return Err(UsdError::Limit);
     }
@@ -134,7 +148,11 @@ fn apply_pattern(indices: &[f64], pattern: &[f64]) -> Vec<f64> {
 }
 
 fn expand(data: &[f64], indices: &[f64], item: usize) -> Result<Vec<f64>, UsdError> {
-    let n = indices.len().checked_mul(item).filter(|&n| n <= MAX_SCALARS).ok_or(UsdError::Limit)?;
+    let n = indices
+        .len()
+        .checked_mul(item)
+        .filter(|&n| n <= MAX_SCALARS)
+        .ok_or(UsdError::Limit)?;
     let mut out = Vec::with_capacity(n);
     for &src in indices {
         for j in 0..item {
@@ -146,11 +164,20 @@ fn expand(data: &[f64], indices: &[f64], item: usize) -> Result<Vec<f64>, UsdErr
 
 fn f32_attr(data: &[f64], item: usize) -> Result<BufferAttribute<f32>, UsdError> {
     let whole = data.len() - data.len() % item;
-    BufferAttribute::new(data[..whole].iter().map(|&x| x as f32).collect(), item, false)
-        .map_err(|_| UsdError::Limit)
+    BufferAttribute::new(
+        data[..whole].iter().map(|&x| x as f32).collect(),
+        item,
+        false,
+    )
+    .map_err(|_| UsdError::Limit)
 }
 
-fn set_attr(g: &mut BufferGeometryData, name: &str, data: &[f64], item: usize) -> Result<(), UsdError> {
+fn set_attr(
+    g: &mut BufferGeometryData,
+    name: &str,
+    data: &[f64],
+    item: usize,
+) -> Result<(), UsdError> {
     let a = f32_attr(data, item)?;
     g.set_attribute(name, a).map_err(|_| UsdError::Limit)?;
     Ok(())
@@ -195,7 +222,11 @@ fn compute_vertex_normals(points: &[f64], indices: &[f64]) -> Result<Vec<f64>, U
     while (v as f64) < nv {
         let k = v * 3;
         if k + 2 < normals.len() {
-            let (x, y, z) = (f64::from(normals[k]), f64::from(normals[k + 1]), f64::from(normals[k + 2]));
+            let (x, y, z) = (
+                f64::from(normals[k]),
+                f64::from(normals[k + 1]),
+                f64::from(normals[k + 2]),
+            );
             let l = (x * x + y * y + z * z).sqrt();
             if l > 0.0 {
                 normals[k] = (x / l) as f32;
@@ -218,7 +249,11 @@ fn v_normalize(v: V3) -> V3 {
 }
 
 fn v_cross(a: V3, b: V3) -> V3 {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 
 fn v_dot(a: V3, b: V3) -> f64 {
@@ -226,7 +261,11 @@ fn v_dot(a: V3, b: V3) -> f64 {
 }
 
 fn point(points: &[f64], idx: f64) -> V3 {
-    [at(points, idx * 3.0), at(points, idx * 3.0 + 1.0), at(points, idx * 3.0 + 2.0)]
+    [
+        at(points, idx * 3.0),
+        at(points, idx * 3.0 + 1.0),
+        at(points, idx * 3.0 + 2.0),
+    ]
 }
 
 /// Newell normal + tangent basis used by both n-gon triangulators.
@@ -240,7 +279,11 @@ fn projection_basis(outer: &[V3]) -> (V3, V3) {
         n[2] += (c[0] - nx[0]) * (c[1] + nx[1]);
     }
     let n = v_normalize(n);
-    let t = if n[1].abs() > 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let t = if n[1].abs() > 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
     let b = v_normalize(v_cross(n, t));
     let t = v_normalize(v_cross(b, n));
     (t, b)
@@ -266,19 +309,29 @@ fn triangulate_ngon_with_holes(outer: &[f64], holes: &[Vec<f64>], points: &[f64]
     let o3: Vec<V3> = outer.iter().map(|&i| point(points, i)).collect();
     let (t, b) = projection_basis(&o3);
     let o2: Vec<Vector2> = o3.iter().map(|&p| project(p, t, b)).collect();
-    let h2: Vec<Vec<Vector2>> =
-        holes.iter().map(|h| h.iter().map(|&i| project(point(points, i), t, b)).collect()).collect();
+    let h2: Vec<Vec<Vector2>> = holes
+        .iter()
+        .map(|h| h.iter().map(|&i| project(point(points, i), t, b)).collect())
+        .collect();
     let mut all: Vec<f64> = outer.to_vec();
     for h in holes {
         all.extend_from_slice(h);
     }
     let tris = ShapeUtils::triangulate_shape(&o2, &h2).unwrap_or_default();
-    tris.into_iter().map(|tri| tri.map(|k| all.get(k as usize).copied().unwrap_or(f64::NAN))).collect()
+    tris.into_iter()
+        .map(|tri| tri.map(|k| all.get(k as usize).copied().unwrap_or(f64::NAN)))
+        .collect()
 }
 
 fn build_hole_map(holes: Option<&UsdValue>) -> HoleMap {
-    let mut m = HoleMap { parent_to_holes: HashMap::new(), hole_faces: HashSet::new() };
-    let Some(v) = holes.filter(|v| v.truthy() && v.has_length()).and_then(UsdValue::to_num_vec) else {
+    let mut m = HoleMap {
+        parent_to_holes: HashMap::new(),
+        hole_faces: HashSet::new(),
+    };
+    let Some(v) = holes
+        .filter(|v| v.truthy() && v.has_length())
+        .and_then(UsdValue::to_num_vec)
+    else {
         return m;
     };
     let mut i = 0;
@@ -373,7 +426,14 @@ fn triangulate_with_pattern(
                 idx(offset + 2.0)?,
                 idx(offset + 3.0)?,
             ]);
-            pattern.extend([offset, offset + 1.0, offset + 2.0, offset, offset + 2.0, offset + 3.0]);
+            pattern.extend([
+                offset,
+                offset + 1.0,
+                offset + 2.0,
+                offset,
+                offset + 2.0,
+                offset + 3.0,
+            ]);
         } else if count > 4.0 {
             if !points.is_empty() {
                 let mut face = Vec::new();
@@ -419,11 +479,16 @@ fn find_uv_primvar(attrs: &Attrs) -> (Option<UsdValue>, Option<UsdValue>) {
         let tn = attrs.get(&format!("{k}:typeName"));
         if let Some(UsdValue::String(t)) = tn {
             if t.contains("texCoord") {
-                return (attrs.get(k).cloned(), attrs.get(&format!("{k}:indices")).cloned());
+                return (
+                    attrs.get(k).cloned(),
+                    attrs.get(&format!("{k}:indices")).cloned(),
+                );
             }
         }
     }
-    let uvs = truthy(attrs, "primvars:st").or_else(|| truthy(attrs, "primvars:UVMap")).cloned();
+    let uvs = truthy(attrs, "primvars:st")
+        .or_else(|| truthy(attrs, "primvars:UVMap"))
+        .cloned();
     (uvs, attrs.get("primvars:st:indices").cloned())
 }
 
@@ -446,7 +511,11 @@ fn has_len(v: Option<&UsdValue>) -> bool {
 
 fn parse_number(v: Option<&UsdValue>, fallback: f64) -> f64 {
     let n = v.map_or(f64::NAN, UsdValue::to_number);
-    if n.is_finite() { n } else { fallback }
+    if n.is_finite() {
+        n
+    } else {
+        fallback
+    }
 }
 
 fn color3(v: &UsdValue) -> [f64; 3] {
@@ -483,9 +552,13 @@ fn resolve_url(url: &str, path: &str) -> String {
     }
     let lower_path = path.to_ascii_lowercase();
     let mut path = path.to_owned();
-    if (lower_path.starts_with("http://") || lower_path.starts_with("https://")) && url.starts_with('/') {
+    if (lower_path.starts_with("http://") || lower_path.starts_with("https://"))
+        && url.starts_with('/')
+    {
         let scheme_end = lower_path.find("://").map_or(0, |i| i + 3);
-        let host_end = path[scheme_end..].find('/').map_or(path.len(), |i| scheme_end + i);
+        let host_end = path[scheme_end..]
+            .find('/')
+            .map_or(path.len(), |i| scheme_end + i);
         path.truncate(host_end);
     }
     let lu = url.to_ascii_lowercase();
@@ -522,7 +595,11 @@ fn match_variant_path(path: &str) -> Option<(&str, &str)> {
                 while j < b.len() && word(b[j]) {
                     j += 1;
                 }
-                if j > s2 && b.get(j) == Some(&b'}') && b.get(j + 1) == Some(&b'/') && j + 2 < b.len() {
+                if j > s2
+                    && b.get(j) == Some(&b'}')
+                    && b.get(j + 1) == Some(&b'/')
+                    && j + 2 < b.len()
+                {
                     return Some((&path[..i], &path[j + 2..]));
                 }
             }
@@ -573,12 +650,19 @@ fn find_refs(s: &str) -> Vec<(String, String, Option<String>)> {
 fn is_rotate_triple(op: &str) -> bool {
     matches!(
         op,
-        "xformOp:rotateXYZ" | "xformOp:rotateXZY" | "xformOp:rotateYXZ" | "xformOp:rotateYZX" | "xformOp:rotateZXY" | "xformOp:rotateZYX"
+        "xformOp:rotateXYZ"
+            | "xformOp:rotateXZY"
+            | "xformOp:rotateYXZ"
+            | "xformOp:rotateYZX"
+            | "xformOp:rotateZXY"
+            | "xformOp:rotateZYX"
     )
 }
 
 fn has_non_identity_transform(o: &UsdNode) -> bool {
-    o.position.iter().any(|&v| v != 0.0) || o.rotation.iter().any(|&v| v != 0.0) || o.scale.iter().any(|&v| v != 1.0)
+    o.position.iter().any(|&v| v != 0.0)
+        || o.rotation.iter().any(|&v| v != 0.0)
+        || o.scale.iter().any(|&v| v != 1.0)
 }
 
 /// `_findSingleMesh(group)` (removes the mesh it returns).
@@ -588,15 +672,23 @@ fn find_single_mesh(group: &mut UsdNode) -> Option<UsdNode> {
     }
     if group.children.len() == 1 {
         let child = &mut group.children[0];
-        if child.children.len() == 1 && child.children[0].is_mesh() && !has_non_identity_transform(child) {
+        if child.children.len() == 1
+            && child.children[0].is_mesh()
+            && !has_non_identity_transform(child)
+        {
             return Some(child.children.remove(0));
         }
     }
     None
 }
 
-fn primitive_geometry(g: Result<BufferGeometry, crate::GeometryError>, axis: &str) -> BufferGeometryData {
-    let Ok(mut g) = g else { return BufferGeometryData::new() };
+fn primitive_geometry(
+    g: Result<BufferGeometry, crate::GeometryError>,
+    axis: &str,
+) -> BufferGeometryData {
+    let Ok(mut g) = g else {
+        return BufferGeometryData::new();
+    };
     // USD defaults axis to "Z", three.js uses Y.
     let rotated = match axis {
         "X" => g.rotate_z((-PI / 2.0) as f32).map(|_| ()),
@@ -663,7 +755,11 @@ impl<'a, 'o> Composer<'a, 'o> {
         }
         self.build_indexes();
         let root_fields = self.spec("/").map(|s| &s.fields);
-        let rf = |k: &str| root_fields.and_then(|f| f.get(k)).filter(|v| !v.is_undefined());
+        let rf = |k: &str| {
+            root_fields
+                .and_then(|f| f.get(k))
+                .filter(|v| !v.is_undefined())
+        };
         self.fps = rf("timeCodesPerSecond")
             .filter(|v| v.truthy())
             .or_else(|| rf("framesPerSecond").filter(|v| v.truthy()))
@@ -699,9 +795,18 @@ impl<'a, 'o> Composer<'a, 'o> {
             if !matches!(tn, Some("Xform" | "Scope" | "Mesh")) {
                 continue;
             }
-            for op in ["xformOp:orient", "xformOp:rotateXYZ", "xformOp:translate", "xformOp:scale"] {
+            for op in [
+                "xformOp:orient",
+                "xformOp:rotateXYZ",
+                "xformOp:translate",
+                "xformOp:scale",
+            ] {
                 let p = format!("{path}.{op}");
-                if self.spec(&p).and_then(|s| s.fields.get("timeSamples")).is_some_and(UsdValue::truthy) {
+                if self
+                    .spec(&p)
+                    .and_then(|s| s.fields.get("timeSamples"))
+                    .is_some_and(UsdValue::truthy)
+                {
                     xf.push(p);
                 }
             }
@@ -711,7 +816,11 @@ impl<'a, 'o> Composer<'a, 'o> {
                         continue;
                     }
                     let p = format!("{path}.{prop}");
-                    if self.spec(&p).and_then(|s| s.fields.get("timeSamples")).is_some_and(UsdValue::truthy) {
+                    if self
+                        .spec(&p)
+                        .and_then(|s| s.fields.get("timeSamples"))
+                        .is_some_and(UsdValue::truthy)
+                    {
                         xf.push(p);
                     }
                 }
@@ -724,7 +833,12 @@ impl<'a, 'o> Composer<'a, 'o> {
     // Transforms
     // ------------------------------------------------------------------
 
-    fn apply_transform(&self, obj: &mut UsdNode, fields: &Attrs, attrs: &Attrs) -> Result<(), UsdError> {
+    fn apply_transform(
+        &self,
+        obj: &mut UsdNode,
+        fields: &Attrs,
+        attrs: &Attrs,
+    ) -> Result<(), UsdError> {
         let data = |k: &str| -> Option<&UsdValue> {
             match attrs.get(k) {
                 Some(v) => Some(v),
@@ -746,11 +860,27 @@ impl<'a, 'o> Composer<'a, 'o> {
                 let name = if inverse { &op[8..] } else { op.as_str() };
                 let mut temp: Option<M4> = None;
                 if name == "xformOp:transform" {
-                    if let Some(m) = data("xformOp:transform").filter(|m| m.truthy() && m.length() == Some(16)) {
+                    if let Some(m) =
+                        data("xformOp:transform").filter(|m| m.truthy() && m.length() == Some(16))
+                    {
                         let e = |i: usize| m.num_at(i);
                         temp = Some(xmath::set([
-                            e(0), e(4), e(8), e(12), e(1), e(5), e(9), e(13), e(2), e(6), e(10), e(14), e(3), e(7),
-                            e(11), e(15),
+                            e(0),
+                            e(4),
+                            e(8),
+                            e(12),
+                            e(1),
+                            e(5),
+                            e(9),
+                            e(13),
+                            e(2),
+                            e(6),
+                            e(10),
+                            e(14),
+                            e(3),
+                            e(7),
+                            e(11),
+                            e(15),
                         ]));
                     }
                 } else if name == "xformOp:translate" || name == "xformOp:translate:pivot" {
@@ -778,7 +908,10 @@ impl<'a, 'o> Composer<'a, 'o> {
                             &order,
                         ));
                     }
-                } else if name == "xformOp:rotateX" || name == "xformOp:rotateY" || name == "xformOp:rotateZ" {
+                } else if name == "xformOp:rotateX"
+                    || name == "xformOp:rotateY"
+                    || name == "xformOp:rotateZ"
+                {
                     if let Some(r) = data(name) {
                         let a = r.to_number() * PI / 180.0;
                         temp = Some(match name {
@@ -788,8 +921,15 @@ impl<'a, 'o> Composer<'a, 'o> {
                         });
                     }
                 } else if name == "xformOp:orient" {
-                    if let Some(q) = data("xformOp:orient").filter(|q| q.truthy() && q.length() == Some(4)) {
-                        temp = Some(xmath::rotation_quaternion([q.num_at(0), q.num_at(1), q.num_at(2), q.num_at(3)]));
+                    if let Some(q) =
+                        data("xformOp:orient").filter(|q| q.truthy() && q.length() == Some(4))
+                    {
+                        temp = Some(xmath::rotation_quaternion([
+                            q.num_at(0),
+                            q.num_at(1),
+                            q.num_at(2),
+                            q.num_at(3),
+                        ]));
                     }
                 }
                 if let Some(mut t) = temp {
@@ -829,7 +969,11 @@ impl<'a, 'o> Composer<'a, 'o> {
             };
         }
         if let Some(r) = data("xformOp:rotateXYZ").filter(|v| v.truthy()) {
-            obj.set_rotation([r.num_at(0) * PI / 180.0, r.num_at(1) * PI / 180.0, r.num_at(2) * PI / 180.0]);
+            obj.set_rotation([
+                r.num_at(0) * PI / 180.0,
+                r.num_at(1) * PI / 180.0,
+                r.num_at(2) * PI / 180.0,
+            ]);
         }
         if let Some(q) = data("xformOp:orient").filter(|v| v.truthy()) {
             if q.length() == Some(4) {
@@ -856,25 +1000,40 @@ impl<'a, 'o> Composer<'a, 'o> {
                             .push((path[ls + 1..].to_owned(), path.to_owned()));
                     }
                     Some(0) if path.len() > 1 => {
-                        self.children_by_path.entry("/".to_owned()).or_default().push((path[1..].to_owned(), path.to_owned()));
+                        self.children_by_path
+                            .entry("/".to_owned())
+                            .or_default()
+                            .push((path[1..].to_owned(), path.to_owned()));
                     }
                     _ => {}
                 }
                 let type_name = spec.fields.get("typeName").and_then(UsdValue::as_str);
                 if type_name == Some("Material") {
                     let parts: Vec<&str> = path.split('/').collect();
-                    let root = if parts.len() > 1 { format!("/{}", parts[1]) } else { "/".to_owned() };
-                    self.materials_by_root.entry(root).or_default().push(path.to_owned());
+                    let root = if parts.len() > 1 {
+                        format!("/{}", parts[1])
+                    } else {
+                        "/".to_owned()
+                    };
+                    self.materials_by_root
+                        .entry(root)
+                        .or_default()
+                        .push(path.to_owned());
                 }
                 if let Some(ls) = last_slash.filter(|&ls| ls > 0) {
                     if type_name == Some("Shader") {
                         let mut ancestor = &path[..ls];
                         while !ancestor.is_empty() {
                             let is_material = specs.get(ancestor).is_some_and(|s| {
-                                s.spec_type == SPEC_PRIM && s.fields.get("typeName").and_then(UsdValue::as_str) == Some("Material")
+                                s.spec_type == SPEC_PRIM
+                                    && s.fields.get("typeName").and_then(UsdValue::as_str)
+                                        == Some("Material")
                             });
                             if is_material {
-                                self.shaders_by_material.entry(ancestor.to_owned()).or_default().push(path.to_owned());
+                                self.shaders_by_material
+                                    .entry(ancestor.to_owned())
+                                    .or_default()
+                                    .push(path.to_owned());
                                 break;
                             }
                             match ancestor.rfind('/') {
@@ -884,12 +1043,18 @@ impl<'a, 'o> Composer<'a, 'o> {
                         }
                     }
                     if type_name == Some("GeomSubset") {
-                        self.subsets_by_mesh.entry(path[..ls].to_owned()).or_default().push(path.to_owned());
+                        self.subsets_by_mesh
+                            .entry(path[..ls].to_owned())
+                            .or_default()
+                            .push(path.to_owned());
                     }
                 }
             } else if spec.spec_type == SPEC_ATTRIBUTE || spec.spec_type == SPEC_RELATIONSHIP {
                 if let Some(dot) = path.rfind('.').filter(|&d| d > 0) {
-                    self.attributes_by_prim.entry(path[..dot].to_owned()).or_default().insert(&path[dot + 1..], ());
+                    self.attributes_by_prim
+                        .entry(path[..dot].to_owned())
+                        .or_default()
+                        .insert(&path[dot + 1..], ());
                 }
             }
         }
@@ -902,7 +1067,12 @@ impl<'a, 'o> Composer<'a, 'o> {
     /// `_buildHierarchy(parent, parentPath)`. The per-prim work lives in
     /// `build_prim`, which returns before the recursive call so that each
     /// nesting level costs only this small frame.
-    fn build_hierarchy(&mut self, parent: &mut UsdNode, parent_path: &str, depth: usize) -> Result<(), UsdError> {
+    fn build_hierarchy(
+        &mut self,
+        parent: &mut UsdNode,
+        parent_path: &str,
+        depth: usize,
+    ) -> Result<(), UsdError> {
         if depth > MAX_HIERARCHY_DEPTH {
             return Err(UsdError::Limit);
         }
@@ -947,8 +1117,14 @@ impl<'a, 'o> Composer<'a, 'o> {
     /// Body of the `_buildHierarchy` loop for one child prim.
     #[inline(never)]
     fn build_prim(&mut self, name: &str, path: &str, depth: usize) -> Result<Built, UsdError> {
-        let Some(spec) = self.spec(path).filter(|s| s.spec_type == SPEC_PRIM) else { return Ok(Built::Skip) };
-        let type_name = spec.fields.get("typeName").and_then(UsdValue::as_str).unwrap_or("");
+        let Some(spec) = self.spec(path).filter(|s| s.spec_type == SPEC_PRIM) else {
+            return Ok(Built::Skip);
+        };
+        let type_name = spec
+            .fields
+            .get("typeName")
+            .and_then(UsdValue::as_str)
+            .unwrap_or("");
         let type_truthy = spec.fields.get("typeName").is_some_and(UsdValue::truthy);
 
         let refs = self.references(spec);
@@ -1001,13 +1177,19 @@ impl<'a, 'o> Composer<'a, 'o> {
             "SkelAnimation" | "Material" | "Shader" | "GeomSubset" => return Ok(Built::Skip),
             "Mesh" => self.build_mesh(path, spec)?,
             "Camera" | "DistantLight" | "SphereLight" | "RectLight" | "DiskLight" => {
-                let mut obj = if type_name == "Camera" { self.build_camera(path) } else { self.build_light(path, type_name) };
+                let mut obj = if type_name == "Camera" {
+                    self.build_camera(path)
+                } else {
+                    self.build_light(path, type_name)
+                };
                 obj.name = name.to_owned();
                 let attrs = self.get_attributes(path);
                 self.apply_transform(&mut obj, &spec.fields, &attrs)?;
                 obj
             }
-            "Cube" | "Sphere" | "Cylinder" | "Cone" | "Capsule" => self.build_geom_primitive(path, spec, type_name)?,
+            "Cube" | "Sphere" | "Cylinder" | "Cone" | "Capsule" => {
+                self.build_geom_primitive(path, spec, type_name)?
+            }
             _ => {
                 let mut obj = UsdNode::new(name, UsdNodeKind::Object3D);
                 let attrs = self.get_attributes(path);
@@ -1021,8 +1203,14 @@ impl<'a, 'o> Composer<'a, 'o> {
     /// `_getVariantPaths(parentPath)`.
     fn variant_paths(&self, parent_path: &str) -> Vec<String> {
         let mut out = Vec::new();
-        let Some(spec) = self.spec(parent_path) else { return out };
-        let Some(children) = spec.fields.get("variantSetChildren").filter(|v| v.truthy() && v.has_length()) else {
+        let Some(spec) = self.spec(parent_path) else {
+            return out;
+        };
+        let Some(children) = spec
+            .fields
+            .get("variantSetChildren")
+            .filter(|v| v.truthy() && v.has_length())
+        else {
             return out;
         };
         let n = children.length().unwrap_or(0);
@@ -1043,7 +1231,11 @@ impl<'a, 'o> Composer<'a, 'o> {
             }
             if selected.is_none() {
                 let set_path = format!("{parent_path}/{{{set}=}}");
-                if let Some(vc) = self.spec(&set_path).and_then(|s| s.fields.get("variantChildren")).filter(|v| v.truthy()) {
+                if let Some(vc) = self
+                    .spec(&set_path)
+                    .and_then(|s| s.fields.get("variantChildren"))
+                    .filter(|v| v.truthy())
+                {
                     let first = vc.index(0);
                     if first.truthy() {
                         selected = Some(first.js_to_string());
@@ -1062,7 +1254,11 @@ impl<'a, 'o> Composer<'a, 'o> {
         if self.base_path.is_empty() {
             return clean.to_owned();
         }
-        let base = if self.base_path.ends_with('/') { self.base_path.clone() } else { format!("{}/", self.base_path) };
+        let base = if self.base_path.ends_with('/') {
+            self.base_path.clone()
+        } else {
+            format!("{}/", self.base_path)
+        };
         resolve_url(clean, &base)
     }
 
@@ -1076,7 +1272,9 @@ impl<'a, 'o> Composer<'a, 'o> {
         if ref_value.is_empty() {
             return Ok(None);
         }
-        let Some((_, file, prim)) = find_refs(ref_value).into_iter().next() else { return Ok(None) };
+        let Some((_, file, prim)) = find_refs(ref_value).into_iter().next() else {
+            return Ok(None);
+        };
         let resolved = self.resolve_file_path(&file);
         let mut merged = OrderedMap::new();
         for (k, v) in local.iter() {
@@ -1086,9 +1284,14 @@ impl<'a, 'o> Composer<'a, 'o> {
             merged.insert(k, v.clone());
         }
         let assets = self.assets;
-        let Some(UsdAsset::Layer(layer)) = assets.get(&resolved) else { return Ok(None) };
-        let base = resolved.rfind('/').map_or(String::new(), |i| resolved[..i].to_owned());
-        let mut nested = Composer::new(layer, assets, merged, &base, self.depth + 1, &mut *self.out);
+        let Some(UsdAsset::Layer(layer)) = assets.get(&resolved) else {
+            return Ok(None);
+        };
+        let base = resolved
+            .rfind('/')
+            .map_or(String::new(), |i| resolved[..i].to_owned());
+        let mut nested =
+            Composer::new(layer, assets, merged, &base, self.depth + 1, &mut *self.out);
         // The nested build continues this hierarchy's depth budget.
         nested.base_depth = depth + 1;
         let mut group = nested.compose()?;
@@ -1117,7 +1320,11 @@ impl<'a, 'o> Composer<'a, 'o> {
     /// `_getReferences(spec)`.
     fn references(&self, spec: &Spec) -> Vec<String> {
         let mut results = Vec::new();
-        if let Some(refs) = spec.fields.get("references").filter(|v| v.truthy() && v.has_length()) {
+        if let Some(refs) = spec
+            .fields
+            .get("references")
+            .filter(|v| v.truthy() && v.has_length())
+        {
             match refs.index(0) {
                 UsdValue::String(s) => results.extend(find_refs(&s).into_iter().map(|m| m.0)),
                 other => {
@@ -1204,13 +1411,17 @@ impl<'a, 'o> Composer<'a, 'o> {
     }
 
     fn collect_attributes(&self, path: &str, attrs: &mut Attrs) {
-        let Some(map) = self.attributes_by_prim.get(path) else { return };
+        let Some(map) = self.attributes_by_prim.get(path) else {
+            return;
+        };
         for name in map.keys() {
             let full = format!("{path}.{name}");
             if let Some(v) = self.resolve_attribute_value(&full, &mut Vec::new()) {
                 attrs.insert(name, v);
             }
-            let Some(spec) = self.spec(&full) else { continue };
+            let Some(spec) = self.spec(&full) else {
+                continue;
+            };
             if let Some(es) = spec.fields.get("elementSize").filter(|v| !v.is_undefined()) {
                 attrs.insert(format!("{name}:elementSize"), es.clone());
             }
@@ -1226,7 +1437,12 @@ impl<'a, 'o> Composer<'a, 'o> {
     // Prims
     // ------------------------------------------------------------------
 
-    fn build_geom_primitive(&mut self, path: &str, spec: &Spec, type_name: &str) -> Result<UsdNode, UsdError> {
+    fn build_geom_primitive(
+        &mut self,
+        path: &str,
+        spec: &Spec,
+        type_name: &str,
+    ) -> Result<UsdNode, UsdError> {
         let attrs = self.get_attributes(path);
         let name = path.rsplit('/').next().unwrap_or("").to_owned();
         let num = |k: &str, d: f64| truthy(&attrs, k).map_or(d, UsdValue::to_number) as f32;
@@ -1240,8 +1456,10 @@ impl<'a, 'o> Composer<'a, 'o> {
                 let (h, r) = (num("height", 2.0), num("radius", 1.0));
                 CylinderGeometry::try_new(r, r, h, 32, 1, false).map(Into::into)
             }
-            "Cone" => ConeGeometry::try_new(num("radius", 1.0), num("height", 2.0), 32, 1, false).map(Into::into),
-            _ => CapsuleGeometry::try_new(num("radius", 0.5), num("height", 1.0), 16, 32).map(Into::into),
+            "Cone" => ConeGeometry::try_new(num("radius", 1.0), num("height", 2.0), 32, 1, false)
+                .map(Into::into),
+            _ => CapsuleGeometry::try_new(num("radius", 0.5), num("height", 1.0), 16, 32)
+                .map(Into::into),
         };
         let axis = truthy(&attrs, "axis").map_or_else(|| "Z".to_owned(), UsdValue::js_to_string);
         let geometry = primitive_geometry(g, &axis);
@@ -1250,7 +1468,11 @@ impl<'a, 'o> Composer<'a, 'o> {
         let material = self.push_material(material);
         let mut mesh = UsdNode::new(
             name,
-            UsdNodeKind::Mesh(UsdMesh { geometry, material: UsdMaterialRef::Single(material), skin: None }),
+            UsdNodeKind::Mesh(UsdMesh {
+                geometry,
+                material: UsdMaterialRef::Single(material),
+                skin: None,
+            }),
         );
         self.apply_transform(&mut mesh, &spec.fields, &attrs)?;
         Ok(mesh)
@@ -1263,8 +1485,13 @@ impl<'a, 'o> Composer<'a, 'o> {
 
     fn build_mesh(&mut self, path: &str, spec: &Spec) -> Result<UsdNode, UsdError> {
         let attrs = self.get_attributes(path);
-        let non_empty = |k: &str| attrs.get(k).is_some_and(|v| v.truthy() && v.length().is_some_and(|n| n > 0));
-        let has_skinning = non_empty("primvars:skel:jointIndices") && non_empty("primvars:skel:jointWeights");
+        let non_empty = |k: &str| {
+            attrs
+                .get(k)
+                .is_some_and(|v| v.truthy() && v.length().is_some_and(|n| n > 0))
+        };
+        let has_skinning =
+            non_empty("primvars:skel:jointIndices") && non_empty("primvars:skel:jointWeights");
         let subsets = self.geom_subsets(path);
         let (geometry, mut materials, multi) = if !subsets.is_empty() {
             let geometry = self.build_geometry_with_subsets(&attrs, &subsets)?;
@@ -1277,7 +1504,11 @@ impl<'a, 'o> Composer<'a, 'o> {
             (geometry, mats, true)
         } else {
             let geometry = self.build_geometry(&attrs)?;
-            (geometry, vec![self.build_material(path, &spec.fields)?], false)
+            (
+                geometry,
+                vec![self.build_material(path, &spec.fields)?],
+                false,
+            )
         };
         apply_display_primvars(&mut materials, &attrs, subsets.is_empty());
         if !geometry.has_attribute("normal") {
@@ -1291,7 +1522,11 @@ impl<'a, 'o> Composer<'a, 'o> {
                 .or_else(|| self.spec(&format!("{path}.rel skel:skeleton")));
             let mut skeleton_path = None;
             if let Some(b) = binding {
-                if let Some(tp) = b.fields.get("targetPaths").filter(|v| v.truthy() && v.has_length()) {
+                if let Some(tp) = b
+                    .fields
+                    .get("targetPaths")
+                    .filter(|v| v.truthy() && v.has_length())
+                {
                     skeleton_path = Some(tp.index(0).js_to_string());
                 } else if let Some(d) = b.fields.get("default").filter(|v| v.truthy()) {
                     skeleton_path = Some(d.js_to_string().replace(['<', '>'], ""));
@@ -1305,11 +1540,22 @@ impl<'a, 'o> Composer<'a, 'o> {
         } else {
             None
         };
-        let ids: Vec<usize> = materials.into_iter().map(|m| self.push_material(m)).collect();
-        let material = if multi { UsdMaterialRef::Multi(ids) } else { UsdMaterialRef::Single(ids[0]) };
+        let ids: Vec<usize> = materials
+            .into_iter()
+            .map(|m| self.push_material(m))
+            .collect();
+        let material = if multi {
+            UsdMaterialRef::Multi(ids)
+        } else {
+            UsdMaterialRef::Single(ids[0])
+        };
         let mut mesh = UsdNode::new(
             path.rsplit('/').next().unwrap_or(""),
-            UsdNodeKind::Mesh(UsdMesh { geometry, material, skin }),
+            UsdNodeKind::Mesh(UsdMesh {
+                geometry,
+                material,
+                skin,
+            }),
         );
         self.apply_transform(&mut mesh, &spec.fields, &attrs)?;
         Ok(mesh)
@@ -1354,13 +1600,26 @@ impl<'a, 'o> Composer<'a, 'o> {
             let film_height = film_gauge / aspect.max(1.0);
             let fov = 2.0 * (0.5 * film_height / safe_focal).atan() * 180.0 / PI;
             (
-                UsdCameraProjection::Perspective { fov, aspect, near, far, film_gauge, film_offset: hao, focus },
+                UsdCameraProjection::Perspective {
+                    fov,
+                    aspect,
+                    near,
+                    far,
+                    film_gauge,
+                    film_offset: hao,
+                    focus,
+                },
                 if vao != 0.0 { Some(vao) } else { None },
             )
         };
         UsdNode::new(
             "",
-            UsdNodeKind::Camera(UsdCamera { projection: proj, f_stop, usd_projection: projection, vertical_aperture_offset }),
+            UsdNodeKind::Camera(UsdCamera {
+                projection: proj,
+                f_stop,
+                usd_projection: projection,
+                vertical_aperture_offset,
+            }),
         )
     }
 
@@ -1369,7 +1628,10 @@ impl<'a, 'o> Composer<'a, 'o> {
         let pn = |k: &str, d: f64| parse_number(attrs.get(k), d);
         let intensity = pn("inputs:intensity", 1.0);
         let mut color = truthy(&attrs, "inputs:color").map_or([1.0; 3], color3);
-        let enable_ct = matches!(attrs.get("inputs:enableColorTemperature"), Some(UsdValue::Bool(true)));
+        let enable_ct = matches!(
+            attrs.get("inputs:enableColorTemperature"),
+            Some(UsdValue::Bool(true))
+        );
         if enable_ct {
             let t = color_temperature(pn("inputs:colorTemperature", 6500.0));
             color = [color[0] * t[0], color[1] * t[1], color[2] * t[2]];
@@ -1391,16 +1653,32 @@ impl<'a, 'o> Composer<'a, 'o> {
                         decay: 2.0,
                     }
                 } else {
-                    UsdLightKind::Point { distance: 0.0, decay: 2.0 }
+                    UsdLightKind::Point {
+                        distance: 0.0,
+                        decay: 2.0,
+                    }
                 }
             }
-            "RectLight" => UsdLightKind::RectArea { width: pn("inputs:width", 1.0), height: pn("inputs:height", 1.0) },
+            "RectLight" => UsdLightKind::RectArea {
+                width: pn("inputs:width", 1.0),
+                height: pn("inputs:height", 1.0),
+            },
             _ => {
                 let side = pn("inputs:radius", 0.5) * 2.0;
-                UsdLightKind::RectArea { width: side, height: side }
+                UsdLightKind::RectArea {
+                    width: side,
+                    height: side,
+                }
             }
         };
-        let mut node = UsdNode::new("", UsdNodeKind::Light(UsdLight { kind, color, intensity }));
+        let mut node = UsdNode::new(
+            "",
+            UsdNodeKind::Light(UsdLight {
+                kind,
+                color,
+                intensity,
+            }),
+        );
         if target.is_some() {
             let mut t = UsdNode::new("", UsdNodeKind::LightTarget);
             t.position = [0.0, 0.0, -1.0];
@@ -1415,17 +1693,26 @@ impl<'a, 'o> Composer<'a, 'o> {
 
     fn geom_subsets(&self, mesh_path: &str) -> Vec<Subset> {
         let mut out = Vec::new();
-        let Some(paths) = self.subsets_by_mesh.get(mesh_path) else { return out };
+        let Some(paths) = self.subsets_by_mesh.get(mesh_path) else {
+            return out;
+        };
         for p in paths {
             let attrs = self.get_attributes(p);
-            let Some(indices) = nums(attrs.get("indices")).filter(|v| !v.is_empty()) else { continue };
-            out.push(Subset { indices, material_path: self.material_binding_target(p) });
+            let Some(indices) = nums(attrs.get("indices")).filter(|v| !v.is_empty()) else {
+                continue;
+            };
+            out.push(Subset {
+                indices,
+                material_path: self.material_binding_target(p),
+            });
         }
         out
     }
 
     fn binding_has_targets(spec: &Spec) -> bool {
-        spec.fields.get("targetPaths").is_some_and(|v| v.truthy() && v.has_length())
+        spec.fields
+            .get("targetPaths")
+            .is_some_and(|v| v.truthy() && v.has_length())
     }
 
     /// `_getMaterialBindingSpec(primPath)` -> spec path.
@@ -1456,7 +1743,9 @@ impl<'a, 'o> Composer<'a, 'o> {
         let mut resolved: Option<&Spec> = None;
         for i in 0..parts.len() {
             let ancestor = format!("/{}", parts[..=i].join("/"));
-            let Some(bp) = self.material_binding_spec(&ancestor) else { continue };
+            let Some(bp) = self.material_binding_spec(&ancestor) else {
+                continue;
+            };
             let Some(b) = self.spec(&bp) else { continue };
             if !Self::binding_has_targets(b) {
                 continue;
@@ -1470,15 +1759,30 @@ impl<'a, 'o> Composer<'a, 'o> {
             }
         }
         let first = resolved?.fields.get("targetPaths")?.index(0);
-        if first.truthy() { Some(first.js_to_string()) } else { None }
+        if first.truthy() {
+            Some(first.js_to_string())
+        } else {
+            None
+        }
     }
 
     /// `_getMaterialPath(meshPath, fields)`.
     fn material_path(&self, mesh_path: &str, fields: &Attrs) -> Option<String> {
-        let mut mp = fields.get("material:binding").filter(|v| v.truthy()).and_then(|b| {
-            let v = if b.is_js_array() { b.index(0) } else { b.clone() };
-            if v.truthy() { Some(v.js_to_string()) } else { None }
-        });
+        let mut mp = fields
+            .get("material:binding")
+            .filter(|v| v.truthy())
+            .and_then(|b| {
+                let v = if b.is_js_array() {
+                    b.index(0)
+                } else {
+                    b.clone()
+                };
+                if v.truthy() {
+                    Some(v.js_to_string())
+                } else {
+                    None
+                }
+            });
         if mp.is_none() {
             mp = self.material_binding_target(mesh_path);
         }
@@ -1495,7 +1799,11 @@ impl<'a, 'o> Composer<'a, 'o> {
                 if !p.starts_with(&prefix) || !p.ends_with(".material:binding") {
                     continue;
                 }
-                if let Some(tp) = spec.fields.get("targetPaths").filter(|v| v.truthy() && v.has_length()) {
+                if let Some(tp) = spec
+                    .fields
+                    .get("targetPaths")
+                    .filter(|v| v.truthy() && v.has_length())
+                {
                     paths.push(tp.index(0));
                 }
             }
@@ -1512,7 +1820,10 @@ impl<'a, 'o> Composer<'a, 'o> {
             if let Some(list) = self.materials_by_root.get(&root) {
                 let looks = format!("{root}/Looks/");
                 let mats = format!("{root}/Materials/");
-                mp = list.iter().find(|p| p.starts_with(&looks) || p.starts_with(&mats)).cloned();
+                mp = list
+                    .iter()
+                    .find(|p| p.starts_with(&looks) || p.starts_with(&mats))
+                    .cloned();
             }
         }
         if let Some(mp) = mp {
@@ -1521,7 +1832,10 @@ impl<'a, 'o> Composer<'a, 'o> {
         Ok(material)
     }
 
-    fn build_material_for_path(&mut self, material_path: Option<&str>) -> Result<UsdMaterial, UsdError> {
+    fn build_material_for_path(
+        &mut self,
+        material_path: Option<&str>,
+    ) -> Result<UsdMaterial, UsdError> {
         let mut m = UsdMaterial::default();
         if let Some(p) = material_path.filter(|p| !p.is_empty()) {
             self.apply_material(&mut m, p)?;
@@ -1530,12 +1844,23 @@ impl<'a, 'o> Composer<'a, 'o> {
     }
 
     /// `_applyMaterialBinding(mesh, primPath)`.
-    fn apply_material_binding(&mut self, mesh: &mut UsdNode, prim_path: &str) -> Result<(), UsdError> {
-        let Some(mp) = self.material_binding_target(prim_path) else { return Ok(()) };
+    fn apply_material_binding(
+        &mut self,
+        mesh: &mut UsdNode,
+        prim_path: &str,
+    ) -> Result<(), UsdError> {
+        let Some(mp) = self.material_binding_target(prim_path) else {
+            return Ok(());
+        };
         let mp = mp.strip_prefix('<').unwrap_or(&mp);
         let mp = mp.strip_suffix('>').unwrap_or(mp).to_owned();
-        let UsdNodeKind::Mesh(m) = &mesh.kind else { return Ok(()) };
-        let mut material = UsdMaterial { flat_shading: !m.geometry.has_attribute("normal"), ..Default::default() };
+        let UsdNodeKind::Mesh(m) = &mesh.kind else {
+            return Ok(());
+        };
+        let mut material = UsdMaterial {
+            flat_shading: !m.geometry.has_attribute("normal"),
+            ..Default::default()
+        };
         self.apply_material(&mut material, &mp)?;
         let id = self.push_material(material);
         if let UsdNodeKind::Mesh(m) = &mut mesh.kind {
@@ -1546,7 +1871,9 @@ impl<'a, 'o> Composer<'a, 'o> {
 
     fn pick_best_material(&self, paths: &[UsdValue]) -> UsdValue {
         for p in paths {
-            let Some(shaders) = self.shaders_by_material.get(&p.js_to_string()) else { continue };
+            let Some(shaders) = self.shaders_by_material.get(&p.js_to_string()) else {
+                continue;
+            };
             for s in shaders {
                 let attrs = self.get_attributes(s);
                 if attrs.get("info:id").and_then(UsdValue::as_str) == Some("UsdUVTexture")
@@ -1565,13 +1892,21 @@ impl<'a, 'o> Composer<'a, 'o> {
             .map(UsdValue::js_to_string)
     }
 
-    fn apply_material(&mut self, material: &mut UsdMaterial, material_path: &str) -> Result<(), UsdError> {
+    fn apply_material(
+        &mut self,
+        material: &mut UsdMaterial,
+        material_path: &str,
+    ) -> Result<(), UsdError> {
         if self.spec(material_path).is_none() {
             return Ok(());
         }
-        let Some(shaders) = self.shaders_by_material.get(material_path).cloned() else { return Ok(()) };
+        let Some(shaders) = self.shaders_by_material.get(material_path).cloned() else {
+            return Ok(());
+        };
         for path in shaders {
-            let Some(spec) = self.spec(&path) else { continue };
+            let Some(spec) = self.spec(&path) else {
+                continue;
+            };
             let attrs = self.get_attributes(&path);
             let info = self.info_id(&attrs, spec);
             match info.as_deref() {
@@ -1603,10 +1938,16 @@ impl<'a, 'o> Composer<'a, 'o> {
             .and_then(|s| s.fields.get("connectionPaths"))
             .filter(|v| v.truthy() && v.has_length())
         {
-            let n = if getter == TexGetter::OpenPbr { conns.length().unwrap_or(0) } else { 1 };
+            let n = if getter == TexGetter::OpenPbr {
+                conns.length().unwrap_or(0)
+            } else {
+                1
+            };
             for i in 0..n {
                 // A non-string connection path throws in the JS; ignored here.
-                let UsdValue::String(cp) = conns.index(i) else { continue };
+                let UsdValue::String(cp) = conns.index(i) else {
+                    continue;
+                };
                 let tex = match getter {
                     TexGetter::Preview => self.texture_from_connection(&cp)?,
                     TexGetter::OpenPbr => self.texture_from_open_pbr_connection(&cp, 0)?,
@@ -1625,10 +1966,15 @@ impl<'a, 'o> Composer<'a, 'o> {
     }
 
     fn tex_scale(&self, t: Option<usize>) -> Option<UsdValue> {
-        t.and_then(|t| self.out.textures[t].scale.clone()).filter(UsdValue::truthy)
+        t.and_then(|t| self.out.textures[t].scale.clone())
+            .filter(UsdValue::truthy)
     }
 
-    fn apply_preview_surface(&mut self, material: &mut UsdMaterial, shader_path: &str) -> Result<(), UsdError> {
+    fn apply_preview_surface(
+        &mut self,
+        material: &mut UsdMaterial,
+        shader_path: &str,
+    ) -> Result<(), UsdError> {
         let fields = self.get_attributes(shader_path);
         material.roughness = 0.5;
         let p = TexGetter::Preview;
@@ -1637,7 +1983,16 @@ impl<'a, 'o> Composer<'a, 'o> {
                 m.color = color3(c);
             }
         };
-        self.apply_texture_or_value(material, shader_path, &fields, "inputs:diffuseColor", TexSlot::Map, UsdColorSpace::Srgb, Some(set_color), p)?;
+        self.apply_texture_or_value(
+            material,
+            shader_path,
+            &fields,
+            "inputs:diffuseColor",
+            TexSlot::Map,
+            UsdColorSpace::Srgb,
+            Some(set_color),
+            p,
+        )?;
         if let Some(scale) = self.tex_scale(material.map) {
             if scale.is_js_array() && scale.length().unwrap_or(0) >= 3 {
                 material.color = color3(&scale);
@@ -1648,7 +2003,16 @@ impl<'a, 'o> Composer<'a, 'o> {
                 m.emissive = color3(c);
             }
         };
-        self.apply_texture_or_value(material, shader_path, &fields, "inputs:emissiveColor", TexSlot::Emissive, UsdColorSpace::Srgb, Some(set_emissive), p)?;
+        self.apply_texture_or_value(
+            material,
+            shader_path,
+            &fields,
+            "inputs:emissiveColor",
+            TexSlot::Emissive,
+            UsdColorSpace::Srgb,
+            Some(set_emissive),
+            p,
+        )?;
         if material.emissive_map.is_some() {
             if let Some(scale) = self.tex_scale(material.emissive_map) {
                 if scale.is_js_array() && scale.length().unwrap_or(0) >= 3 {
@@ -1658,19 +2022,55 @@ impl<'a, 'o> Composer<'a, 'o> {
                 material.emissive = [1.0; 3];
             }
         }
-        self.apply_texture_or_value(material, shader_path, &fields, "inputs:normal", TexSlot::Normal, UsdColorSpace::NoColorSpace, None, p)?;
+        self.apply_texture_or_value(
+            material,
+            shader_path,
+            &fields,
+            "inputs:normal",
+            TexSlot::Normal,
+            UsdColorSpace::NoColorSpace,
+            None,
+            p,
+        )?;
         if let Some(scale) = self.tex_scale(material.normal_map) {
             material.normal_scale = [scale.num_at(0) / 2.0, scale.num_at(1) / 2.0];
         }
         let set_rough: ValueCb = |m, v| m.roughness = v.to_number();
-        if self.apply_texture_or_value(material, shader_path, &fields, "inputs:roughness", TexSlot::Roughness, UsdColorSpace::NoColorSpace, Some(set_rough), p)? {
+        if self.apply_texture_or_value(
+            material,
+            shader_path,
+            &fields,
+            "inputs:roughness",
+            TexSlot::Roughness,
+            UsdColorSpace::NoColorSpace,
+            Some(set_rough),
+            p,
+        )? {
             material.roughness = 1.0;
         }
         let set_metal: ValueCb = |m, v| m.metalness = v.to_number();
-        if self.apply_texture_or_value(material, shader_path, &fields, "inputs:metallic", TexSlot::Metalness, UsdColorSpace::NoColorSpace, Some(set_metal), p)? {
+        if self.apply_texture_or_value(
+            material,
+            shader_path,
+            &fields,
+            "inputs:metallic",
+            TexSlot::Metalness,
+            UsdColorSpace::NoColorSpace,
+            Some(set_metal),
+            p,
+        )? {
             material.metalness = 1.0;
         }
-        self.apply_texture_or_value(material, shader_path, &fields, "inputs:occlusion", TexSlot::Ao, UsdColorSpace::NoColorSpace, None, p)?;
+        self.apply_texture_or_value(
+            material,
+            shader_path,
+            &fields,
+            "inputs:occlusion",
+            TexSlot::Ao,
+            UsdColorSpace::NoColorSpace,
+            None,
+            p,
+        )?;
         if let Some(ior) = get(&fields, "inputs:ior") {
             material.ior = ior.to_number();
         }
@@ -1679,7 +2079,16 @@ impl<'a, 'o> Composer<'a, 'o> {
                 m.specular_color = color3(c);
             }
         };
-        self.apply_texture_or_value(material, shader_path, &fields, "inputs:specularColor", TexSlot::SpecularColor, UsdColorSpace::Srgb, Some(set_spec), p)?;
+        self.apply_texture_or_value(
+            material,
+            shader_path,
+            &fields,
+            "inputs:specularColor",
+            TexSlot::SpecularColor,
+            UsdColorSpace::Srgb,
+            Some(set_spec),
+            p,
+        )?;
         if let Some(scale) = self.tex_scale(material.specular_color_map) {
             if scale.is_js_array() && scale.length().unwrap_or(0) >= 3 {
                 material.specular_color = color3(&scale);
@@ -1713,7 +2122,11 @@ impl<'a, 'o> Composer<'a, 'o> {
         Ok(())
     }
 
-    fn apply_open_pbr_surface(&mut self, material: &mut UsdMaterial, shader_path: &str) -> Result<(), UsdError> {
+    fn apply_open_pbr_surface(
+        &mut self,
+        material: &mut UsdMaterial,
+        shader_path: &str,
+    ) -> Result<(), UsdError> {
         let fields = self.get_attributes(shader_path);
         let o = TexGetter::OpenPbr;
         let set_color: ValueCb = |m, c| {
@@ -1721,7 +2134,16 @@ impl<'a, 'o> Composer<'a, 'o> {
                 m.color = color3(c);
             }
         };
-        self.apply_texture_or_value(material, shader_path, &fields, "inputs:base_color", TexSlot::Map, UsdColorSpace::Srgb, Some(set_color), o)?;
+        self.apply_texture_or_value(
+            material,
+            shader_path,
+            &fields,
+            "inputs:base_color",
+            TexSlot::Map,
+            UsdColorSpace::Srgb,
+            Some(set_color),
+            o,
+        )?;
         if let Some(scale) = self.tex_scale(material.map) {
             if scale.is_js_array() && scale.length().unwrap_or(0) >= 3 {
                 material.color = color3(&scale);
@@ -1732,19 +2154,46 @@ impl<'a, 'o> Composer<'a, 'o> {
                 m.metalness = n;
             }
         };
-        self.apply_texture_or_value(material, shader_path, &fields, "inputs:base_metalness", TexSlot::Metalness, UsdColorSpace::NoColorSpace, Some(set_metal), o)?;
+        self.apply_texture_or_value(
+            material,
+            shader_path,
+            &fields,
+            "inputs:base_metalness",
+            TexSlot::Metalness,
+            UsdColorSpace::NoColorSpace,
+            Some(set_metal),
+            o,
+        )?;
         let set_rough: ValueCb = |m, v| {
             if let Some(n) = v.as_number() {
                 m.roughness = n;
             }
         };
-        self.apply_texture_or_value(material, shader_path, &fields, "inputs:specular_roughness", TexSlot::Roughness, UsdColorSpace::NoColorSpace, Some(set_rough), o)?;
+        self.apply_texture_or_value(
+            material,
+            shader_path,
+            &fields,
+            "inputs:specular_roughness",
+            TexSlot::Roughness,
+            UsdColorSpace::NoColorSpace,
+            Some(set_rough),
+            o,
+        )?;
         let set_emissive: ValueCb = |m, c| {
             if c.is_js_array() && c.length().unwrap_or(0) >= 3 {
                 m.emissive = color3(c);
             }
         };
-        let has_emission_map = self.apply_texture_or_value(material, shader_path, &fields, "inputs:emission_color", TexSlot::Emissive, UsdColorSpace::Srgb, Some(set_emissive), o)?;
+        let has_emission_map = self.apply_texture_or_value(
+            material,
+            shader_path,
+            &fields,
+            "inputs:emission_color",
+            TexSlot::Emissive,
+            UsdColorSpace::Srgb,
+            Some(set_emissive),
+            o,
+        )?;
         let num = |k: &str| get(&fields, k).map(UsdValue::to_number);
         if let Some(lum) = num("inputs:emission_luminance").filter(|&l| l > 0.0) {
             if has_emission_map {
@@ -1759,9 +2208,12 @@ impl<'a, 'o> Composer<'a, 'o> {
             if let Some(d) = depth {
                 material.thickness = d.to_number();
             }
-            if let Some(tc) = get(&fields, "inputs:transmission_color").filter(|v| v.is_js_array()) {
+            if let Some(tc) = get(&fields, "inputs:transmission_color").filter(|v| v.is_js_array())
+            {
                 material.attenuation_color = color3(tc);
-                material.attenuation_distance = depth.filter(|d| d.truthy()).map_or(1.0, UsdValue::to_number);
+                material.attenuation_distance = depth
+                    .filter(|d| d.truthy())
+                    .map_or(1.0, UsdValue::to_number);
             }
         }
         if let Some(go) = num("inputs:geometry_opacity").filter(|&g| g < 1.0) {
@@ -1797,12 +2249,25 @@ impl<'a, 'o> Composer<'a, 'o> {
         if let Some(a) = num("inputs:specular_roughness_anisotropy").filter(|&a| a > 0.0) {
             material.anisotropy = a;
         }
-        self.apply_texture_or_value(material, shader_path, &fields, "inputs:geometry_normal", TexSlot::Normal, UsdColorSpace::NoColorSpace, None, o)?;
+        self.apply_texture_or_value(
+            material,
+            shader_path,
+            &fields,
+            "inputs:geometry_normal",
+            TexSlot::Normal,
+            UsdColorSpace::NoColorSpace,
+            None,
+            o,
+        )?;
         Ok(())
     }
 
     fn first_connection(&self, attr_path: &str) -> Option<String> {
-        let conns = self.spec(attr_path)?.fields.get("connectionPaths").filter(|v| v.has_length())?;
+        let conns = self
+            .spec(attr_path)?
+            .fields
+            .get("connectionPaths")
+            .filter(|v| v.has_length())?;
         match conns.index(0) {
             UsdValue::String(s) => Some(s),
             _ => None,
@@ -1810,15 +2275,26 @@ impl<'a, 'o> Composer<'a, 'o> {
     }
 
     /// `_getTextureFromOpenPBRConnection(connPath)`.
-    fn texture_from_open_pbr_connection(&mut self, conn_path: &str, depth: usize) -> Result<Option<usize>, UsdError> {
+    fn texture_from_open_pbr_connection(
+        &mut self,
+        conn_path: &str,
+        depth: usize,
+    ) -> Result<Option<usize>, UsdError> {
         if depth > MAX_CONNECTION_DEPTH {
             return Ok(None);
         }
-        let clean: String = conn_path.chars().filter(|&c| c != '<' && c != '>').collect();
+        let clean: String = conn_path
+            .chars()
+            .filter(|&c| c != '<' && c != '>')
+            .collect();
         let mut split = clean.split('.');
         let shader_path = split.next().unwrap_or("").to_owned();
-        let output_name = split.next().map_or_else(|| "undefined".to_owned(), str::to_owned);
-        let Some(spec) = self.spec(&shader_path) else { return Ok(None) };
+        let output_name = split
+            .next()
+            .map_or_else(|| "undefined".to_owned(), str::to_owned);
+        let Some(spec) = self.spec(&shader_path) else {
+            return Ok(None);
+        };
         let attrs = self.get_attributes(&shader_path);
         let info = self.info_id(&attrs, spec);
         let type_name = spec.fields.get("typeName").and_then(UsdValue::as_str);
@@ -1837,16 +2313,20 @@ impl<'a, 'o> Composer<'a, 'o> {
         };
         match info.as_deref() {
             Some("arnold:image") => {
-                return Ok(match truthy(&attrs, "inputs:filename").and_then(UsdValue::as_str) {
-                    Some(f) => self.load_texture_from_path(f),
-                    None => None,
-                });
+                return Ok(
+                    match truthy(&attrs, "inputs:filename").and_then(UsdValue::as_str) {
+                        Some(f) => self.load_texture_from_path(f),
+                        None => None,
+                    },
+                );
             }
             Some(i) if i.starts_with("ND_image_") => {
-                return Ok(match truthy(&attrs, "inputs:file").and_then(UsdValue::as_str) {
-                    Some(f) => self.load_texture_from_path(f),
-                    None => None,
-                });
+                return Ok(
+                    match truthy(&attrs, "inputs:file").and_then(UsdValue::as_str) {
+                        Some(f) => self.load_texture_from_path(f),
+                        None => None,
+                    },
+                );
             }
             Some("MayaND_fileTexture_color4") => return follow(self, "inputs:inColor"),
             Some(i) if i.starts_with("ND_convert_") => return follow(self, "inputs:in"),
@@ -1890,13 +2370,18 @@ impl<'a, 'o> Composer<'a, 'o> {
     /// `_getTextureFromConnection(connPath)` (UsdUVTexture chains).
     fn texture_from_connection(&mut self, conn_path: &str) -> Result<Option<usize>, UsdError> {
         let shader_path = conn_path.split('.').next().unwrap_or("");
-        let Some(spec) = self.spec(shader_path) else { return Ok(None) };
+        let Some(spec) = self.spec(shader_path) else {
+            return Ok(None);
+        };
         let attrs = self.get_attributes(shader_path);
         if self.info_id(&attrs, spec).as_deref() != Some("UsdUVTexture") {
             return Ok(None);
         }
         // A non-string inputs:file throws in the JS; ignored here.
-        let Some(file_path) = truthy(&attrs, "inputs:file").and_then(UsdValue::as_str).map(str::to_owned) else {
+        let Some(file_path) = truthy(&attrs, "inputs:file")
+            .and_then(UsdValue::as_str)
+            .map(str::to_owned)
+        else {
             return Ok(None);
         };
         let mut transform_attrs: Option<Attrs> = None;
@@ -1907,11 +2392,12 @@ impl<'a, 'o> Composer<'a, 'o> {
             if let Some(st_spec) = self.spec(&st_path) {
                 let st_attrs = self.get_attributes(&st_path);
                 let st_info = self.info_id(&st_attrs, st_spec);
-                let varname_channel = |a: &Attrs| match a.get("inputs:varname").and_then(UsdValue::as_str) {
-                    Some("st1") => 1,
-                    Some("st2") => 2,
-                    _ => 0,
-                };
+                let varname_channel =
+                    |a: &Attrs| match a.get("inputs:varname").and_then(UsdValue::as_str) {
+                        Some("st1") => 1,
+                        Some("st2") => 2,
+                        _ => 0,
+                    };
                 if st_info.as_deref() == Some("UsdTransform2d") {
                     if let Some(in_conn) = self.first_connection(&format!("{st_path}.inputs:in")) {
                         let c: String = in_conn.chars().filter(|&c| c != '<' && c != '>').collect();
@@ -1933,7 +2419,13 @@ impl<'a, 'o> Composer<'a, 'o> {
         }
         let scale = truthy(&attrs, "inputs:scale").cloned();
         let bias = truthy(&attrs, "inputs:bias").cloned();
-        let join = |v: &UsdValue| if v.length().is_some() { v.js_join(",") } else { v.js_to_string() };
+        let join = |v: &UsdValue| {
+            if v.length().is_some() {
+                v.js_join(",")
+            } else {
+                v.js_to_string()
+            }
+        };
         let mut cache_key = file_path.clone();
         if let Some(s) = &scale {
             cache_key.push_str(":s");
@@ -1946,7 +2438,8 @@ impl<'a, 'o> Composer<'a, 'o> {
         if let Some(&t) = self.texture_cache.get(&cache_key) {
             return Ok(Some(t));
         }
-        let Some(mut tex) = self.load_texture(&file_path, Some(&attrs), transform_attrs.as_ref()) else {
+        let Some(mut tex) = self.load_texture(&file_path, Some(&attrs), transform_attrs.as_ref())
+        else {
             return Ok(None);
         };
         if scale.is_some() {
@@ -1964,7 +2457,12 @@ impl<'a, 'o> Composer<'a, 'o> {
     }
 
     /// `_loadTexture(filePath, textureAttrs, transformAttrs)`.
-    fn load_texture(&self, file_path: &str, texture_attrs: Option<&Attrs>, transform_attrs: Option<&Attrs>) -> Option<UsdTexture> {
+    fn load_texture(
+        &self,
+        file_path: &str,
+        texture_attrs: Option<&Attrs>,
+        transform_attrs: Option<&Attrs>,
+    ) -> Option<UsdTexture> {
         let clean = file_path.strip_prefix('@').unwrap_or(file_path);
         let clean = clean.strip_suffix('@').unwrap_or(clean);
         let resolved = self.resolve_file_path(clean);
@@ -1979,7 +2477,11 @@ impl<'a, 'o> Composer<'a, 'o> {
             Some(k) => self.asset_source(&k)?,
             None => {
                 let base = clean.rsplit('/').next().unwrap_or("");
-                let hit = self.assets.keys().find(|k| k.ends_with(base)).map(str::to_owned);
+                let hit = self
+                    .assets
+                    .keys()
+                    .find(|k| k.ends_with(base))
+                    .map(str::to_owned);
                 match hit {
                     Some(k) => self.asset_source(&k)?,
                     // Standalone layers: URL relative to basePath; otherwise
@@ -1995,10 +2497,14 @@ impl<'a, 'o> Composer<'a, 'o> {
             t.wrap_t = wrap_mode(a.get("inputs:wrapT"));
         }
         if let Some(a) = transform_attrs {
-            if let Some(s) = truthy(a, "inputs:scale").filter(|v| v.is_js_array() && v.length().unwrap_or(0) >= 2) {
+            if let Some(s) = truthy(a, "inputs:scale")
+                .filter(|v| v.is_js_array() && v.length().unwrap_or(0) >= 2)
+            {
                 t.repeat = [s.num_at(0), s.num_at(1)];
             }
-            if let Some(tr) = truthy(a, "inputs:translation").filter(|v| v.is_js_array() && v.length().unwrap_or(0) >= 2) {
+            if let Some(tr) = truthy(a, "inputs:translation")
+                .filter(|v| v.is_js_array() && v.length().unwrap_or(0) >= 2)
+            {
                 t.offset = [tr.num_at(0), tr.num_at(1)];
             }
             if let Some(r) = a.get("inputs:rotation").and_then(UsdValue::as_number) {
@@ -2022,7 +2528,9 @@ impl<'a, 'o> Composer<'a, 'o> {
     /// `_buildGeometry(path, fields)` without skinning attributes.
     fn build_geometry(&self, attrs: &Attrs) -> Result<BufferGeometryData, UsdError> {
         let mut g = BufferGeometryData::new();
-        let Some(points) = nums(attrs.get("points")).filter(|p| !p.is_empty()) else { return Ok(g) };
+        let Some(points) = nums(attrs.get("points")).filter(|p| !p.is_empty()) else {
+            return Ok(g);
+        };
         let fvi = nums(attrs.get("faceVertexIndices"));
         let fvc = nums(attrs.get("faceVertexCounts"));
         let holes = build_hole_map(attrs.get("primvars:arnold:polygon_holes"));
@@ -2041,11 +2549,16 @@ impl<'a, 'o> Composer<'a, 'o> {
         set_attr(&mut g, "position", &positions, 3)?;
 
         let normals_v = truthy(attrs, "normals").or_else(|| truthy(attrs, "primvars:normals"));
-        let normal_idx = nums(truthy(attrs, "normals:indices").or_else(|| truthy(attrs, "primvars:normals:indices")));
+        let normal_idx = nums(
+            truthy(attrs, "normals:indices").or_else(|| truthy(attrs, "primvars:normals:indices")),
+        );
         let scheme = attrs.get("subdivisionScheme").and_then(UsdValue::as_str);
         if let Some(normals) = nums(normals_v).filter(|n| !n.is_empty()) {
             let mut data = normals.clone();
-            if let (Some(ni), Some(p)) = (normal_idx.as_ref().filter(|n| !n.is_empty()), pattern.as_ref()) {
+            if let (Some(ni), Some(p)) = (
+                normal_idx.as_ref().filter(|n| !n.is_empty()),
+                pattern.as_ref(),
+            ) {
                 data = expand(&normals, &apply_pattern(ni, p), 3)?;
             } else if normals.len() == points.len() {
                 if let Some(i) = indices.as_ref().filter(|i| !i.is_empty()) {
@@ -2067,32 +2580,57 @@ impl<'a, 'o> Composer<'a, 'o> {
         let (uvs, uv_idx) = find_uv_primvar(attrs);
         let nfv = fvi.as_ref().map_or(0.0, |v| v.len() as f64);
         let np = points.len() as f64;
-        let uv_set = |g: &mut BufferGeometryData, name: &str, uvs: Option<&UsdValue>, uv_idx: Option<&UsdValue>| -> Result<(), UsdError> {
-            let Some(uvs) = nums(uvs).filter(|u| !u.is_empty()) else { return Ok(()) };
+        let uv_set = |g: &mut BufferGeometryData,
+                      name: &str,
+                      uvs: Option<&UsdValue>,
+                      uv_idx: Option<&UsdValue>|
+         -> Result<(), UsdError> {
+            let Some(uvs) = nums(uvs).filter(|u| !u.is_empty()) else {
+                return Ok(());
+            };
             let uv_idx = nums(uv_idx);
             let mut data = uvs.clone();
             let nu = uvs.len() as f64;
-            if let (Some(ui), Some(p)) = (uv_idx.as_ref().filter(|u| !u.is_empty()), pattern.as_ref()) {
+            if let (Some(ui), Some(p)) =
+                (uv_idx.as_ref().filter(|u| !u.is_empty()), pattern.as_ref())
+            {
                 data = expand(&uvs, &apply_pattern(ui, p), 2)?;
             } else if indices.is_some() && nu / 2.0 == np / 3.0 {
                 data = expand(&uvs, indices.as_deref().unwrap_or(&[]), 2)?;
             } else if pattern.is_some() && nu / 2.0 == nfv {
                 let id = identity(nfv)?;
-                data = expand(&uvs, &apply_pattern(&id, pattern.as_deref().unwrap_or(&[])), 2)?;
+                data = expand(
+                    &uvs,
+                    &apply_pattern(&id, pattern.as_deref().unwrap_or(&[])),
+                    2,
+                )?;
             }
             set_attr(g, name, &data, 2)
         };
         uv_set(&mut g, "uv", uvs.as_ref(), uv_idx.as_ref())?;
-        uv_set(&mut g, "uv1", attrs.get("primvars:st1"), attrs.get("primvars:st1:indices"))?;
+        uv_set(
+            &mut g,
+            "uv1",
+            attrs.get("primvars:st1"),
+            attrs.get("primvars:st1:indices"),
+        )?;
         Ok(g)
     }
 
     /// `_buildGeometryWithSubsets(fields, geomSubsets)` without skinning.
-    fn build_geometry_with_subsets(&self, attrs: &Attrs, subsets: &[Subset]) -> Result<BufferGeometryData, UsdError> {
+    fn build_geometry_with_subsets(
+        &self,
+        attrs: &Attrs,
+        subsets: &[Subset],
+    ) -> Result<BufferGeometryData, UsdError> {
         let mut g = BufferGeometryData::new();
-        let Some(points) = nums(attrs.get("points")).filter(|p| !p.is_empty()) else { return Ok(g) };
+        let Some(points) = nums(attrs.get("points")).filter(|p| !p.is_empty()) else {
+            return Ok(g);
+        };
         let fvi = nums(attrs.get("faceVertexIndices"));
-        let Some(fvc) = nums(attrs.get("faceVertexCounts")).filter(|c| !c.is_empty()) else { return Ok(g) };
+        let Some(fvc) = nums(attrs.get("faceVertexCounts")).filter(|c| !c.is_empty()) else {
+            return Ok(g);
+        };
         let holes = build_hole_map(attrs.get("primvars:arnold:polygon_holes"));
         let (uvs_v, uv_idx_v) = find_uv_primvar(attrs);
         let uvs = nums(uvs_v.as_ref());
@@ -2100,7 +2638,9 @@ impl<'a, 'o> Composer<'a, 'o> {
         let uvs2 = nums(attrs.get("primvars:st1"));
         let uv2_idx = nums(attrs.get("primvars:st1:indices"));
         let normals = nums(truthy(attrs, "normals").or_else(|| truthy(attrs, "primvars:normals")));
-        let normal_idx = nums(truthy(attrs, "normals:indices").or_else(|| truthy(attrs, "primvars:normals:indices")));
+        let normal_idx = nums(
+            truthy(attrs, "normals:indices").or_else(|| truthy(attrs, "primvars:normals:indices")),
+        );
 
         let mut face_tri_offset = Vec::with_capacity(fvc.len());
         let mut tri_count = 0.0f64;
@@ -2109,7 +2649,11 @@ impl<'a, 'o> Composer<'a, 'o> {
             if holes.hole_faces.contains(&key(i as f64)) {
                 continue;
             }
-            match holes.parent_to_holes.get(&key(i as f64)).filter(|h| !h.is_empty()) {
+            match holes
+                .parent_to_holes
+                .get(&key(i as f64))
+                .filter(|h| !h.is_empty())
+            {
                 Some(hs) => {
                     let mut total = count;
                     for &h in hs {
@@ -2124,7 +2668,9 @@ impl<'a, 'o> Composer<'a, 'o> {
         if !(tri_count >= 0.0 && tri_count.fract() == 0.0) || tri_count * 9.0 > MAX_SCALARS as f64 {
             // Non-integer or negative counts (JS typed-array RangeError or
             // undefined subset slots).
-            return Err(UsdError::Malformed("Mesh: invalid triangle count for GeomSubsets"));
+            return Err(UsdError::Malformed(
+                "Mesh: invalid triangle count for GeomSubsets",
+            ));
         }
         let tc = tri_count as usize;
         let mut tri_to_subset = vec![-1i32; tc];
@@ -2153,24 +2699,34 @@ impl<'a, 'o> Composer<'a, 'o> {
         sorted.sort_by_key(|s| s.1);
         let mut current = sorted.first().map_or(-1, |s| s.1);
         let mut group_start = 0usize;
+        #[allow(clippy::needless_range_loop)]
         for i in 0..sorted.len() {
             if sorted[i].1 != current {
                 if current >= 0 {
-                    g.add_group(group_start * 3, (i - group_start) * 3, current as usize).map_err(|_| UsdError::Limit)?;
+                    g.add_group(group_start * 3, (i - group_start) * 3, current as usize)
+                        .map_err(|_| UsdError::Limit)?;
                 }
                 current = sorted[i].1;
                 group_start = i;
             }
         }
         if current >= 0 && sorted.len() > group_start {
-            g.add_group(group_start * 3, (sorted.len() - group_start) * 3, current as usize)
-                .map_err(|_| UsdError::Limit)?;
+            g.add_group(
+                group_start * 3,
+                (sorted.len() - group_start) * 3,
+                current as usize,
+            )
+            .map_err(|_| UsdError::Limit)?;
         }
 
         let (orig, pattern) = triangulate_with_pattern(fvi.as_deref(), &fvc, &points, &holes)?;
         let nfv: f64 = fvc.iter().sum();
-        let fv_identity = if (uvs.is_some() && uv_idx.is_none() && uvs.as_ref().map_or(0.0, |u| u.len() as f64) / 2.0 == nfv)
-            || (uvs2.is_some() && uv2_idx.is_none() && uvs2.as_ref().map_or(0.0, |u| u.len() as f64) / 2.0 == nfv)
+        let fv_identity = if (uvs.is_some()
+            && uv_idx.is_none()
+            && uvs.as_ref().map_or(0.0, |u| u.len() as f64) / 2.0 == nfv)
+            || (uvs2.is_some()
+                && uv2_idx.is_none()
+                && uvs2.as_ref().map_or(0.0, |u| u.len() as f64) / 2.0 == nfv)
         {
             Some(apply_pattern(&identity(nfv)?, &pattern))
         } else {
@@ -2178,16 +2734,23 @@ impl<'a, 'o> Composer<'a, 'o> {
         };
         let orig_uv_idx = match &uv_idx {
             Some(ui) => Some(apply_pattern(ui, &pattern)),
-            None if uvs.as_ref().is_some_and(|u| u.len() as f64 / 2.0 == nfv) => fv_identity.clone(),
+            None if uvs.as_ref().is_some_and(|u| u.len() as f64 / 2.0 == nfv) => {
+                fv_identity.clone()
+            }
             None => None,
         };
         let orig_uv2_idx = match &uv2_idx {
             Some(ui) => Some(apply_pattern(ui, &pattern)),
-            None if uvs2.as_ref().is_some_and(|u| u.len() as f64 / 2.0 == nfv) => fv_identity.clone(),
+            None if uvs2.as_ref().is_some_and(|u| u.len() as f64 / 2.0 == nfv) => {
+                fv_identity.clone()
+            }
             None => None,
         };
-        let has_indexed_normals = normals.is_some() && normal_idx.as_ref().is_some_and(|n| !n.is_empty());
-        let has_fv_normals = normals.as_ref().is_some_and(|n| n.len() as f64 / 3.0 == nfv);
+        let has_indexed_normals =
+            normals.is_some() && normal_idx.as_ref().is_some_and(|n| !n.is_empty());
+        let has_fv_normals = normals
+            .as_ref()
+            .is_some_and(|n| n.len() as f64 / 3.0 == nfv);
         let orig_normal_idx = if has_indexed_normals {
             normal_idx.as_ref().map(|ni| apply_pattern(ni, &pattern))
         } else if has_fv_normals {
@@ -2196,7 +2759,11 @@ impl<'a, 'o> Composer<'a, 'o> {
             None
         };
         let scheme = attrs.get("subdivisionScheme").and_then(UsdValue::as_str);
-        let vertex_normals = if normals.is_none() && !orig.is_empty() && scheme != Some("none") && scheme != Some("bilinear") {
+        let vertex_normals = if normals.is_none()
+            && !orig.is_empty()
+            && scheme != Some("none")
+            && scheme != Some("bilinear")
+        {
             Some(compute_vertex_normals(&points, &orig)?)
         } else {
             None
@@ -2206,7 +2773,8 @@ impl<'a, 'o> Composer<'a, 'o> {
         let mut positions = vec![0f64; vc * 3];
         let mut uv_data = uvs.as_ref().map(|_| vec![0f64; vc * 2]);
         let mut uv1_data = uvs2.as_ref().map(|_| vec![0f64; vc * 2]);
-        let mut normal_data = (normals.is_some() || vertex_normals.is_some()).then(|| vec![0f64; vc * 3]);
+        let mut normal_data =
+            (normals.is_some() || vertex_normals.is_some()).then(|| vec![0f64; vc * 3]);
         let np = points.len() as f64;
         for (i, &(orig_tri, _)) in sorted.iter().enumerate() {
             for v in 0..3 {
@@ -2220,7 +2788,9 @@ impl<'a, 'o> Composer<'a, 'o> {
                     (uv_data.as_mut(), uvs.as_ref(), orig_uv_idx.as_ref()),
                     (uv1_data.as_mut(), uvs2.as_ref(), orig_uv2_idx.as_ref()),
                 ] {
-                    let (Some(data), Some(src)) = (data, src) else { continue };
+                    let (Some(data), Some(src)) = (data, src) else {
+                        continue;
+                    };
                     if let Some(idx) = idx {
                         let u = at(idx, oi);
                         data[ni * 2] = at(src, u * 2.0);
@@ -2262,6 +2832,7 @@ impl<'a, 'o> Composer<'a, 'o> {
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 enum Built {
     Skip,
     Node(UsdNode),
@@ -2275,7 +2846,11 @@ struct Subset {
 }
 
 fn url_source(url: &str) -> Option<UsdTextureSource> {
-    if url.is_empty() { None } else { Some(UsdTextureSource::Url(url.to_owned())) }
+    if url.is_empty() {
+        None
+    } else {
+        Some(UsdTextureSource::Url(url.to_owned()))
+    }
 }
 
 fn wrap_mode(v: Option<&UsdValue>) -> UsdWrapping {
@@ -2288,7 +2863,9 @@ fn wrap_mode(v: Option<&UsdValue>) -> UsdWrapping {
 
 /// `_applyDisplayPrimvars(material, attrs, applyOpacity)`.
 fn apply_display_primvars(materials: &mut [UsdMaterial], attrs: &Attrs, apply_opacity: bool) {
-    if let Some(dc) = truthy(attrs, "primvars:displayColor").filter(|v| v.length().unwrap_or(0) >= 3) {
+    if let Some(dc) =
+        truthy(attrs, "primvars:displayColor").filter(|v| v.length().unwrap_or(0) >= 3)
+    {
         for m in materials.iter_mut() {
             if m.color == [1.0, 1.0, 1.0] && m.map.is_none() {
                 m.color = color3(dc);

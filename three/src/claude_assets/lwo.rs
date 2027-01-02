@@ -60,7 +60,9 @@ mod material;
 
 use std::fmt;
 
-pub use geometry::{LwoLineMaterial, LwoMaterialSlot, LwoMesh, LwoMeshKind, LwoMeshMaterial, LwoPointsMaterial};
+pub use geometry::{
+    LwoLineMaterial, LwoMaterialSlot, LwoMesh, LwoMeshKind, LwoMeshMaterial, LwoPointsMaterial,
+};
 pub use iff::{IffObject, IffTree, IffValue, JsMap, ObjId};
 pub use material::{LwoMaterial, LwoMaterialKind, LwoTexture};
 
@@ -121,15 +123,25 @@ pub struct LWOLoader {
 }
 
 impl LWOLoader {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
     /// `setPath`.
-    pub fn set_path(&mut self, path: &str) -> &mut Self { self.path = path.to_owned(); self }
+    pub fn set_path(&mut self, path: &str) -> &mut Self {
+        self.path = path.to_owned();
+        self
+    }
     /// `setResourcePath`.
-    pub fn set_resource_path(&mut self, path: &str) -> &mut Self { self.resource_path = path.to_owned(); self }
+    pub fn set_resource_path(&mut self, path: &str) -> &mut Self {
+        self.resource_path = path.to_owned();
+        self
+    }
 
     /// Only the IFF stage: `new IFFParser().parse( buffer )`.
     pub fn parse_tree(&self, data: &[u8]) -> Result<IffTree, LwoError> {
-        if data.len() > MAX_INPUT_BYTES { return Err(LwoError::Limit); }
+        if data.len() > MAX_INPUT_BYTES {
+            return Err(LwoError::Limit);
+        }
         iff::IffParser::parse(data)
     }
 
@@ -141,9 +153,18 @@ impl LWOLoader {
     }
 
     /// `parse( iffBuffer, path, modelName )`.
-    pub fn parse_with_model_name(&self, data: &[u8], path: &str, model_name: Option<&str>) -> Result<LwoResult, LwoError> {
+    pub fn parse_with_model_name(
+        &self,
+        data: &[u8],
+        path: &str,
+        model_name: Option<&str>,
+    ) -> Result<LwoResult, LwoError> {
         let tree = self.parse_tree(data)?;
-        let base = if self.resource_path.is_empty() { path } else { self.resource_path.as_str() };
+        let base = if self.resource_path.is_empty() {
+            path
+        } else {
+            self.resource_path.as_str()
+        };
         geometry::parse_tree(&tree, base, model_name.unwrap_or("undefined"))
     }
 
@@ -151,7 +172,11 @@ impl LWOLoader {
     /// the part of `url` before `"Objects"` (`"./"` if absent), and the model
     /// name is the file name of `url` without extension.
     pub fn parse_url(&self, data: &[u8], url: &str) -> Result<LwoResult, LwoError> {
-        let path = if self.path.is_empty() { extract_parent_url(url, "Objects") } else { self.path.clone() };
+        let path = if self.path.is_empty() {
+            extract_parent_url(url, "Objects")
+        } else {
+            self.path.clone()
+        };
         let model_name = model_name_from_url(url, &path)?;
         self.parse_with_model_name(data, &path, Some(&model_name))
     }
@@ -159,7 +184,10 @@ impl LWOLoader {
 
 /// `extractParentUrl( url, dir )`.
 pub fn extract_parent_url(url: &str, dir: &str) -> String {
-    match url.find(dir) { Some(i) => url[..i].to_owned(), None => "./".to_owned() }
+    match url.find(dir) {
+        Some(i) => url[..i].to_owned(),
+        None => "./".to_owned(),
+    }
 }
 
 /// `url.split( path ).pop().split( '.' )[ 0 ]`.

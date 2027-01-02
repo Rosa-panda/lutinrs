@@ -79,14 +79,18 @@
 use super::amf::{js_int_to_string, js_parse_float, js_parse_int, js_to_number, js_to_uint32};
 use super::archive::{self, ArchiveError};
 use super::xml::{self, local_name, XmlElement, XmlError};
-use crate::{AttributeError, BufferAttribute, BufferGeometryData, Color, ColorSpace, TextureFilter, Wrapping};
+use crate::{
+    AttributeError, BufferAttribute, BufferGeometryData, Color, ColorSpace, TextureFilter, Wrapping,
+};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 /// `Loader.DEFAULT_MATERIAL_NAME` in r188.
 pub const DEFAULT_MATERIAL_NAME: &str = "__DEFAULT";
-pub const NS_BEAM_LATTICE: &str = "http://schemas.microsoft.com/3dmanufacturing/beamlattice/2017/02";
-pub const NS_BEAM_LATTICE_BALLS: &str = "http://schemas.microsoft.com/3dmanufacturing/beamlattice/balls/2020/07";
+pub const NS_BEAM_LATTICE: &str =
+    "http://schemas.microsoft.com/3dmanufacturing/beamlattice/2017/02";
+pub const NS_BEAM_LATTICE_BALLS: &str =
+    "http://schemas.microsoft.com/3dmanufacturing/beamlattice/balls/2020/07";
 
 const MAX_NODES: usize = 1_000_000;
 const MAX_DEPTH: usize = 256;
@@ -218,7 +222,11 @@ pub enum ThreeMfImplicitOperation {
     Ports(ThreeMfImplicitPorts),
     /// Any other operator node: `op`, `identifier` and one port map per
     /// child keyed by `nodeName.substring(2)`.
-    Node { op: String, identifier: Option<String>, inputs: Vec<(String, ThreeMfImplicitPorts)> },
+    Node {
+        op: String,
+        identifier: Option<String>,
+        inputs: Vec<(String, ThreeMfImplicitPorts)>,
+    },
 }
 
 /// `parseImplicitFunctionNode` result (data only in r188 too).
@@ -477,7 +485,9 @@ pub struct ThreeMFLoader {
 impl fmt::Debug for ThreeMFLoader {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let ns: Vec<&str> = self.available_extensions.iter().map(|e| e.ns()).collect();
-        f.debug_struct("ThreeMFLoader").field("available_extensions", &ns).finish()
+        f.debug_struct("ThreeMFLoader")
+            .field("available_extensions", &ns)
+            .finish()
     }
 }
 
@@ -531,11 +541,16 @@ fn matches_package_rels(file: &str) -> bool {
     // /\_rels\/.rels$/
     let c: Vec<char> = file.chars().collect();
     let n = c.len();
-    n >= 11 && c[n - 4..] == ['r', 'e', 'l', 's'] && c[n - 5] != '\n' && c[n - 11..n - 5] == ['_', 'r', 'e', 'l', 's', '/']
+    n >= 11
+        && c[n - 4..] == ['r', 'e', 'l', 's']
+        && c[n - 5] != '\n'
+        && c[n - 11..n - 5] == ['_', 'r', 'e', 'l', 's', '/']
 }
 fn matches_model_rels(file: &str) -> bool {
     // /3D\/_rels\/.*\.model\.rels$/
-    let Some(body) = file.strip_suffix(".model.rels") else { return false };
+    let Some(body) = file.strip_suffix(".model.rels") else {
+        return false;
+    };
     let mut from = 0;
     while let Some(p) = file[from..].find("3D/_rels/") {
         let start = from + p + "3D/_rels/".len();
@@ -548,12 +563,14 @@ fn matches_model_rels(file: &str) -> bool {
 }
 fn matches_root_model(file: &str) -> bool {
     // /^3D\/[^\/]*\.model$/
-    file.strip_prefix("3D/").is_some_and(|r| !r.contains('/') && r.ends_with(".model"))
+    file.strip_prefix("3D/")
+        .is_some_and(|r| !r.contains('/') && r.ends_with(".model"))
 }
 fn matches_sub_model(file: &str) -> bool {
     // /^3D\/.*\/[^\/]*\.model$/
     file.strip_prefix("3D/").is_some_and(|r| {
-        r.rfind('/').is_some_and(|i| r[i + 1..].ends_with(".model") && !r[..i].contains('\n'))
+        r.rfind('/')
+            .is_some_and(|i| r[i + 1..].ends_with(".model") && !r[..i].contains('\n'))
     })
 }
 fn matches_texture(file: &str) -> bool {
@@ -581,7 +598,9 @@ fn load_document(data: &[u8]) -> Result<ThreeMfDocument, ThreeMfError> {
             textures_part_names.push(file);
         }
     }
-    let rels_name = rels_name.ok_or(ThreeMfError::Malformed("cannot find relationship file `rels` in 3MF archive"))?;
+    let rels_name = rels_name.ok_or(ThreeMfError::Malformed(
+        "cannot find relationship file `rels` in 3MF archive",
+    ))?;
     let rels = parse_rels_xml(&archive::decode_text(&zip[rels_name]))?;
     let model_rels = match model_rels_name {
         Some(name) => Some(parse_rels_xml(&archive::decode_text(&zip[name]))?),
@@ -599,7 +618,9 @@ fn load_document(data: &[u8]) -> Result<ThreeMfDocument, ThreeMfError> {
         let model_node = if local_name(&root_el.name) == "model" {
             root_el
         } else {
-            first_descendant(&root_el, "model").cloned().ok_or(ThreeMfError::Malformed("no 3MF model element"))?
+            first_descendant(&root_el, "model")
+                .cloned()
+                .ok_or(ThreeMfError::Malformed("no 3MF model element"))?
         };
         let mut extensions = Vec::new();
         for (name, value) in &model_node.attributes {
@@ -619,12 +640,25 @@ fn load_document(data: &[u8]) -> Result<ThreeMfDocument, ThreeMfError> {
                 resources,
                 build,
                 xml: model_node,
-                extensions: if extensions.is_empty() { None } else { Some(extensions) },
+                extensions: if extensions.is_empty() {
+                    None
+                } else {
+                    Some(extensions)
+                },
             },
         ));
     }
-    let texture = textures_part_names.iter().map(|&n| (n.to_owned(), zip[n].clone())).collect();
-    Ok(ThreeMfDocument { rels, model_rels, model: model_parts, print_ticket: Vec::new(), texture })
+    let texture = textures_part_names
+        .iter()
+        .map(|&n| (n.to_owned(), zip[n].clone()))
+        .collect();
+    Ok(ThreeMfDocument {
+        rels,
+        model_rels,
+        model: model_parts,
+        print_ticket: Vec::new(),
+        texture,
+    })
 }
 
 fn parse_rels_xml(text: &str) -> Result<Vec<ThreeMfRelationship>, ThreeMfError> {
@@ -662,7 +696,13 @@ fn all_descendants<'a>(node: &'a XmlElement, name: &str) -> Vec<&'a XmlElement> 
 }
 /// `querySelectorAll('outer inner')` relative to `node`, document order.
 fn descendants_within<'a>(node: &'a XmlElement, outer: &str, inner: &str) -> Vec<&'a XmlElement> {
-    fn walk<'a>(n: &'a XmlElement, outer: &str, inner: &str, inside: bool, out: &mut Vec<&'a XmlElement>) {
+    fn walk<'a>(
+        n: &'a XmlElement,
+        outer: &str,
+        inner: &str,
+        inside: bool,
+        out: &mut Vec<&'a XmlElement>,
+    ) {
         for e in n.elements() {
             let ln = local_name(&e.name);
             if inside && ln == inner {
@@ -700,14 +740,24 @@ fn extend_scope(parent: &[(String, String)], el: &XmlElement) -> Scope {
     s
 }
 fn lookup_ns<'a>(scope: &'a [(String, String)], prefix: &str) -> Option<&'a str> {
-    scope.iter().rev().find(|(p, _)| p == prefix).map(|(_, u)| u.as_str())
+    scope
+        .iter()
+        .rev()
+        .find(|(p, _)| p == prefix)
+        .map(|(_, u)| u.as_str())
 }
 fn element_ns<'a>(scope: &'a [(String, String)], name: &str) -> Option<&'a str> {
     let prefix = name.split_once(':').map_or("", |(p, _)| p);
     lookup_ns(scope, prefix)
 }
 /// `getElementsByTagNameNS(ns, local)` with the scope of each element.
-fn descendants_ns<'a>(node: &'a XmlElement, scope: &[(String, String)], ns: &str, local: &str, out: &mut Vec<(&'a XmlElement, Scope)>) {
+fn descendants_ns<'a>(
+    node: &'a XmlElement,
+    scope: &[(String, String)],
+    ns: &str,
+    local: &str,
+    out: &mut Vec<(&'a XmlElement, Scope)>,
+) {
     for e in node.elements() {
         let s = extend_scope(scope, e);
         if local_name(&e.name) == local && element_ns(&s, &e.name) == Some(ns) {
@@ -717,16 +767,27 @@ fn descendants_ns<'a>(node: &'a XmlElement, scope: &[(String, String)], ns: &str
     }
 }
 /// `getAttributeNS(ns, local)`.
-fn attr_ns<'a>(el: &'a XmlElement, scope: &[(String, String)], ns: &str, local: &str) -> Option<&'a str> {
+fn attr_ns<'a>(
+    el: &'a XmlElement,
+    scope: &[(String, String)],
+    ns: &str,
+    local: &str,
+) -> Option<&'a str> {
     el.attributes
         .iter()
         .find(|(k, _)| {
-            k.split_once(':').is_some_and(|(p, l)| p != "xmlns" && l == local && lookup_ns(scope, p) == Some(ns))
+            k.split_once(':')
+                .is_some_and(|(p, l)| p != "xmlns" && l == local && lookup_ns(scope, p) == Some(ns))
         })
         .map(|(_, v)| v.as_str())
 }
 /// `querySelectorAll(name)` with the scope of each element.
-fn descendants_scoped<'a>(node: &'a XmlElement, scope: &[(String, String)], name: &str, out: &mut Vec<(&'a XmlElement, Scope)>) {
+fn descendants_scoped<'a>(
+    node: &'a XmlElement,
+    scope: &[(String, String)],
+    name: &str,
+    out: &mut Vec<(&'a XmlElement, Scope)>,
+) {
     for e in node.elements() {
         let s = extend_scope(scope, e);
         if local_name(&e.name) == name {
@@ -737,7 +798,16 @@ fn descendants_scoped<'a>(node: &'a XmlElement, scope: &[(String, String)], name
 }
 
 fn parse_metadata_nodes(nodes: &[&XmlElement]) -> Vec<(String, String)> {
-    const VALID: [&str; 8] = ["Title", "Designer", "Description", "Copyright", "LicenseTerms", "Rating", "CreationDate", "ModificationDate"];
+    const VALID: [&str; 8] = [
+        "Title",
+        "Designer",
+        "Description",
+        "Copyright",
+        "LicenseTerms",
+        "Rating",
+        "CreationDate",
+        "ModificationDate",
+    ];
     let mut out = Vec::new();
     for n in nodes {
         if let Some(name) = n.attr("name") {
@@ -760,7 +830,10 @@ fn parse_basematerials_node(node: &XmlElement) -> ThreeMfBasematerials {
             index: i,
         })
         .collect();
-    ThreeMfBasematerials { id: attr_owned(node, "id"), basematerials }
+    ThreeMfBasematerials {
+        id: attr_owned(node, "id"),
+        basematerials,
+    }
 }
 
 fn parse_texture2d_node(node: &XmlElement) -> ThreeMfTexture2d {
@@ -792,7 +865,9 @@ fn parse_color_group_node(node: &XmlElement) -> Result<ThreeMfColorGroup, ThreeM
     let mut colors = Vec::new();
     let mut color_object = Color::WHITE;
     for c in all_descendants(node, "color") {
-        let color = c.attr("color").ok_or(ThreeMfError::Malformed("color without color attribute"))?;
+        let color = c
+            .attr("color")
+            .ok_or(ThreeMfError::Malformed("color without color attribute"))?;
         let style: String = color.chars().take(7).collect();
         // `Color.setStyle` warns and keeps the previous value on failure.
         if let Ok(parsed) = Color::from_style(&style) {
@@ -800,7 +875,11 @@ fn parse_color_group_node(node: &XmlElement) -> Result<ThreeMfColorGroup, ThreeM
         }
         colors.extend([color_object.r, color_object.g, color_object.b]);
     }
-    Ok(ThreeMfColorGroup { id: attr_owned(node, "id"), displaypropertiesid: attr_owned(node, "displaypropertiesid"), colors })
+    Ok(ThreeMfColorGroup {
+        id: attr_owned(node, "id"),
+        displaypropertiesid: attr_owned(node, "displaypropertiesid"),
+        colors,
+    })
 }
 
 fn node_name_tail(name: &str) -> String {
@@ -824,19 +903,43 @@ fn parse_implicit_function_node(node: &XmlElement) -> ThreeMfImplicitFunction {
     let mut operations = Vec::new();
     for op in node.elements() {
         if op.name == "i:in" || op.name == "i:out" {
-            let key = if op.name == "i:in" { "inputs" } else { "outputs" };
-            map_set(&mut operations, key.to_owned(), ThreeMfImplicitOperation::Ports(parse_implicit_io_node(op)));
+            let key = if op.name == "i:in" {
+                "inputs"
+            } else {
+                "outputs"
+            };
+            map_set(
+                &mut operations,
+                key.to_owned(),
+                ThreeMfImplicitOperation::Ports(parse_implicit_io_node(op)),
+            );
         } else {
             let identifier = attr_owned(op, "identifier");
             let mut inputs = Vec::new();
             for i in op.elements() {
-                map_set(&mut inputs, node_name_tail(&i.name), parse_implicit_io_node(i));
+                map_set(
+                    &mut inputs,
+                    node_name_tail(&i.name),
+                    parse_implicit_io_node(i),
+                );
             }
             let key = identifier.clone().unwrap_or_else(|| "null".to_owned());
-            map_set(&mut operations, key, ThreeMfImplicitOperation::Node { op: node_name_tail(&op.name), identifier, inputs });
+            map_set(
+                &mut operations,
+                key,
+                ThreeMfImplicitOperation::Node {
+                    op: node_name_tail(&op.name),
+                    identifier,
+                    inputs,
+                },
+            );
         }
     }
-    ThreeMfImplicitFunction { id: attr_owned(node, "id"), displayname: attr_owned(node, "displayname"), operations }
+    ThreeMfImplicitFunction {
+        id: attr_owned(node, "id"),
+        displayname: attr_owned(node, "displayname"),
+        operations,
+    }
 }
 
 fn parse_metallic_displayproperties_node(node: &XmlElement) -> ThreeMfPbMetallicDisplayProperties {
@@ -848,7 +951,10 @@ fn parse_metallic_displayproperties_node(node: &XmlElement) -> ThreeMfPbMetallic
             roughness: parse_float_attr(m, "roughness"),
         })
         .collect();
-    ThreeMfPbMetallicDisplayProperties { id: attr_owned(node, "id"), data }
+    ThreeMfPbMetallicDisplayProperties {
+        id: attr_owned(node, "id"),
+        data,
+    }
 }
 
 fn parse_int10(v: Option<&str>) -> f64 {
@@ -875,18 +981,30 @@ fn parse_mesh_node(node: &XmlElement, scope: &[(String, String)]) -> ThreeMfMesh
             p3: opt("p3").map(|s| js_parse_int(s, 10)),
             pid: opt("pid").map(str::to_owned),
         };
-        triangles.extend([js_to_uint32(tp.v1), js_to_uint32(tp.v2), js_to_uint32(tp.v3)]);
+        triangles.extend([
+            js_to_uint32(tp.v1),
+            js_to_uint32(tp.v2),
+            js_to_uint32(tp.v3),
+        ]);
         triangle_properties.push(tp);
     }
     let mut lattice = Vec::new();
     descendants_ns(node, scope, NS_BEAM_LATTICE, "beamlattice", &mut lattice);
-    let beamlattice = lattice.first().map(|(el, s)| parse_beam_lattice_node(el, s));
-    ThreeMfMeshData { vertices, triangle_properties, triangles, beamlattice }
+    let beamlattice = lattice
+        .first()
+        .map(|(el, s)| parse_beam_lattice_node(el, s));
+    ThreeMfMeshData {
+        vertices,
+        triangle_properties,
+        triangles,
+        beamlattice,
+    }
 }
 
 fn parse_beam_lattice_node(node: &XmlElement, scope: &[(String, String)]) -> ThreeMfBeamLattice {
     let nonempty = |v: Option<&str>| v.filter(|s| !s.is_empty()).map(str::to_owned);
-    let clipping_mode = nonempty(node.attr("clippingmode")).or_else(|| attr_owned(node, "clipping"));
+    let clipping_mode =
+        nonempty(node.attr("clippingmode")).or_else(|| attr_owned(node, "clipping"));
     let mut beams = Vec::new();
     let mut found = Vec::new();
     descendants_ns(node, scope, NS_BEAM_LATTICE, "beam", &mut found);
@@ -902,14 +1020,19 @@ fn parse_beam_lattice_node(node: &XmlElement, scope: &[(String, String)]) -> Thr
     let mut found = Vec::new();
     descendants_ns(node, scope, NS_BEAM_LATTICE_BALLS, "ball", &mut found);
     for (b, _) in &found {
-        balls.push(ThreeMfBall { vindex: parse_int10(b.attr("vindex")), r: b.attr("r").map(js_parse_float) });
+        balls.push(ThreeMfBall {
+            vindex: parse_int10(b.attr("vindex")),
+            r: b.attr("r").map(js_parse_float),
+        });
     }
     ThreeMfBeamLattice {
         radius: parse_float_attr(node, "radius"),
         min_length: parse_float_attr(node, "minlength"),
         cap: nonempty(node.attr("cap")).unwrap_or_else(|| "sphere".to_owned()),
-        ball_mode: nonempty(attr_ns(node, scope, NS_BEAM_LATTICE_BALLS, "ballmode")).unwrap_or_else(|| "none".to_owned()),
-        ball_radius: attr_ns(node, scope, NS_BEAM_LATTICE_BALLS, "ballradius").map_or(f64::NAN, js_parse_float),
+        ball_mode: nonempty(attr_ns(node, scope, NS_BEAM_LATTICE_BALLS, "ballmode"))
+            .unwrap_or_else(|| "none".to_owned()),
+        ball_radius: attr_ns(node, scope, NS_BEAM_LATTICE_BALLS, "ballradius")
+            .map_or(f64::NAN, js_parse_float),
         clipping_mode,
         beams,
         balls,
@@ -921,13 +1044,33 @@ fn parse_transform(transform: &str) -> [f64; 16] {
     let g = |i: usize| t.get(i).copied().unwrap_or(f64::NAN);
     // Matrix4.set(t0, t3, t6, t9, t1, t4, t7, t10, t2, t5, t8, t11, 0, 0, 0, 1)
     // stored column-major.
-    [g(0), g(1), g(2), 0.0, g(3), g(4), g(5), 0.0, g(6), g(7), g(8), 0.0, g(9), g(10), g(11), 1.0]
+    [
+        g(0),
+        g(1),
+        g(2),
+        0.0,
+        g(3),
+        g(4),
+        g(5),
+        0.0,
+        g(6),
+        g(7),
+        g(8),
+        0.0,
+        g(9),
+        g(10),
+        g(11),
+        1.0,
+    ]
 }
 
 fn parse_components_node(node: &XmlElement) -> Vec<ThreeMfComponent> {
     all_descendants(node, "component")
         .into_iter()
-        .map(|c| ThreeMfComponent { object_id: attr_owned(c, "objectid"), transform: attr_truthy(c, "transform").map(|t| parse_transform(&t)) })
+        .map(|c| ThreeMfComponent {
+            object_id: attr_owned(c, "objectid"),
+            transform: attr_truthy(c, "transform").map(|t| parse_transform(&t)),
+        })
         .collect()
 }
 
@@ -947,7 +1090,10 @@ fn parse_object_node(node: &XmlElement, scope: &[(String, String)]) -> ThreeMfOb
     }
 }
 
-fn parse_resources_node(node: &XmlElement, scope: &[(String, String)]) -> Result<ThreeMfResources, ThreeMfError> {
+fn parse_resources_node(
+    node: &XmlElement,
+    scope: &[(String, String)],
+) -> Result<ThreeMfResources, ThreeMfError> {
     let mut r = ThreeMfResources::default();
     for n in all_descendants(node, "basematerials") {
         let d = parse_basematerials_node(n);
@@ -990,13 +1136,24 @@ fn parse_resources_node(node: &XmlElement, scope: &[(String, String)]) -> Result
 fn parse_build_node(node: &XmlElement) -> Vec<ThreeMfBuildItem> {
     all_descendants(node, "item")
         .into_iter()
-        .map(|i| ThreeMfBuildItem { object_id: attr_owned(i, "objectid"), transform: attr_truthy(i, "transform").map(|t| parse_transform(&t)) })
+        .map(|i| ThreeMfBuildItem {
+            object_id: attr_owned(i, "objectid"),
+            transform: attr_truthy(i, "transform").map(|t| parse_transform(&t)),
+        })
         .collect()
 }
 
-type ModelParts = (String, Vec<(String, String)>, Option<ThreeMfResources>, Option<Vec<ThreeMfBuildItem>>);
+type ModelParts = (
+    String,
+    Vec<(String, String)>,
+    Option<ThreeMfResources>,
+    Option<Vec<ThreeMfBuildItem>>,
+);
 
-fn parse_model_node(node: &XmlElement, scope: &[(String, String)]) -> Result<ModelParts, ThreeMfError> {
+fn parse_model_node(
+    node: &XmlElement,
+    scope: &[(String, String)],
+) -> Result<ModelParts, ThreeMfError> {
     let unit = attr_truthy(node, "unit").unwrap_or_else(|| "millimeter".to_owned());
     let metadata = parse_metadata_nodes(&all_descendants(node, "metadata"));
     let mut res = Vec::new();
@@ -1011,7 +1168,9 @@ fn parse_model_node(node: &XmlElement, scope: &[(String, String)]) -> Result<Mod
 
 // ---------------------------------------------------------------- math
 
-const IDENTITY: [f64; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+const IDENTITY: [f64; 16] = [
+    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+];
 
 /// Column-major `a * b` (three.js `multiplyMatrices`).
 fn mat4_mul(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
@@ -1028,7 +1187,8 @@ fn mat4_mul(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
 /// (all zeros when the determinant is 0, as `Matrix3.invert` does).
 fn normal_matrix(m: &[f64; 16]) -> [f64; 9] {
     // column-major 3x3: n11=e0 n21=e1 n31=e2 n12=e4 n22=e5 n32=e6 n13=e8 n23=e9 n33=e10
-    let (n11, n21, n31, n12, n22, n32, n13, n23, n33) = (m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]);
+    let (n11, n21, n31, n12, n22, n32, n13, n23, n33) =
+        (m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]);
     let t11 = n33 * n22 - n32 * n23;
     let t12 = n32 * n13 - n33 * n12;
     let t13 = n23 * n12 - n22 * n13;
@@ -1050,7 +1210,9 @@ fn normal_matrix(m: &[f64; 16]) -> [f64; 9] {
         (n22 * n11 - n21 * n12) * d,
     ];
     // transpose
-    [inv[0], inv[3], inv[6], inv[1], inv[4], inv[7], inv[2], inv[5], inv[8]]
+    [
+        inv[0], inv[3], inv[6], inv[1], inv[4], inv[7], inv[2], inv[5], inv[8],
+    ]
 }
 
 fn normalize3(x: f64, y: f64, z: f64) -> [f64; 3] {
@@ -1080,7 +1242,11 @@ impl PrimGeometry {
         let n = normal_matrix(m);
         for v in self.normals.as_chunks_mut::<3>().0 {
             let (x, y, z) = (f64::from(v[0]), f64::from(v[1]), f64::from(v[2]));
-            let r = normalize3(n[0] * x + n[3] * y + n[6] * z, n[1] * x + n[4] * y + n[7] * z, n[2] * x + n[5] * y + n[8] * z);
+            let r = normalize3(
+                n[0] * x + n[3] * y + n[6] * z,
+                n[1] * x + n[4] * y + n[7] * z,
+                n[2] * x + n[5] * y + n[8] * z,
+            );
             v[0] = r[0] as f32;
             v[1] = r[1] as f32;
             v[2] = r[2] as f32;
@@ -1091,8 +1257,20 @@ impl PrimGeometry {
 /// r188 `CylinderGeometry(radiusTop, radiusBottom, height, radialSegments,
 /// heightSegments, openEnded)` with thetaStart 0 and thetaLength 2π.
 /// Groups are omitted (dropped by the later `mergeGeometries` call).
-fn cylinder_geometry(radius_top: f64, radius_bottom: f64, height: f64, radial: u32, height_segments: u32, open_ended: bool) -> PrimGeometry {
-    let mut g = PrimGeometry { positions: Vec::new(), normals: Vec::new(), uvs: Vec::new(), index: Vec::new() };
+fn cylinder_geometry(
+    radius_top: f64,
+    radius_bottom: f64,
+    height: f64,
+    radial: u32,
+    height_segments: u32,
+    open_ended: bool,
+) -> PrimGeometry {
+    let mut g = PrimGeometry {
+        positions: Vec::new(),
+        normals: Vec::new(),
+        uvs: Vec::new(),
+        index: Vec::new(),
+    };
     let theta_length = std::f64::consts::TAU;
     let half_height = height / 2.0;
     let mut index = 0u32;
@@ -1106,7 +1284,11 @@ fn cylinder_geometry(radius_top: f64, radius_bottom: f64, height: f64, radial: u
             let u = f64::from(x) / f64::from(radial);
             let theta = u * theta_length;
             let (s, c) = theta.sin_cos();
-            g.positions.extend([(radius * s) as f32, (-v * height + half_height) as f32, (radius * c) as f32]);
+            g.positions.extend([
+                (radius * s) as f32,
+                (-v * height + half_height) as f32,
+                (radius * c) as f32,
+            ]);
             let n = normalize3(s, slope, c);
             g.normals.extend([n[0] as f32, n[1] as f32, n[2] as f32]);
             g.uvs.extend([u as f32, (1.0 - v) as f32]);
@@ -1134,13 +1316,27 @@ fn cylinder_geometry(radius_top: f64, radius_bottom: f64, height: f64, radial: u
             cylinder_cap(&mut g, &mut index, true, radius_top, half_height, radial);
         }
         if radius_bottom > 0.0 {
-            cylinder_cap(&mut g, &mut index, false, radius_bottom, half_height, radial);
+            cylinder_cap(
+                &mut g,
+                &mut index,
+                false,
+                radius_bottom,
+                half_height,
+                radial,
+            );
         }
     }
     g
 }
 
-fn cylinder_cap(g: &mut PrimGeometry, index: &mut u32, top: bool, radius: f64, half_height: f64, radial: u32) {
+fn cylinder_cap(
+    g: &mut PrimGeometry,
+    index: &mut u32,
+    top: bool,
+    radius: f64,
+    half_height: f64,
+    radial: u32,
+) {
     let center_index_start = *index;
     let sign = if top { 1.0 } else { -1.0 };
     for _ in 1..=radial {
@@ -1154,9 +1350,14 @@ fn cylinder_cap(g: &mut PrimGeometry, index: &mut u32, top: bool, radius: f64, h
         let u = f64::from(x) / f64::from(radial);
         let theta = u * std::f64::consts::TAU;
         let (s, c) = theta.sin_cos();
-        g.positions.extend([(radius * s) as f32, (half_height * sign) as f32, (radius * c) as f32]);
+        g.positions.extend([
+            (radius * s) as f32,
+            (half_height * sign) as f32,
+            (radius * c) as f32,
+        ]);
         g.normals.extend([0.0, sign as f32, 0.0]);
-        g.uvs.extend([(c * 0.5 + 0.5) as f32, (s * 0.5 * sign + 0.5) as f32]);
+        g.uvs
+            .extend([(c * 0.5 + 0.5) as f32, (s * 0.5 * sign + 0.5) as f32]);
         *index += 1;
     }
     for x in 0..radial {
@@ -1173,7 +1374,12 @@ fn cylinder_cap(g: &mut PrimGeometry, index: &mut u32, top: bool, radius: f64, h
 /// r188 `SphereGeometry(radius, widthSegments, heightSegments)` with the
 /// default full phi/theta ranges.
 fn sphere_geometry(radius: f64, width_segments: u32, height_segments: u32) -> PrimGeometry {
-    let mut g = PrimGeometry { positions: Vec::new(), normals: Vec::new(), uvs: Vec::new(), index: Vec::new() };
+    let mut g = PrimGeometry {
+        positions: Vec::new(),
+        normals: Vec::new(),
+        uvs: Vec::new(),
+        index: Vec::new(),
+    };
     let pi = std::f64::consts::PI;
     let (phi_length, theta_length) = (std::f64::consts::TAU, pi);
     let theta_end = theta_length.min(pi);
@@ -1257,7 +1463,9 @@ fn radii_set(map: &mut Vec<(f64, f64)>, key: f64, value: f64) {
     }
 }
 fn radii_get(map: &[(f64, f64)], key: f64) -> Option<f64> {
-    map.iter().find(|(k, _)| same_value_zero(*k, key)).map(|(_, v)| *v)
+    map.iter()
+        .find(|(k, _)| same_value_zero(*k, key))
+        .map(|(_, v)| *v)
 }
 
 /// `Quaternion.setFromUnitVectors(vFrom, vTo)` followed by
@@ -1373,7 +1581,10 @@ struct Builder<'a> {
 }
 
 fn resources(model: &ThreeMfModelData) -> Result<&ThreeMfResources, ThreeMfError> {
-    model.resources.as_ref().ok_or(ThreeMfError::Malformed("model without resources"))
+    model
+        .resources
+        .as_ref()
+        .ok_or(ThreeMfError::Malformed("model without resources"))
 }
 
 fn push_vertex(out: &mut Vec<f32>, vertices: &[f32], v: f64) {
@@ -1390,7 +1601,10 @@ fn js_array_index(key: &str) -> Option<usize> {
 
 impl Builder<'_> {
     fn object_index(&self, id: Option<&str>) -> Option<usize> {
-        self.objects.iter().find(|(k, _)| k.as_deref() == id).map(|(_, v)| *v)
+        self.objects
+            .iter()
+            .find(|(k, _)| k.as_deref() == id)
+            .map(|(_, v)| *v)
     }
 
     fn take_budget(&mut self, n: usize) -> Result<(), ThreeMfError> {
@@ -1406,17 +1620,29 @@ impl Builder<'_> {
         self.materials.push(m);
         self.materials.len() - 1
     }
-    fn mesh_node(&mut self, geometry: BufferGeometryData, material: usize) -> Result<ThreeMfNode, ThreeMfError> {
+    fn mesh_node(
+        &mut self,
+        geometry: BufferGeometryData,
+        material: usize,
+    ) -> Result<ThreeMfNode, ThreeMfError> {
         self.take_budget(1)?;
         let geometry = self.push_geometry(geometry);
-        Ok(ThreeMfNode::Mesh(ThreeMfMeshNode { name: String::new(), matrix: IDENTITY, geometry, material }))
+        Ok(ThreeMfNode::Mesh(ThreeMfMeshNode {
+            name: String::new(),
+            matrix: IDENTITY,
+            geometry,
+            material,
+        }))
     }
 
     /// `buildObjects(data3mf)`.
     fn build_objects(&mut self, doc: &mut ThreeMfDocument) -> Result<(), ThreeMfError> {
         if let Some(model_rels) = &doc.model_rels {
             for rel in model_rels {
-                let target = rel.target.as_deref().ok_or(ThreeMfError::Malformed("relationship without Target"))?;
+                let target = rel
+                    .target
+                    .as_deref()
+                    .ok_or(ThreeMfError::Malformed("relationship without Target"))?;
                 let key = chars_from(target, 1);
                 if let Some((_, bytes)) = doc.texture.iter().find(|(k, _)| *k == key) {
                     map_set(&mut self.texture_data, target.to_owned(), bytes.clone());
@@ -1424,7 +1650,11 @@ impl Builder<'_> {
             }
         }
         for m in 0..doc.model.len() {
-            let ids: Vec<Option<String>> = resources(&doc.model[m].1)?.object.iter().map(|(k, _)| k.clone()).collect();
+            let ids: Vec<Option<String>> = resources(&doc.model[m].1)?
+                .object
+                .iter()
+                .map(|(k, _)| k.clone())
+                .collect();
             for id in ids {
                 self.build_object(id.as_deref(), &mut doc.model, m)?;
             }
@@ -1433,7 +1663,12 @@ impl Builder<'_> {
     }
 
     /// `buildObject(objectId, objects, modelData, textureData)`.
-    fn build_object(&mut self, object_id: Option<&str>, models: &mut [(String, ThreeMfModelData)], m: usize) -> Result<(), ThreeMfError> {
+    fn build_object(
+        &mut self,
+        object_id: Option<&str>,
+        models: &mut [(String, ThreeMfModelData)],
+        m: usize,
+    ) -> Result<(), ThreeMfError> {
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             return Err(ThreeMfError::Limit);
@@ -1443,8 +1678,14 @@ impl Builder<'_> {
         result
     }
 
-    fn build_object_inner(&mut self, object_id: Option<&str>, models: &mut [(String, ThreeMfModelData)], m: usize) -> Result<(), ThreeMfError> {
-        let slot = map_pos(&resources(&models[m].1)?.object, object_id).ok_or(ThreeMfError::Malformed("unknown object id"))?;
+    fn build_object_inner(
+        &mut self,
+        object_id: Option<&str>,
+        models: &mut [(String, ThreeMfModelData)],
+        m: usize,
+    ) -> Result<(), ThreeMfError> {
+        let slot = map_pos(&resources(&models[m].1)?.object, object_id)
+            .ok_or(ThreeMfError::Malformed("unknown object id"))?;
         let has_mesh = resources(&models[m].1)?.object[slot].1.mesh.is_some();
         let idx = if has_mesh {
             // applyExtensions(extensions, meshData, modelXml)
@@ -1459,7 +1700,11 @@ impl Builder<'_> {
                             }
                         }
                     }
-                    if let Some(mesh) = model.resources.as_mut().and_then(|r| r.object[slot].1.mesh.as_mut()) {
+                    if let Some(mesh) = model
+                        .resources
+                        .as_mut()
+                        .and_then(|r| r.object[slot].1.mesh.as_mut())
+                    {
                         for (e, prefix) in available {
                             e.apply(&model.xml, prefix, mesh);
                         }
@@ -1507,8 +1752,17 @@ impl Builder<'_> {
     }
 
     /// `buildComposite(compositeData, objects, modelData, textureData)`.
-    fn build_composite(&mut self, components: &[ThreeMfComponent], models: &mut [(String, ThreeMfModelData)], m: usize) -> Result<ThreeMfNode, ThreeMfError> {
-        let mut composite = ThreeMfGroupNode { name: String::new(), matrix: IDENTITY, children: Vec::new() };
+    fn build_composite(
+        &mut self,
+        components: &[ThreeMfComponent],
+        models: &mut [(String, ThreeMfModelData)],
+        m: usize,
+    ) -> Result<ThreeMfNode, ThreeMfError> {
+        let mut composite = ThreeMfGroupNode {
+            name: String::new(),
+            matrix: IDENTITY,
+            children: Vec::new(),
+        };
         self.take_budget(1)?;
         for component in components {
             let id = component.object_id.as_deref();
@@ -1529,9 +1783,17 @@ impl Builder<'_> {
     }
 
     /// `buildGroup(meshData, objects, modelData, textureData, objectData)`.
-    fn build_group(&mut self, model: &ThreeMfModelData, m: usize, slot: usize) -> Result<ThreeMfNode, ThreeMfError> {
+    fn build_group(
+        &mut self,
+        model: &ThreeMfModelData,
+        m: usize,
+        slot: usize,
+    ) -> Result<ThreeMfNode, ThreeMfError> {
         let object = &resources(model)?.object[slot].1;
-        let mesh = object.mesh.as_ref().ok_or(ThreeMfError::Malformed("object without mesh"))?;
+        let mesh = object
+            .mesh
+            .as_ref()
+            .ok_or(ThreeMfError::Malformed("object without mesh"))?;
         self.take_budget(1)?;
         let resource_map = analyze_object(mesh, object);
         let mut meshes = self.build_meshes(&resource_map, mesh, model, m, object)?;
@@ -1542,7 +1804,11 @@ impl Builder<'_> {
             }
             meshes.push(lattice);
         }
-        Ok(ThreeMfNode::Group(ThreeMfGroupNode { name: String::new(), matrix: IDENTITY, children: meshes }))
+        Ok(ThreeMfNode::Group(ThreeMfGroupNode {
+            name: String::new(),
+            matrix: IDENTITY,
+            children: meshes,
+        }))
     }
 
     /// `buildMeshes(resourceMap, meshData, objects, modelData, textureData, objectData)`.
@@ -1564,7 +1830,12 @@ impl Builder<'_> {
             } else if let Some(s) = map_pos(&res.basematerials, rid) {
                 meshes.extend(self.build_basematerials_meshes(res, m, s, tps, mesh, object)?);
             } else if let Some(s) = map_pos(&res.colorgroup, rid) {
-                meshes.push(self.build_vertex_color_mesh(&res.colorgroup[s].1, tps, mesh, object)?);
+                meshes.push(self.build_vertex_color_mesh(
+                    &res.colorgroup[s].1,
+                    tps,
+                    mesh,
+                    object,
+                )?);
             } else if resource_id == "default" {
                 meshes.push(self.build_default_mesh(mesh)?);
             }
@@ -1593,7 +1864,10 @@ impl Builder<'_> {
         for &tp in tps {
             let key = match tp.p1 {
                 Some(p1) => js_int_to_string(p1),
-                None => object.pindex.clone().unwrap_or_else(|| "undefined".to_owned()),
+                None => object
+                    .pindex
+                    .clone()
+                    .unwrap_or_else(|| "undefined".to_owned()),
             };
             match material_map.iter_mut().find(|(k, _)| *k == key) {
                 Some(entry) => entry.1.push(tp),
@@ -1628,7 +1902,14 @@ impl Builder<'_> {
     }
 
     /// `buildTexturedMesh(...)`.
-    fn build_textured_mesh(&mut self, res: &ThreeMfResources, m: usize, slot: usize, tps: &[&ThreeMfTriangleProperty], mesh: &ThreeMfMeshData) -> Result<ThreeMfNode, ThreeMfError> {
+    fn build_textured_mesh(
+        &mut self,
+        res: &ThreeMfResources,
+        m: usize,
+        slot: usize,
+        tps: &[&ThreeMfTriangleProperty],
+        mesh: &ThreeMfMeshData,
+    ) -> Result<ThreeMfNode, ThreeMfError> {
         let group = &res.texture2dgroup[slot].1;
         let uvs = &group.uvs;
         let mut position = Vec::with_capacity(tps.len() * 9);
@@ -1654,15 +1935,27 @@ impl Builder<'_> {
                 t
             }
         };
-        let material = self.push_material(ThreeMfMaterial { map: texture, flat_shading: true, ..ThreeMfMaterial::phong() });
+        let material = self.push_material(ThreeMfMaterial {
+            map: texture,
+            flat_shading: true,
+            ..ThreeMfMaterial::phong()
+        });
         self.mesh_node(geometry, material)
     }
 
     /// `buildTexture(texture2dgroup, objects, modelData, textureData)`.
-    fn build_texture(&mut self, group: &ThreeMfTexture2dGroup, res: &ThreeMfResources) -> Option<usize> {
+    fn build_texture(
+        &mut self,
+        group: &ThreeMfTexture2dGroup,
+        res: &ThreeMfResources,
+    ) -> Option<usize> {
         let t = &res.texture2d.iter().find(|(k, _)| *k == group.texid)?.1;
         let path_key = t.path.as_deref().unwrap_or("null");
-        let data = self.texture_data.iter().find(|(k, _)| k == path_key).map(|(_, b)| b.clone());
+        let data = self
+            .texture_data
+            .iter()
+            .find(|(k, _)| k == path_key)
+            .map(|(_, b)| b.clone());
         let wrap = |s: Option<&str>| match s {
             Some("wrap") => Wrapping::Repeat,
             Some("mirror") => Wrapping::MirroredRepeat,
@@ -1670,10 +1963,18 @@ impl Builder<'_> {
             _ => Wrapping::Repeat,
         };
         let (mag_filter, min_filter, generate_mipmaps) = match t.filter.as_deref() {
-            Some("auto") => (TextureFilter::Linear, TextureFilter::LinearMipmapLinear, true),
+            Some("auto") => (
+                TextureFilter::Linear,
+                TextureFilter::LinearMipmapLinear,
+                true,
+            ),
             Some("linear") => (TextureFilter::Linear, TextureFilter::Linear, false),
             Some("nearest") => (TextureFilter::Nearest, TextureFilter::Nearest, false),
-            _ => (TextureFilter::Linear, TextureFilter::LinearMipmapLinear, true),
+            _ => (
+                TextureFilter::Linear,
+                TextureFilter::LinearMipmapLinear,
+                true,
+            ),
         };
         self.textures.push(ThreeMfTexture {
             path: t.path.clone(),
@@ -1690,7 +1991,13 @@ impl Builder<'_> {
     }
 
     /// `buildVertexColorMesh(colorgroup, triangleProperties, meshData, objectData)`.
-    fn build_vertex_color_mesh(&mut self, colorgroup: &ThreeMfColorGroup, tps: &[&ThreeMfTriangleProperty], mesh: &ThreeMfMeshData, object: &ThreeMfObjectData) -> Result<ThreeMfNode, ThreeMfError> {
+    fn build_vertex_color_mesh(
+        &mut self,
+        colorgroup: &ThreeMfColorGroup,
+        tps: &[&ThreeMfTriangleProperty],
+        mesh: &ThreeMfMeshData,
+        object: &ThreeMfObjectData,
+    ) -> Result<ThreeMfNode, ThreeMfError> {
         let colors = &colorgroup.colors;
         let mut position = Vec::with_capacity(tps.len() * 9);
         let mut color = Vec::with_capacity(tps.len() * 9);
@@ -1712,7 +2019,11 @@ impl Builder<'_> {
         let mut geometry = BufferGeometryData::new();
         geometry.set_attribute("position", BufferAttribute::new(position, 3, false)?)?;
         geometry.set_attribute("color", BufferAttribute::new(color, 3, false)?)?;
-        let material = self.push_material(ThreeMfMaterial { vertex_colors: true, flat_shading: true, ..ThreeMfMaterial::phong() });
+        let material = self.push_material(ThreeMfMaterial {
+            vertex_colors: true,
+            flat_shading: true,
+            ..ThreeMfMaterial::phong()
+        });
         self.mesh_node(geometry, material)
     }
 
@@ -1723,7 +2034,10 @@ impl Builder<'_> {
         if !mesh.vertices.len().is_multiple_of(3) {
             return Err(ThreeMfError::Malformed("vertex component count"));
         }
-        geometry.set_attribute("position", BufferAttribute::new(mesh.vertices.clone(), 3, false)?)?;
+        geometry.set_attribute(
+            "position",
+            BufferAttribute::new(mesh.vertices.clone(), 3, false)?,
+        )?;
         let material = self.push_material(ThreeMfMaterial {
             name: DEFAULT_MATERIAL_NAME.to_owned(),
             color: Color::hex(0xffffff),
@@ -1735,9 +2049,18 @@ impl Builder<'_> {
 
     /// `buildLatticeMesh(meshData)`.
     fn build_lattice_mesh(&mut self, mesh: &ThreeMfMeshData) -> Result<ThreeMfNode, ThreeMfError> {
-        let lattice = mesh.beamlattice.as_ref().ok_or(ThreeMfError::Malformed("no beam lattice"))?;
+        let lattice = mesh
+            .beamlattice
+            .as_ref()
+            .ok_or(ThreeMfError::Malformed("no beam lattice"))?;
         let vertices = &mesh.vertices;
-        let read = |v: f64| [f64::from(at_f32(vertices, v * 3.0)), f64::from(at_f32(vertices, v * 3.0 + 1.0)), f64::from(at_f32(vertices, v * 3.0 + 2.0))];
+        let read = |v: f64| {
+            [
+                f64::from(at_f32(vertices, v * 3.0)),
+                f64::from(at_f32(vertices, v * 3.0 + 1.0)),
+                f64::from(at_f32(vertices, v * 3.0 + 2.0)),
+            ]
+        };
         let mut geometries = Vec::new();
         let up = [0.0, 1.0, 0.0];
         let open_ended = lattice.cap != "butt";
@@ -1745,14 +2068,20 @@ impl Builder<'_> {
         for beam in &lattice.beams {
             let p1 = read(beam.v1);
             let p2 = read(beam.v2);
-            let length = ((p1[0] - p2[0]).powi(2) + (p1[1] - p2[1]).powi(2) + (p1[2] - p2[2]).powi(2)).sqrt();
+            let length =
+                ((p1[0] - p2[0]).powi(2) + (p1[1] - p2[1]).powi(2) + (p1[2] - p2[2]).powi(2))
+                    .sqrt();
             if length < lattice.min_length {
                 continue;
             }
             let r1 = beam.r1.unwrap_or(lattice.radius);
             let r2 = beam.r2.unwrap_or(r1);
             let mut geometry = cylinder_geometry(r2, r1, length, 8, 1, open_ended);
-            let direction = [(p2[0] - p1[0]) / length, (p2[1] - p1[1]) / length, (p2[2] - p1[2]) / length];
+            let direction = [
+                (p2[0] - p1[0]) / length,
+                (p2[1] - p1[1]) / length,
+                (p2[2] - p1[2]) / length,
+            ];
             let mut matrix = rotation_from_unit_vectors(up, direction);
             matrix[12] = (p1[0] + p2[0]) * 0.5;
             matrix[13] = (p1[1] + p2[1]) * 0.5;
@@ -1766,9 +2095,15 @@ impl Builder<'_> {
                 radii_set(&mut sphere_radii, beam.v2, b);
             }
             if lattice.ball_mode == "all" {
-                let a = js_max(lattice.ball_radius, or_zero(radii_get(&sphere_radii, beam.v1)));
+                let a = js_max(
+                    lattice.ball_radius,
+                    or_zero(radii_get(&sphere_radii, beam.v1)),
+                );
                 radii_set(&mut sphere_radii, beam.v1, a);
-                let b = js_max(lattice.ball_radius, or_zero(radii_get(&sphere_radii, beam.v2)));
+                let b = js_max(
+                    lattice.ball_radius,
+                    or_zero(radii_get(&sphere_radii, beam.v2)),
+                );
                 radii_set(&mut sphere_radii, beam.v2, b);
             }
             if geometries.len() > MAX_NODES {
@@ -1794,7 +2129,11 @@ impl Builder<'_> {
             }
         }
         let geometry = merge_prims(&geometries)?;
-        let material = self.push_material(ThreeMfMaterial { name: DEFAULT_MATERIAL_NAME.to_owned(), color: Color::hex(0xffffff), ..ThreeMfMaterial::phong() });
+        let material = self.push_material(ThreeMfMaterial {
+            name: DEFAULT_MATERIAL_NAME.to_owned(),
+            color: Color::hex(0xffffff),
+            ..ThreeMfMaterial::phong()
+        });
         self.mesh_node(geometry, material)
     }
 
@@ -1803,7 +2142,10 @@ impl Builder<'_> {
         // fetch3DModelPart
         let mut relationship = None;
         for rel in &doc.rels {
-            let target = rel.target.as_deref().ok_or(ThreeMfError::Malformed("relationship without Target"))?;
+            let target = rel
+                .target
+                .as_deref()
+                .ok_or(ThreeMfError::Malformed("relationship without Target"))?;
             let ext = target.rsplit('.').next().unwrap_or(target);
             if ext.to_lowercase() == "model" {
                 relationship = Some(target);
@@ -1812,11 +2154,23 @@ impl Builder<'_> {
         }
         let target = relationship.ok_or(ThreeMfError::Malformed("no 3D model relationship"))?;
         let key = chars_from(target, 1);
-        let model = &doc.model.iter().find(|(k, _)| *k == key).ok_or(ThreeMfError::Malformed("relationship target model not found"))?.1;
-        let build_data = model.build.as_ref().ok_or(ThreeMfError::Malformed("model without build"))?;
+        let model = &doc
+            .model
+            .iter()
+            .find(|(k, _)| *k == key)
+            .ok_or(ThreeMfError::Malformed(
+                "relationship target model not found",
+            ))?
+            .1;
+        let build_data = model
+            .build
+            .as_ref()
+            .ok_or(ThreeMfError::Malformed("model without build"))?;
         let mut children = Vec::new();
         for item in build_data {
-            let idx = self.object_index(item.object_id.as_deref()).ok_or(ThreeMfError::Malformed("unknown build item object"))?;
+            let idx = self
+                .object_index(item.object_id.as_deref())
+                .ok_or(ThreeMfError::Malformed("unknown build item object"))?;
             self.take_budget(self.nodes[idx].count())?;
             let mut object3d = self.nodes[idx].clone();
             if let Some(t) = &item.transform {
@@ -1829,10 +2183,17 @@ impl Builder<'_> {
 }
 
 /// `analyzeObject(meshData, objectData)`.
-fn analyze_object<'a>(mesh: &'a ThreeMfMeshData, object: &ThreeMfObjectData) -> Vec<(String, Vec<&'a ThreeMfTriangleProperty>)> {
+fn analyze_object<'a>(
+    mesh: &'a ThreeMfMeshData,
+    object: &ThreeMfObjectData,
+) -> Vec<(String, Vec<&'a ThreeMfTriangleProperty>)> {
     let mut map: Vec<(String, Vec<&ThreeMfTriangleProperty>)> = Vec::new();
     for tp in &mesh.triangle_properties {
-        let pid = tp.pid.clone().or_else(|| object.pid.clone()).unwrap_or_else(|| "default".to_owned());
+        let pid = tp
+            .pid
+            .clone()
+            .or_else(|| object.pid.clone())
+            .unwrap_or_else(|| "default".to_owned());
         match map.iter_mut().find(|(k, _)| *k == pid) {
             Some(entry) => entry.1.push(tp),
             None => map.push((pid, vec![tp])),
@@ -1842,15 +2203,23 @@ fn analyze_object<'a>(mesh: &'a ThreeMfMeshData, object: &ThreeMfObjectData) -> 
 }
 
 /// `buildBasematerial(materialData, objects, modelData)`.
-fn build_basematerial(data: &ThreeMfBasematerial, res: &ThreeMfResources) -> Result<ThreeMfMaterial, ThreeMfError> {
-    let metallic = data.displaypropertiesid.as_deref().and_then(|id| map_pos(&res.pbmetallicdisplayproperties, Some(id)));
+fn build_basematerial(
+    data: &ThreeMfBasematerial,
+    res: &ThreeMfResources,
+) -> Result<ThreeMfMaterial, ThreeMfError> {
+    let metallic = data
+        .displaypropertiesid
+        .as_deref()
+        .and_then(|id| map_pos(&res.pbmetallicdisplayproperties, Some(id)));
     let mut material = match metallic {
         Some(slot) => {
             let m = res.pbmetallicdisplayproperties[slot]
                 .1
                 .data
                 .get(data.index)
-                .ok_or(ThreeMfError::Malformed("missing pbmetallic entry for base material"))?;
+                .ok_or(ThreeMfError::Malformed(
+                    "missing pbmetallic entry for base material",
+                ))?;
             ThreeMfMaterial {
                 kind: ThreeMfMaterialKind::Standard,
                 flat_shading: true,
@@ -1859,10 +2228,15 @@ fn build_basematerial(data: &ThreeMfBasematerial, res: &ThreeMfResources) -> Res
                 ..ThreeMfMaterial::phong()
             }
         }
-        None => ThreeMfMaterial { flat_shading: true, ..ThreeMfMaterial::phong() },
+        None => ThreeMfMaterial {
+            flat_shading: true,
+            ..ThreeMfMaterial::phong()
+        },
     };
     material.name = data.name.clone().unwrap_or_default();
-    let displaycolor = data.displaycolor.as_deref().ok_or(ThreeMfError::Malformed("base material without displaycolor"))?;
+    let displaycolor = data.displaycolor.as_deref().ok_or(ThreeMfError::Malformed(
+        "base material without displaycolor",
+    ))?;
     let chars: Vec<char> = displaycolor.chars().collect();
     let color: String = chars.iter().take(7).collect();
     // `Color.setStyle` keeps the current color (white) on failure.

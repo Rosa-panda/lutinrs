@@ -89,7 +89,9 @@ const MAX_VERTICES: usize = 16_777_216 / 3;
 impl TileCreasedNormalsPlugin {
     /// `new TileCreasedNormalsPlugin()` with `creaseAngle = Math.PI / 3`.
     pub fn new() -> Self {
-        Self { crease_angle: std::f64::consts::PI / 3.0 }
+        Self {
+            crease_angle: std::f64::consts::PI / 3.0,
+        }
     }
     /// `new TileCreasedNormalsPlugin({ creaseAngle })`.
     pub fn with_crease_angle(crease_angle: f64) -> Self {
@@ -99,7 +101,10 @@ impl TileCreasedNormalsPlugin {
     /// in slice order. On error the already processed records keep their new
     /// geometry and the failing one is unchanged.
     #[doc(alias = "processTileModel")]
-    pub fn process_tile_model(&self, meshes: &mut [TileMesh]) -> Result<(), TileCreasedNormalsError> {
+    pub fn process_tile_model(
+        &self,
+        meshes: &mut [TileMesh],
+    ) -> Result<(), TileCreasedNormalsError> {
         for mesh in meshes.iter_mut() {
             if let Some(geometry) = &mesh.geometry {
                 let processed = self.process_geometry(geometry)?;
@@ -110,10 +115,19 @@ impl TileCreasedNormalsPlugin {
     }
     /// `_processMesh(mesh)` on the geometry alone: returns the new geometry
     /// (`toNonIndexed()` copy when indexed) with creased `normal`.
-    pub fn process_geometry(&self, geometry: &BufferGeometryData) -> Result<BufferGeometryData, TileCreasedNormalsError> {
+    pub fn process_geometry(
+        &self,
+        geometry: &BufferGeometryData,
+    ) -> Result<BufferGeometryData, TileCreasedNormalsError> {
         geometry.validate()?;
-        let mut geometry = if geometry.index.is_some() { geometry.to_non_indexed()? } else { geometry.clone() };
-        let position = geometry.get_attribute("position").ok_or(TileCreasedNormalsError::Malformed("missing position"))?;
+        let mut geometry = if geometry.index.is_some() {
+            geometry.to_non_indexed()?
+        } else {
+            geometry.clone()
+        };
+        let position = geometry
+            .get_attribute("position")
+            .ok_or(TileCreasedNormalsError::Malformed("missing position"))?;
         if position.item_size() != 3 {
             return Err(TileCreasedNormalsError::Malformed("position item size"));
         }
@@ -147,7 +161,10 @@ fn to_int32(x: f64) -> i32 {
 /// `Float32Array` of normals (`positions.len()` entries, rounded down to a
 /// whole number of vertices).
 #[doc(alias = "computeCreasedNormals")]
-pub fn compute_creased_normals(positions: &[f64], crease_angle: f64) -> Result<Vec<f32>, TileCreasedNormalsError> {
+pub fn compute_creased_normals(
+    positions: &[f64],
+    crease_angle: f64,
+) -> Result<Vec<f32>, TileCreasedNormalsError> {
     let crease_dot = crease_angle.cos();
     let hash_multiplier = (1.0 + 1e-10) * 1e2;
 
@@ -194,7 +211,8 @@ pub fn compute_creased_normals(positions: &[f64], crease_angle: f64) -> Result<V
         let qx = to_int32(positions[i3] * hash_multiplier);
         let qy = to_int32(positions[i3 + 1] * hash_multiplier);
         let qz = to_int32(positions[i3 + 2] * hash_multiplier);
-        let hash = qx.wrapping_mul(73_856_093) ^ qy.wrapping_mul(19_349_663) ^ qz.wrapping_mul(83_492_791);
+        let hash =
+            qx.wrapping_mul(73_856_093) ^ qy.wrapping_mul(19_349_663) ^ qz.wrapping_mul(83_492_791);
         // `& tableMask` on the Int32 result; tableMask < 2^31 here.
         let mut slot = (hash as u32 as usize) & table_mask;
         loop {
@@ -230,16 +248,23 @@ pub fn compute_creased_normals(positions: &[f64], crease_angle: f64) -> Result<V
     let mut bucket_cursors = bucket_offsets[..unique_count].to_vec();
     // A partial trailing face (JS fractional faceCount) is bucketed too, for
     // its in-range vertices, with a NaN normal, exactly like the JS loop.
-    let bucketed_faces = if !vertex_count.is_multiple_of(3) { face_count + 1 } else { face_count };
+    let bucketed_faces = if !vertex_count.is_multiple_of(3) {
+        face_count + 1
+    } else {
+        face_count
+    };
     for f in 0..bucketed_faces {
         let f3 = 3 * f;
         for k in 0..3 {
-            let Some(&id) = vertex_ids.get(f3 + k) else { continue };
+            let Some(&id) = vertex_ids.get(f3 + k) else {
+                continue;
+            };
             bucket_faces[bucket_cursors[id]] = f;
             bucket_cursors[id] += 1;
         }
     }
-    let face_normal = |face: usize, c: usize| face_normals.get(3 * face + c).copied().unwrap_or(f64::NAN);
+    let face_normal =
+        |face: usize, c: usize| face_normals.get(3 * face + c).copied().unwrap_or(f64::NAN);
 
     // average the normals of the faces surrounding each vertex if they are within the
     // provided crease threshold
@@ -252,7 +277,11 @@ pub fn compute_creased_normals(positions: &[f64], crease_angle: f64) -> Result<V
             let id = vertex_ids[i];
             let (mut sum_x, mut sum_y, mut sum_z) = (0.0f64, 0.0f64, 0.0f64);
             for &face in &bucket_faces[bucket_offsets[id]..bucket_offsets[id + 1]] {
-                let (ox, oy, oz) = (face_normal(face, 0), face_normal(face, 1), face_normal(face, 2));
+                let (ox, oy, oz) = (
+                    face_normal(face, 0),
+                    face_normal(face, 1),
+                    face_normal(face, 2),
+                );
                 if nx * ox + ny * oy + nz * oz > crease_dot {
                     sum_x += ox;
                     sum_y += oy;

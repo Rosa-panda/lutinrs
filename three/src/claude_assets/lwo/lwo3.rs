@@ -5,12 +5,13 @@ use super::LwoError;
 
 /// Chunks that LWO3Parser skips entirely (`reader.skip( length )`).
 const SKIPPED: &[&str] = &[
-    "ICON", "VMPA", "BBOX", "NORM", "PRE ", "POST", "KEY ", "SPAN", "TIME", "CLRS", "CLRA", "FILT", "DITH", "CONT",
-    "BRIT", "SATR", "HUE ", "GAMM", "NEGA", "IFLT", "PFLT", "PROJ", "AXIS", "AAST", "PIXB", "STCK", "VALU", "PNAM",
-    "INAM", "GRST", "GREN", "GRPT", "FKEY", "IKEY", "CSYS", "OPAQ", "CMAP", "NLOC", "NZOM", "NVER", "NSRV", "NCRD",
-    "NMOD", "NSEL", "NPRW", "NPLA", "VERS", "ENUM", "TAG ", "CGMD", "CGTY", "CGST", "CGEN", "CGTS", "CGTE", "OSMP",
-    "OMDE", "OUTR", "FLAG", "TRNL", "SHRP", "RFOP", "RSAN", "TROP", "RBLR", "TBLR", "CLRH", "CLRF", "ADTR", "GLOW",
-    "LINE", "ALPH", "VCOL", "ENAB",
+    "ICON", "VMPA", "BBOX", "NORM", "PRE ", "POST", "KEY ", "SPAN", "TIME", "CLRS", "CLRA", "FILT",
+    "DITH", "CONT", "BRIT", "SATR", "HUE ", "GAMM", "NEGA", "IFLT", "PFLT", "PROJ", "AXIS", "AAST",
+    "PIXB", "STCK", "VALU", "PNAM", "INAM", "GRST", "GREN", "GRPT", "FKEY", "IKEY", "CSYS", "OPAQ",
+    "CMAP", "NLOC", "NZOM", "NVER", "NSRV", "NCRD", "NMOD", "NSEL", "NPRW", "NPLA", "VERS", "ENUM",
+    "TAG ", "CGMD", "CGTY", "CGST", "CGEN", "CGTS", "CGTE", "OSMP", "OMDE", "OUTR", "FLAG", "TRNL",
+    "SHRP", "RFOP", "RSAN", "TROP", "RBLR", "TBLR", "CLRH", "CLRF", "ADTR", "GLOW", "LINE", "ALPH",
+    "VCOL", "ENAB",
 ];
 
 /// `LWO3Parser.parseBlock`.

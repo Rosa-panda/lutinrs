@@ -9,21 +9,69 @@
 //! recursive descent; chevrotain's error recovery is disabled in the JS, so
 //! any lexing or parsing error is fatal (the JS throws as well).
 
-use super::{VrmlError, VrmlField, VrmlFieldType, VrmlNode, VrmlRoute, VrmlTree, VrmlValue, MAX_DEPTH, MAX_VALUES};
+use super::{
+    VrmlError, VrmlField, VrmlFieldType, VrmlNode, VrmlRoute, VrmlTree, VrmlValue, MAX_DEPTH,
+    MAX_VALUES,
+};
 
 /// `nodeTypes` of `createTokens()`, in JS order (the regex alternation is
 /// ordered, so e.g. `CoordinateInterpolator` is tried before `Coordinate`).
 const NODE_TYPES: [&str; 55] = [
-    "Anchor", "Billboard", "Collision", "Group", "Transform",
-    "Inline", "LOD", "Switch",
-    "PerspectiveCamera", "OrthographicCamera",
-    "AudioClip", "DirectionalLight", "PointLight", "Script", "Shape", "Sound", "SpotLight", "WorldInfo",
-    "CylinderSensor", "PlaneSensor", "ProximitySensor", "SphereSensor", "TimeSensor", "TouchSensor", "VisibilitySensor",
-    "Box", "Cone", "Cylinder", "ElevationGrid", "Extrusion", "IndexedFaceSet", "IndexedLineSet", "PointSet", "Sphere",
-    "ColorInterpolator", "CoordinateInterpolator", "NormalInterpolator", "OrientationInterpolator", "PositionInterpolator", "ScalarInterpolator",
-    "Color", "Coordinate", "Normal", "TextureCoordinate",
-    "Appearance", "FontStyle", "ImageTexture", "Material", "MovieTexture", "PixelTexture", "TextureTransform",
-    "Background", "Fog", "NavigationInfo", "Viewpoint",
+    "Anchor",
+    "Billboard",
+    "Collision",
+    "Group",
+    "Transform",
+    "Inline",
+    "LOD",
+    "Switch",
+    "PerspectiveCamera",
+    "OrthographicCamera",
+    "AudioClip",
+    "DirectionalLight",
+    "PointLight",
+    "Script",
+    "Shape",
+    "Sound",
+    "SpotLight",
+    "WorldInfo",
+    "CylinderSensor",
+    "PlaneSensor",
+    "ProximitySensor",
+    "SphereSensor",
+    "TimeSensor",
+    "TouchSensor",
+    "VisibilitySensor",
+    "Box",
+    "Cone",
+    "Cylinder",
+    "ElevationGrid",
+    "Extrusion",
+    "IndexedFaceSet",
+    "IndexedLineSet",
+    "PointSet",
+    "Sphere",
+    "ColorInterpolator",
+    "CoordinateInterpolator",
+    "NormalInterpolator",
+    "OrientationInterpolator",
+    "PositionInterpolator",
+    "ScalarInterpolator",
+    "Color",
+    "Coordinate",
+    "Normal",
+    "TextureCoordinate",
+    "Appearance",
+    "FontStyle",
+    "ImageTexture",
+    "Material",
+    "MovieTexture",
+    "PixelTexture",
+    "TextureTransform",
+    "Background",
+    "Fog",
+    "NavigationInfo",
+    "Viewpoint",
 ];
 // `Text` is the last alternative of the JS regex; kept separate so that the
 // array above stays exactly the JS list minus its final entry.
@@ -63,8 +111,14 @@ struct Token {
 fn is_js_space(c: char) -> bool {
     matches!(
         c,
-        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}'
-            | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}'
+        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
     )
 }
 /// JavaScript regex `.` excludes these line terminators.
@@ -73,7 +127,11 @@ fn is_line_terminator(c: char) -> bool {
 }
 /// Characters excluded by both Identifier classes: `\0-\x20 " ' # + , . [ ] \ { }`.
 fn id_excluded(c: char) -> bool {
-    (c as u32) <= 0x20 || matches!(c, '"' | '\'' | '#' | '+' | ',' | '.' | '[' | ']' | '\\' | '{' | '}')
+    (c as u32) <= 0x20
+        || matches!(
+            c,
+            '"' | '\'' | '#' | '+' | ',' | '.' | '[' | ']' | '\\' | '{' | '}'
+        )
 }
 /// First char of Identifier / RouteIdentifier: additionally no digit and no `-`.
 fn id_first(c: char) -> bool {
@@ -117,7 +175,9 @@ fn route_half(s: &str, from: usize) -> Option<usize> {
 }
 
 fn route_identifier_len(s: &str) -> usize {
-    let Some(head) = route_half(s, 0) else { return 0 };
+    let Some(head) = route_half(s, 0) else {
+        return 0;
+    };
     if s.as_bytes().get(head) != Some(&b'.') {
         return 0;
     }
@@ -125,7 +185,9 @@ fn route_identifier_len(s: &str) -> usize {
 }
 
 fn line_len(s: &str) -> usize {
-    s.char_indices().find(|&(_, c)| is_line_terminator(c)).map_or(s.len(), |(i, _)| i)
+    s.char_indices()
+        .find(|&(_, c)| is_line_terminator(c))
+        .map_or(s.len(), |(i, _)| i)
 }
 
 /// `"(?:[^\\"]|\\[bfnrtv"\\/]|\\u[0-9a-fA-F]{4})*"`
@@ -140,7 +202,11 @@ fn string_len(s: &str) -> Option<usize> {
             b'"' => return Some(i + 1),
             b'\\' => match b.get(i + 1) {
                 Some(b'b' | b'f' | b'n' | b'r' | b't' | b'v' | b'"' | b'\\' | b'/') => i += 2,
-                Some(b'u') if b.len() >= i + 6 && b[i + 2..i + 6].iter().all(u8::is_ascii_hexdigit) => i += 6,
+                Some(b'u')
+                    if b.len() >= i + 6 && b[i + 2..i + 6].iter().all(u8::is_ascii_hexdigit) =>
+                {
+                    i += 6
+                }
                 _ => return None,
             },
             _ => i += 1,
@@ -160,7 +226,8 @@ fn hex_len(s: &str) -> Option<usize> {
 }
 
 fn digits(b: &[u8], from: usize) -> usize {
-    b.get(from..).map_or(0, |r| r.iter().take_while(|c| c.is_ascii_digit()).count())
+    b.get(from..)
+        .map_or(0, |r| r.iter().take_while(|c| c.is_ascii_digit()).count())
 }
 
 /// `[-+]?[0-9]*\.?[0-9]+([eE][-+]?[0-9]+)?` with JS backtracking semantics.
@@ -199,7 +266,11 @@ struct Lexer<'a> {
 
 impl<'a> Lexer<'a> {
     fn emit(&mut self, kind: Kind, len: usize) -> Token {
-        let t = Token { kind, start: self.pos, end: self.pos + len };
+        let t = Token {
+            kind,
+            start: self.pos,
+            end: self.pos + len,
+        };
         self.pos += len;
         t
     }
@@ -216,7 +287,11 @@ impl<'a> Lexer<'a> {
         loop {
             let rest = &self.src[self.pos..];
             let Some(c) = rest.chars().next() else {
-                return Ok(Token { kind: Kind::Eof, start: self.pos, end: self.pos });
+                return Ok(Token {
+                    kind: Kind::Eof,
+                    start: self.pos,
+                    end: self.pos,
+                });
             };
             // WhiteSpace: /[ ,\s]/ (skipped)
             if c == ' ' || c == ',' || is_js_space(c) {
@@ -224,16 +299,30 @@ impl<'a> Lexer<'a> {
                 continue;
             }
             // NodeName (longer_alt Identifier)
-            if let Some(name) = NODE_TYPES.iter().copied().chain(std::iter::once(NODE_TYPE_TEXT)).find(|n| rest.starts_with(n)) {
+            if let Some(name) = NODE_TYPES
+                .iter()
+                .copied()
+                .chain(std::iter::once(NODE_TYPE_TEXT))
+                .find(|n| rest.starts_with(n))
+            {
                 return Ok(self.keyword(Kind::NodeName, name.len()));
             }
-            for (kw, kind) in [("DEF", Kind::Def), ("USE", Kind::Use), ("ROUTE", Kind::Route), ("TO", Kind::To)] {
+            for (kw, kind) in [
+                ("DEF", Kind::Def),
+                ("USE", Kind::Use),
+                ("ROUTE", Kind::Route),
+                ("TO", Kind::To),
+            ] {
                 if rest.starts_with(kw) {
                     return Ok(self.keyword(kind, kw.len()));
                 }
             }
             // TRUE/FALSE/NULL have no longer_alt in the JS.
-            for (kw, kind) in [("TRUE", Kind::True), ("FALSE", Kind::False), ("NULL", Kind::Null)] {
+            for (kw, kind) in [
+                ("TRUE", Kind::True),
+                ("FALSE", Kind::False),
+                ("NULL", Kind::Null),
+            ] {
                 if rest.starts_with(kw) {
                     return Ok(self.emit(kind, kw.len()));
                 }
@@ -248,7 +337,11 @@ impl<'a> Lexer<'a> {
             let id = identifier_len(rest);
             if id > 0 {
                 let route = route_identifier_len(rest);
-                return Ok(if route > id { self.emit(Kind::RouteIdentifier, route) } else { self.emit(Kind::Identifier, id) });
+                return Ok(if route > id {
+                    self.emit(Kind::RouteIdentifier, route)
+                } else {
+                    self.emit(Kind::Identifier, id)
+                });
             }
             if let Some(n) = string_len(rest) {
                 return Ok(self.emit(Kind::Str, n));
@@ -350,7 +443,10 @@ impl<'a> Parser<'a> {
     }
     fn expect(&mut self, kind: Kind, message: &'static str) -> Result<Token, VrmlError> {
         if self.cur.kind != kind {
-            return Err(VrmlError::Parse { offset: self.cur.start, message });
+            return Err(VrmlError::Parse {
+                offset: self.cur.start,
+                message,
+            });
         }
         self.advance()
     }
@@ -369,7 +465,10 @@ impl<'a> Parser<'a> {
         let version = self.image(version).to_string();
         let mut roots = Vec::new();
         if !matches!(self.cur.kind, Kind::Def | Kind::NodeName) {
-            return Err(VrmlError::Parse { offset: self.cur.start, message: "expected at least one node" });
+            return Err(VrmlError::Parse {
+                offset: self.cur.start,
+                message: "expected at least one node",
+            });
         }
         while matches!(self.cur.kind, Kind::Def | Kind::NodeName) {
             roots.push(self.node()?);
@@ -380,12 +479,23 @@ impl<'a> Parser<'a> {
             let from = self.expect(Kind::RouteIdentifier, "expected ROUTE source")?;
             self.expect(Kind::To, "expected TO")?;
             let to = self.expect(Kind::RouteIdentifier, "expected ROUTE target")?;
-            routes.push(VrmlRoute { from: self.image(from).to_string(), to: self.image(to).to_string() });
+            routes.push(VrmlRoute {
+                from: self.image(from).to_string(),
+                to: self.image(to).to_string(),
+            });
         }
         if self.cur.kind != Kind::Eof {
-            return Err(VrmlError::Parse { offset: self.cur.start, message: "redundant input, expecting EOF" });
+            return Err(VrmlError::Parse {
+                offset: self.cur.start,
+                message: "redundant input, expecting EOF",
+            });
         }
-        Ok(VrmlTree { version, nodes: self.nodes, roots, routes })
+        Ok(VrmlTree {
+            version,
+            nodes: self.nodes,
+            roots,
+            routes,
+        })
     }
 
     /// `node: def? NodeName '{' field* '}'`
@@ -404,7 +514,11 @@ impl<'a> Parser<'a> {
         self.expect(Kind::LCurly, "expected '{'")?;
         let id = self.nodes.len();
         self.count_value()?;
-        self.nodes.push(VrmlNode { name, def, fields: Vec::new() });
+        self.nodes.push(VrmlNode {
+            name,
+            def,
+            fields: Vec::new(),
+        });
         let mut fields = Vec::new();
         while self.cur.kind == Kind::Identifier {
             fields.push(self.field()?);
@@ -420,7 +534,10 @@ impl<'a> Parser<'a> {
             let t = self.advance()?;
             Ok(self.image(t).to_string())
         } else {
-            Err(VrmlError::Parse { offset: self.cur.start, message })
+            Err(VrmlError::Parse {
+                offset: self.cur.start,
+                message,
+            })
         }
     }
 
@@ -432,24 +549,51 @@ impl<'a> Parser<'a> {
         if self.cur.kind == Kind::LSquare {
             // multiFieldValue: '[' (node|use|String|Hex|Number|NULL)* ']'
             self.advance()?;
-            while matches!(self.cur.kind, Kind::Def | Kind::NodeName | Kind::Use | Kind::Str | Kind::Hex | Kind::Number | Kind::Null) {
+            while matches!(
+                self.cur.kind,
+                Kind::Def
+                    | Kind::NodeName
+                    | Kind::Use
+                    | Kind::Str
+                    | Kind::Hex
+                    | Kind::Number
+                    | Kind::Null
+            ) {
                 self.value(&mut c)?;
             }
             self.expect(Kind::RSquare, "expected ']'")?;
         } else {
             // singleFieldValue: (node|use|String|Hex|Number|TRUE|FALSE|NULL)+
             let first = |k: Kind| {
-                matches!(k, Kind::Def | Kind::NodeName | Kind::Use | Kind::Str | Kind::Hex | Kind::Number | Kind::True | Kind::False | Kind::Null)
+                matches!(
+                    k,
+                    Kind::Def
+                        | Kind::NodeName
+                        | Kind::Use
+                        | Kind::Str
+                        | Kind::Hex
+                        | Kind::Number
+                        | Kind::True
+                        | Kind::False
+                        | Kind::Null
+                )
             };
             if !first(self.cur.kind) {
-                return Err(VrmlError::Parse { offset: self.cur.start, message: "expected field value" });
+                return Err(VrmlError::Parse {
+                    offset: self.cur.start,
+                    message: "expected field value",
+                });
             }
             while first(self.cur.kind) {
                 self.value(&mut c)?;
             }
         }
         let (field_type, values) = c.finish();
-        Ok(VrmlField { name, field_type, values })
+        Ok(VrmlField {
+            name,
+            field_type,
+            values,
+        })
     }
 
     fn value(&mut self, c: &mut Collected) -> Result<(), VrmlError> {
@@ -467,7 +611,12 @@ impl<'a> Parser<'a> {
             Kind::Str => {
                 let t = self.advance()?;
                 // stringLiteral.image.replace( /'|"/g, '' ): escapes stay verbatim.
-                c.strings.push(self.image(t).chars().filter(|&ch| ch != '\'' && ch != '"').collect());
+                c.strings.push(
+                    self.image(t)
+                        .chars()
+                        .filter(|&ch| ch != '\'' && ch != '"')
+                        .collect(),
+                );
             }
             Kind::Hex => {
                 let t = self.advance()?;
@@ -475,7 +624,8 @@ impl<'a> Parser<'a> {
             }
             Kind::Number => {
                 let t = self.advance()?;
-                c.numbers.push(self.image(t).parse::<f64>().unwrap_or(f64::NAN));
+                c.numbers
+                    .push(self.image(t).parse::<f64>().unwrap_or(f64::NAN));
             }
             Kind::True => {
                 self.advance()?;
@@ -489,7 +639,12 @@ impl<'a> Parser<'a> {
                 self.advance()?;
                 c.nulls += 1;
             }
-            _ => return Err(VrmlError::Parse { offset: self.cur.start, message: "unexpected token" }),
+            _ => {
+                return Err(VrmlError::Parse {
+                    offset: self.cur.start,
+                    message: "unexpected token",
+                })
+            }
         }
         self.count_value()
     }
@@ -499,5 +654,12 @@ impl<'a> Parser<'a> {
 pub(super) fn parse_tree(text: &str) -> Result<VrmlTree, VrmlError> {
     let mut lex = Lexer { src: text, pos: 0 };
     let cur = lex.next()?;
-    Parser { lex, cur, nodes: Vec::new(), depth: 0, values: 0 }.vrml()
+    Parser {
+        lex,
+        cur,
+        nodes: Vec::new(),
+        depth: 0,
+        values: 0,
+    }
+    .vrml()
 }

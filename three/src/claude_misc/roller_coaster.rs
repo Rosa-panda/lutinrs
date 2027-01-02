@@ -132,7 +132,11 @@ impl V3 {
     }
     /// `crossVectors( a, b )`.
     fn cross(a: Self, b: Self) -> Self {
-        Self::new(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+        Self::new(
+            a.y * b.z - a.z * b.y,
+            a.z * b.x - a.x * b.z,
+            a.x * b.y - a.y * b.x,
+        )
     }
     fn length(self) -> f64 {
         (self.x * self.x + self.y * self.y + self.z * self.z).sqrt()
@@ -197,7 +201,12 @@ struct Quat {
 }
 impl Default for Quat {
     fn default() -> Self {
-        Self { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+        Self {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            w: 1.0,
+        }
     }
 }
 impl Quat {
@@ -205,7 +214,12 @@ impl Quat {
     fn from_axis_angle(axis: V3, angle: f64) -> Self {
         let half = angle / 2.0;
         let s = half.sin();
-        Self { x: axis.x * s, y: axis.y * s, z: axis.z * s, w: half.cos() }
+        Self {
+            x: axis.x * s,
+            y: axis.y * s,
+            z: axis.z * s,
+            w: half.cos(),
+        }
     }
     /// `multiplyQuaternions( a, b )`.
     fn multiply(a: Self, b: Self) -> Self {
@@ -254,7 +268,8 @@ fn finite(values: &[f32]) -> Result<(), RollerCoasterError> {
 
 fn reserve(n: usize) -> Result<Vec<f32>, RollerCoasterError> {
     let mut v = Vec::new();
-    v.try_reserve_exact(n).map_err(|_| RollerCoasterError::Limit)?;
+    v.try_reserve_exact(n)
+        .map_err(|_| RollerCoasterError::Limit)?;
     Ok(v)
 }
 
@@ -282,7 +297,10 @@ pub struct RollerCoasterGeometry {
 geometry_wrapper!(RollerCoasterGeometry);
 
 impl RollerCoasterGeometry {
-    pub fn new(curve: &dyn RollerCoasterCurve, divisions: usize) -> Result<Self, RollerCoasterError> {
+    pub fn new(
+        curve: &dyn RollerCoasterCurve,
+        divisions: usize,
+    ) -> Result<Self, RollerCoasterError> {
         // Per division at most 12 (step) + 30 (tube1) + 72 (2 x tube2) vertices,
         // three attributes of item size 3.
         let per_attr = budget(divisions, 114 * 3)?;
@@ -337,7 +355,13 @@ impl RollerCoasterGeometry {
             }
         }
 
-        fn draw_shape(out: &mut Out<'_>, shape: &[V3], color: [f64; 3], quaternion: Quat, point: V3) {
+        fn draw_shape(
+            out: &mut Out<'_>,
+            shape: &[V3],
+            color: [f64; 3],
+            quaternion: Quat,
+            point: V3,
+        ) {
             let normal = V3::new(0.0, 0.0, -1.0).apply_quaternion(quaternion);
             for s in shape {
                 let vector = s.apply_quaternion(quaternion).add(point);
@@ -372,8 +396,14 @@ impl RollerCoasterGeometry {
 
                 let vector1 = point1.add(offset).apply_quaternion(quaternion).add(point);
                 let vector2 = point2.add(offset).apply_quaternion(quaternion).add(point);
-                let vector3 = point2.add(offset).apply_quaternion(prev_quaternion).add(prev_point);
-                let vector4 = point1.add(offset).apply_quaternion(prev_quaternion).add(prev_point);
+                let vector3 = point2
+                    .add(offset)
+                    .apply_quaternion(prev_quaternion)
+                    .add(prev_point);
+                let vector4 = point1
+                    .add(offset)
+                    .apply_quaternion(prev_quaternion)
+                    .add(prev_point);
 
                 for v in [vector1, vector2, vector4, vector2, vector3, vector4] {
                     v.push(out.vertices);
@@ -394,7 +424,11 @@ impl RollerCoasterGeometry {
             }
         }
 
-        let mut out = Out { vertices: &mut vertices, normals: &mut normals, colors: &mut colors };
+        let mut out = Out {
+            vertices: &mut vertices,
+            normals: &mut normals,
+            colors: &mut colors,
+        };
 
         for i in 1..=divisions {
             let t = i as f64 / divisions as f64;
@@ -418,9 +452,36 @@ impl RollerCoasterGeometry {
                 draw_shape(&mut out, &step, color2, quaternion, point);
             }
 
-            extrude_shape(&mut out, &tube1, V3::new(0.0, -0.125, 0.0), color2, quaternion, point, prev_quaternion, prev_point);
-            extrude_shape(&mut out, &tube2, V3::new(0.2, 0.0, 0.0), color1, quaternion, point, prev_quaternion, prev_point);
-            extrude_shape(&mut out, &tube2, V3::new(-0.2, 0.0, 0.0), color1, quaternion, point, prev_quaternion, prev_point);
+            extrude_shape(
+                &mut out,
+                &tube1,
+                V3::new(0.0, -0.125, 0.0),
+                color2,
+                quaternion,
+                point,
+                prev_quaternion,
+                prev_point,
+            );
+            extrude_shape(
+                &mut out,
+                &tube2,
+                V3::new(0.2, 0.0, 0.0),
+                color1,
+                quaternion,
+                point,
+                prev_quaternion,
+                prev_point,
+            );
+            extrude_shape(
+                &mut out,
+                &tube2,
+                V3::new(-0.2, 0.0, 0.0),
+                color1,
+                quaternion,
+                point,
+                prev_quaternion,
+                prev_point,
+            );
 
             prev_point = point;
             prev_quaternion = quaternion;
@@ -446,7 +507,10 @@ pub struct RollerCoasterLiftersGeometry {
 geometry_wrapper!(RollerCoasterLiftersGeometry);
 
 impl RollerCoasterLiftersGeometry {
-    pub fn new(curve: &dyn RollerCoasterCurve, divisions: usize) -> Result<Self, RollerCoasterError> {
+    pub fn new(
+        curve: &dyn RollerCoasterCurve,
+        divisions: usize,
+    ) -> Result<Self, RollerCoasterError> {
         // Per division at most 3 tubes x 3 sides x 6 vertices, two attributes.
         let per_attr = budget(divisions, 54 * 3)?;
         budget(divisions, 54 * 6)?;
@@ -456,9 +520,21 @@ impl RollerCoasterLiftersGeometry {
         let up = V3::new(0.0, 1.0, 0.0);
 
         // shapes
-        let tube1 = [V3::new(0.0, 0.05, -0.05), V3::new(0.0, 0.05, 0.05), V3::new(0.0, -0.05, 0.0)];
-        let tube2 = [V3::new(-0.05, 0.0, 0.05), V3::new(-0.05, 0.0, -0.05), V3::new(0.05, 0.0, 0.0)];
-        let tube3 = [V3::new(0.05, 0.0, -0.05), V3::new(0.05, 0.0, 0.05), V3::new(-0.05, 0.0, 0.0)];
+        let tube1 = [
+            V3::new(0.0, 0.05, -0.05),
+            V3::new(0.0, 0.05, 0.05),
+            V3::new(0.0, -0.05, 0.0),
+        ];
+        let tube2 = [
+            V3::new(-0.05, 0.0, 0.05),
+            V3::new(-0.05, 0.0, -0.05),
+            V3::new(0.05, 0.0, 0.0),
+        ];
+        let tube3 = [
+            V3::new(0.05, 0.0, -0.05),
+            V3::new(0.05, 0.0, 0.05),
+            V3::new(-0.05, 0.0, 0.0),
+        ];
 
         fn extrude_shape(
             vertices: &mut Vec<f32>,
@@ -507,22 +583,64 @@ impl RollerCoasterLiftersGeometry {
             let banked_quaternion = quaternion.premultiply(Quat::from_axis_angle(tangent, roll));
 
             if point.y > 10.0 {
-                let from_point = V3::new(-0.75, -0.35, 0.0).apply_quaternion(quaternion).add(point);
-                let to_point = V3::new(0.75, -0.35, 0.0).apply_quaternion(quaternion).add(point);
-                extrude_shape(&mut vertices, &mut normals, &tube1, quaternion, from_point, to_point);
+                let from_point = V3::new(-0.75, -0.35, 0.0)
+                    .apply_quaternion(quaternion)
+                    .add(point);
+                let to_point = V3::new(0.75, -0.35, 0.0)
+                    .apply_quaternion(quaternion)
+                    .add(point);
+                extrude_shape(
+                    &mut vertices,
+                    &mut normals,
+                    &tube1,
+                    quaternion,
+                    from_point,
+                    to_point,
+                );
 
-                let from_point = V3::new(-0.7, -0.3, 0.0).apply_quaternion(quaternion).add(point);
-                let to_point = V3::new(-0.7, -point.y, 0.0).apply_quaternion(quaternion).add(point);
-                extrude_shape(&mut vertices, &mut normals, &tube2, quaternion, from_point, to_point);
+                let from_point = V3::new(-0.7, -0.3, 0.0)
+                    .apply_quaternion(quaternion)
+                    .add(point);
+                let to_point = V3::new(-0.7, -point.y, 0.0)
+                    .apply_quaternion(quaternion)
+                    .add(point);
+                extrude_shape(
+                    &mut vertices,
+                    &mut normals,
+                    &tube2,
+                    quaternion,
+                    from_point,
+                    to_point,
+                );
 
-                let from_point = V3::new(0.7, -0.3, 0.0).apply_quaternion(quaternion).add(point);
-                let to_point = V3::new(0.7, -point.y, 0.0).apply_quaternion(quaternion).add(point);
-                extrude_shape(&mut vertices, &mut normals, &tube3, quaternion, from_point, to_point);
+                let from_point = V3::new(0.7, -0.3, 0.0)
+                    .apply_quaternion(quaternion)
+                    .add(point);
+                let to_point = V3::new(0.7, -point.y, 0.0)
+                    .apply_quaternion(quaternion)
+                    .add(point);
+                extrude_shape(
+                    &mut vertices,
+                    &mut normals,
+                    &tube3,
+                    quaternion,
+                    from_point,
+                    to_point,
+                );
             } else {
-                let from_point = V3::new(0.0, -0.2, 0.0).apply_quaternion(banked_quaternion).add(point);
+                let from_point = V3::new(0.0, -0.2, 0.0)
+                    .apply_quaternion(banked_quaternion)
+                    .add(point);
                 let mut to_point = from_point;
                 to_point.y = 0.0;
-                extrude_shape(&mut vertices, &mut normals, &tube3, quaternion, from_point, to_point);
+                extrude_shape(
+                    &mut vertices,
+                    &mut normals,
+                    &tube3,
+                    quaternion,
+                    from_point,
+                    to_point,
+                );
             }
         }
 
@@ -545,7 +663,10 @@ pub struct RollerCoasterShadowGeometry {
 geometry_wrapper!(RollerCoasterShadowGeometry);
 
 impl RollerCoasterShadowGeometry {
-    pub fn new(curve: &dyn RollerCoasterCurve, divisions: usize) -> Result<Self, RollerCoasterError> {
+    pub fn new(
+        curve: &dyn RollerCoasterCurve,
+        divisions: usize,
+    ) -> Result<Self, RollerCoasterError> {
         let per_attr = budget(divisions, 18)?;
         let mut vertices = reserve(per_attr)?;
 
@@ -566,10 +687,18 @@ impl RollerCoasterShadowGeometry {
 
             let quaternion = Quat::from_axis_angle(up, angle);
 
-            let vector1 = V3::new(-0.3, 0.0, 0.0).apply_quaternion(quaternion).add(point);
-            let vector2 = V3::new(0.3, 0.0, 0.0).apply_quaternion(quaternion).add(point);
-            let vector3 = V3::new(0.3, 0.0, 0.0).apply_quaternion(prev_quaternion).add(prev_point);
-            let vector4 = V3::new(-0.3, 0.0, 0.0).apply_quaternion(prev_quaternion).add(prev_point);
+            let vector1 = V3::new(-0.3, 0.0, 0.0)
+                .apply_quaternion(quaternion)
+                .add(point);
+            let vector2 = V3::new(0.3, 0.0, 0.0)
+                .apply_quaternion(quaternion)
+                .add(point);
+            let vector3 = V3::new(0.3, 0.0, 0.0)
+                .apply_quaternion(prev_quaternion)
+                .add(prev_point);
+            let vector4 = V3::new(-0.3, 0.0, 0.0)
+                .apply_quaternion(prev_quaternion)
+                .add(prev_point);
 
             for v in [vector1, vector2, vector4, vector2, vector3, vector4] {
                 v.push(&mut vertices);
@@ -656,18 +785,26 @@ impl TreesLandscape {
     pub fn new(geometry: BufferGeometryData) -> Self {
         Self {
             geometry,
-            matrix_world: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+            matrix_world: [
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ],
             side: LandscapeSide::Front,
         }
     }
 
     /// Hand-copy of r188 `Mesh.raycast` for one ray (near 0, far Infinity):
     /// returns the world-space point of the nearest hit, or `None`.
-    pub fn raycast(&self, origin: [f64; 3], direction: [f64; 3]) -> Result<Option<[f64; 3]>, RollerCoasterError> {
-        let position = self
-            .geometry
-            .get_attribute("position")
-            .ok_or(RollerCoasterError::Malformed("landscape has no position attribute"))?;
+    pub fn raycast(
+        &self,
+        origin: [f64; 3],
+        direction: [f64; 3],
+    ) -> Result<Option<[f64; 3]>, RollerCoasterError> {
+        let position =
+            self.geometry
+                .get_attribute("position")
+                .ok_or(RollerCoasterError::Malformed(
+                    "landscape has no position attribute",
+                ))?;
         let world_origin = V3::from_array(origin);
         let inverse = invert4(&self.matrix_world);
         // Ray.applyMatrix4( inverse )
@@ -675,7 +812,11 @@ impl TreesLandscape {
         let local_direction = V3::from_array(direction).transform_direction(&inverse);
 
         let vertex = |i: usize| -> Result<V3, RollerCoasterError> {
-            Ok(V3::new(position.get_component(i, 0)?, position.get_component(i, 1)?, position.get_component(i, 2)?))
+            Ok(V3::new(
+                position.get_component(i, 0)?,
+                position.get_component(i, 1)?,
+                position.get_component(i, 2)?,
+            ))
         };
 
         let range = self.geometry.draw_range;
@@ -693,14 +834,24 @@ impl TreesLandscape {
         let mut i = start;
         while i + 2 < end {
             let (a, b, c) = match &self.geometry.index {
-                Some(index) => (index[i] as usize, index[i + 1] as usize, index[i + 2] as usize),
+                Some(index) => (
+                    index[i] as usize,
+                    index[i + 1] as usize,
+                    index[i + 2] as usize,
+                ),
                 None => (i, i + 1, i + 2),
             };
             let (pa, pb, pc) = (vertex(a)?, vertex(b)?, vertex(c)?);
             let hit = match self.side {
-                LandscapeSide::Back => intersect_triangle(local_origin, local_direction, pc, pb, pa, true),
-                LandscapeSide::Front => intersect_triangle(local_origin, local_direction, pa, pb, pc, true),
-                LandscapeSide::Double => intersect_triangle(local_origin, local_direction, pa, pb, pc, false),
+                LandscapeSide::Back => {
+                    intersect_triangle(local_origin, local_direction, pc, pb, pa, true)
+                }
+                LandscapeSide::Front => {
+                    intersect_triangle(local_origin, local_direction, pa, pb, pc, true)
+                }
+                LandscapeSide::Double => {
+                    intersect_triangle(local_origin, local_direction, pa, pb, pc, false)
+                }
             };
             if let Some(point) = hit {
                 let world = point.apply_matrix4(&self.matrix_world);
@@ -717,7 +868,14 @@ impl TreesLandscape {
 }
 
 /// Hand-copy of r188 `Ray.intersectTriangle( a, b, c, backfaceCulling )`.
-fn intersect_triangle(origin: V3, direction: V3, a: V3, b: V3, c: V3, backface_culling: bool) -> Option<V3> {
+fn intersect_triangle(
+    origin: V3,
+    direction: V3,
+    a: V3,
+    b: V3,
+    c: V3,
+    backface_culling: bool,
+) -> Option<V3> {
     let edge1 = b.sub(a);
     let edge2 = c.sub(a);
     let normal = V3::cross(edge1, edge2);
@@ -759,10 +917,18 @@ fn invert4(te: &[f64; 16]) -> [f64; 16] {
     let (n12, n22, n32, n42) = (te[4], te[5], te[6], te[7]);
     let (n13, n23, n33, n43) = (te[8], te[9], te[10], te[11]);
     let (n14, n24, n34, n44) = (te[12], te[13], te[14], te[15]);
-    let t11 = n23 * n34 * n42 - n24 * n33 * n42 + n24 * n32 * n43 - n22 * n34 * n43 - n23 * n32 * n44 + n22 * n33 * n44;
-    let t12 = n14 * n33 * n42 - n13 * n34 * n42 - n14 * n32 * n43 + n12 * n34 * n43 + n13 * n32 * n44 - n12 * n33 * n44;
-    let t13 = n13 * n24 * n42 - n14 * n23 * n42 + n14 * n22 * n43 - n12 * n24 * n43 - n13 * n22 * n44 + n12 * n23 * n44;
-    let t14 = n14 * n23 * n32 - n13 * n24 * n32 - n14 * n22 * n33 + n12 * n24 * n33 + n13 * n22 * n34 - n12 * n23 * n34;
+    let t11 =
+        n23 * n34 * n42 - n24 * n33 * n42 + n24 * n32 * n43 - n22 * n34 * n43 - n23 * n32 * n44
+            + n22 * n33 * n44;
+    let t12 =
+        n14 * n33 * n42 - n13 * n34 * n42 - n14 * n32 * n43 + n12 * n34 * n43 + n13 * n32 * n44
+            - n12 * n33 * n44;
+    let t13 =
+        n13 * n24 * n42 - n14 * n23 * n42 + n14 * n22 * n43 - n12 * n24 * n43 - n13 * n22 * n44
+            + n12 * n23 * n44;
+    let t14 =
+        n14 * n23 * n32 - n13 * n24 * n32 - n14 * n22 * n33 + n12 * n24 * n33 + n13 * n22 * n34
+            - n12 * n23 * n34;
     let det = n11 * t11 + n21 * t12 + n31 * t13 + n41 * t14;
     if det == 0.0 {
         return [0.0; 16];
@@ -770,21 +936,45 @@ fn invert4(te: &[f64; 16]) -> [f64; 16] {
     let d = 1.0 / det;
     [
         t11 * d,
-        (n24 * n33 * n41 - n23 * n34 * n41 - n24 * n31 * n43 + n21 * n34 * n43 + n23 * n31 * n44 - n21 * n33 * n44) * d,
-        (n22 * n34 * n41 - n24 * n32 * n41 + n24 * n31 * n42 - n21 * n34 * n42 - n22 * n31 * n44 + n21 * n32 * n44) * d,
-        (n23 * n32 * n41 - n22 * n33 * n41 - n23 * n31 * n42 + n21 * n33 * n42 + n22 * n31 * n43 - n21 * n32 * n43) * d,
+        (n24 * n33 * n41 - n23 * n34 * n41 - n24 * n31 * n43 + n21 * n34 * n43 + n23 * n31 * n44
+            - n21 * n33 * n44)
+            * d,
+        (n22 * n34 * n41 - n24 * n32 * n41 + n24 * n31 * n42 - n21 * n34 * n42 - n22 * n31 * n44
+            + n21 * n32 * n44)
+            * d,
+        (n23 * n32 * n41 - n22 * n33 * n41 - n23 * n31 * n42 + n21 * n33 * n42 + n22 * n31 * n43
+            - n21 * n32 * n43)
+            * d,
         t12 * d,
-        (n13 * n34 * n41 - n14 * n33 * n41 + n14 * n31 * n43 - n11 * n34 * n43 - n13 * n31 * n44 + n11 * n33 * n44) * d,
-        (n14 * n32 * n41 - n12 * n34 * n41 - n14 * n31 * n42 + n11 * n34 * n42 + n12 * n31 * n44 - n11 * n32 * n44) * d,
-        (n12 * n33 * n41 - n13 * n32 * n41 + n13 * n31 * n42 - n11 * n33 * n42 - n12 * n31 * n43 + n11 * n32 * n43) * d,
+        (n13 * n34 * n41 - n14 * n33 * n41 + n14 * n31 * n43 - n11 * n34 * n43 - n13 * n31 * n44
+            + n11 * n33 * n44)
+            * d,
+        (n14 * n32 * n41 - n12 * n34 * n41 - n14 * n31 * n42 + n11 * n34 * n42 + n12 * n31 * n44
+            - n11 * n32 * n44)
+            * d,
+        (n12 * n33 * n41 - n13 * n32 * n41 + n13 * n31 * n42 - n11 * n33 * n42 - n12 * n31 * n43
+            + n11 * n32 * n43)
+            * d,
         t13 * d,
-        (n14 * n23 * n41 - n13 * n24 * n41 - n14 * n21 * n43 + n11 * n24 * n43 + n13 * n21 * n44 - n11 * n23 * n44) * d,
-        (n12 * n24 * n41 - n14 * n22 * n41 + n14 * n21 * n42 - n11 * n24 * n42 - n12 * n21 * n44 + n11 * n22 * n44) * d,
-        (n13 * n22 * n41 - n12 * n23 * n41 - n13 * n21 * n42 + n11 * n23 * n42 + n12 * n21 * n43 - n11 * n22 * n43) * d,
+        (n14 * n23 * n41 - n13 * n24 * n41 - n14 * n21 * n43 + n11 * n24 * n43 + n13 * n21 * n44
+            - n11 * n23 * n44)
+            * d,
+        (n12 * n24 * n41 - n14 * n22 * n41 + n14 * n21 * n42 - n11 * n24 * n42 - n12 * n21 * n44
+            + n11 * n22 * n44)
+            * d,
+        (n13 * n22 * n41 - n12 * n23 * n41 - n13 * n21 * n42 + n11 * n23 * n42 + n12 * n21 * n43
+            - n11 * n22 * n43)
+            * d,
         t14 * d,
-        (n13 * n24 * n31 - n14 * n23 * n31 + n14 * n21 * n33 - n11 * n24 * n33 - n13 * n21 * n34 + n11 * n23 * n34) * d,
-        (n14 * n22 * n31 - n12 * n24 * n31 - n14 * n21 * n32 + n11 * n24 * n32 + n12 * n21 * n34 - n11 * n22 * n34) * d,
-        (n12 * n23 * n31 - n13 * n22 * n31 + n13 * n21 * n32 - n11 * n23 * n32 - n12 * n21 * n33 + n11 * n22 * n33) * d,
+        (n13 * n24 * n31 - n14 * n23 * n31 + n14 * n21 * n33 - n11 * n24 * n33 - n13 * n21 * n34
+            + n11 * n23 * n34)
+            * d,
+        (n14 * n22 * n31 - n12 * n24 * n31 - n14 * n21 * n32 + n11 * n24 * n32 + n12 * n21 * n34
+            - n11 * n22 * n34)
+            * d,
+        (n12 * n23 * n31 - n13 * n22 * n31 + n13 * n21 * n32 - n11 * n23 * n32 - n12 * n21 * n33
+            + n11 * n22 * n33)
+            * d,
     ]
 }
 
@@ -808,7 +998,10 @@ impl TreesGeometry {
     /// Raycasts `landscape` with the built-in hand-copy of `Mesh.raycast`.
     /// `random` replaces `Math.random`, called in JS order (x, z, then on a
     /// hit height, angle, color offset).
-    pub fn new(landscape: &TreesLandscape, random: &mut dyn FnMut() -> f64) -> Result<Self, RollerCoasterError> {
+    pub fn new(
+        landscape: &TreesLandscape,
+        random: &mut dyn FnMut() -> f64,
+    ) -> Result<Self, RollerCoasterError> {
         let mut error = None;
         let mut raycast = |origin: [f64; 3], direction: [f64; 3]| -> Option<f64> {
             match landscape.raycast(origin, direction) {
@@ -864,7 +1057,12 @@ impl TreesGeometry {
 
             for _ in 0..6 {
                 // _color.setRGB( 0.2 + random, 0.4 + random, 0, SRGBColorSpace )
-                V3::new(srgb_to_linear(0.2 + random), srgb_to_linear(0.4 + random), srgb_to_linear(0.0)).push(&mut colors);
+                V3::new(
+                    srgb_to_linear(0.2 + random),
+                    srgb_to_linear(0.4 + random),
+                    srgb_to_linear(0.0),
+                )
+                .push(&mut colors);
             }
         }
 

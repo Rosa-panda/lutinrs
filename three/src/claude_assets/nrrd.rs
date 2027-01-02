@@ -78,7 +78,9 @@ impl fmt::Display for NrrdError {
         match self {
             Self::Truncated => write!(f, "NRRD error: header terminator not found"),
             Self::NotNrrd => write!(f, "THREE.NRRDLoader: Not an NRRD file"),
-            Self::UnsupportedType(t) => write!(f, "THREE.NRRDLoader: Unsupported NRRD data type: {t}"),
+            Self::UnsupportedType(t) => {
+                write!(f, "THREE.NRRDLoader: Unsupported NRRD data type: {t}")
+            }
             Self::Unsupported(m) => write!(f, "THREE.NRRDLoader: {m} is not supported"),
             Self::Malformed(m) => write!(f, "NRRD error: malformed {m}"),
             Self::Limit => write!(f, "NRRD error: size limit exceeded"),
@@ -280,7 +282,10 @@ impl NRRDLoader {
         let header = parse_header(&header_text)?;
 
         let body = data.get(data_start..).unwrap_or(&[]);
-        let encoding = header.encoding.clone().ok_or(NrrdError::Malformed("missing encoding"))?;
+        let encoding = header
+            .encoding
+            .clone()
+            .ok_or(NrrdError::Malformed("missing encoding"))?;
         let samples = if encoding.chars().take(2).eq("gz".chars()) {
             let bytes = gunzip(body, MAX_INFLATED)?;
             typed_from_bytes(header.array, &bytes)?
@@ -303,13 +308,23 @@ impl NRRDLoader {
             }
         }
 
-        let size = |k: usize| header.sizes.as_ref().and_then(|s| s.get(k).copied()).unwrap_or(f64::NAN);
+        let size = |k: usize| {
+            header
+                .sizes
+                .as_ref()
+                .and_then(|s| s.get(k).copied())
+                .unwrap_or(f64::NAN)
+        };
         let dimensions = [size(0), size(1), size(2)];
         let (x_length, y_length, z_length) = (dimensions[0], dimensions[1], dimensions[2]);
 
         // axis order from the space-directions matrix (vectors is always set by parseHeader)
         let vectors = &header.vectors;
-        let find = |c: usize| vectors.iter().position(|v| v.get(c).is_none_or(|&x| x != 0.0));
+        let find = |c: usize| {
+            vectors
+                .iter()
+                .position(|v| v.get(c).is_none_or(|&x| x != 0.0))
+        };
         let (xi, yi, zi) = (find(0), find(1), find(2));
         let axis_order: Vec<Option<NrrdAxis>> = if xi != yi && xi != zi && yi != zi {
             let mut order = Vec::new();
@@ -328,7 +343,9 @@ impl NRRDLoader {
 
         // spacing (JS: Vector3.fromArray(undefined) throws for missing vectors)
         let vec3 = |k: usize| -> Result<[f64; 3], NrrdError> {
-            let v = vectors.get(k).ok_or(NrrdError::Malformed("space directions: fewer than 3 vectors"))?;
+            let v = vectors.get(k).ok_or(NrrdError::Malformed(
+                "space directions: fewer than 3 vectors",
+            ))?;
             Ok([0, 1, 2].map(|j| v.get(j).copied().unwrap_or(f64::NAN)))
         };
         let (v0, v1, v2) = (vec3(0)?, vec3(1)?, vec3(2)?);
@@ -337,19 +354,32 @@ impl NRRDLoader {
 
         // IJK-to-RAS
         let transition = match header.space.as_deref() {
-            Some("left-posterior-superior") => set_rows([-1., 0., 0., 0., 0., -1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.]),
-            Some("left-anterior-superior") => set_rows([-1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.]),
+            Some("left-posterior-superior") => set_rows([
+                -1., 0., 0., 0., 0., -1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+            ]),
+            Some("left-anterior-superior") => set_rows([
+                -1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+            ]),
             _ => IDENTITY,
         };
         let ijk_to_transition = set_rows([
-            v0[0], v1[0], v2[0], 0., v0[1], v1[1], v2[1], 0., v0[2], v1[2], v2[2], 0., 0., 0., 0., 1.,
+            v0[0], v1[0], v2[0], 0., v0[1], v1[1], v2[1], 0., v0[2], v1[2], v2[2], 0., 0., 0., 0.,
+            1.,
         ]);
         let matrix = multiply(&transition, &ijk_to_transition);
         let inverse_matrix = invert(&matrix);
 
-        let ijk = [(x_length * spacing[0]).floor(), (y_length * spacing[1]).floor(), (z_length * spacing[2]).floor()];
+        let ijk = [
+            (x_length * spacing[0]).floor(),
+            (y_length * spacing[1]).floor(),
+            (z_length * spacing[2]).floor(),
+        ];
         let ras_dimensions = [NrrdAxis::X, NrrdAxis::Y, NrrdAxis::Z].map(|axis| {
-            axis_order.iter().position(|a| *a == Some(axis)).and_then(|p| ijk.get(p).copied()).unwrap_or(f64::NAN)
+            axis_order
+                .iter()
+                .position(|a| *a == Some(axis))
+                .and_then(|p| ijk.get(p).copied())
+                .unwrap_or(f64::NAN)
         });
 
         Ok(NrrdVolume {
@@ -379,7 +409,12 @@ impl NRRDLoader {
 
 /// `_parseChars`: one `String.fromCharCode` per byte (latin-1).
 fn parse_chars(array: &[u8], start: usize, end: usize) -> String {
-    array.get(start..end.min(array.len())).unwrap_or(&[]).iter().map(|&b| char::from(b)).collect()
+    array
+        .get(start..end.min(array.len()))
+        .unwrap_or(&[])
+        .iter()
+        .map(|&b| char::from(b))
+        .collect()
 }
 
 fn parse_header(text: &str) -> Result<NrrdHeader, NrrdError> {
@@ -392,7 +427,9 @@ fn parse_header(text: &str) -> Result<NrrdHeader, NrrdError> {
         } else if !l.starts_with('#') {
             // /^(.*):(.*)/ — `.` stops at '\r'; greedy first group takes the last ':'
             let seg = l.split('\r').next().unwrap_or("");
-            let Some(colon) = seg.rfind(':') else { continue };
+            let Some(colon) = seg.rfind(':') else {
+                continue;
+            };
             let field = js_trim(&seg[..colon]);
             let data = js_trim(&seg[colon + 1..]);
             match field {
@@ -400,23 +437,37 @@ fn parse_header(text: &str) -> Result<NrrdHeader, NrrdError> {
                     h.array = Some(match data {
                         "uchar" | "unsigned char" | "uint8" | "uint8_t" => NrrdScalar::Uint8,
                         "signed char" | "int8" | "int8_t" => NrrdScalar::Int8,
-                        "short" | "short int" | "signed short" | "signed short int" | "int16" | "int16_t" => NrrdScalar::Int16,
-                        "ushort" | "unsigned short" | "unsigned short int" | "uint16" | "uint16_t" => NrrdScalar::Uint16,
+                        "short" | "short int" | "signed short" | "signed short int" | "int16"
+                        | "int16_t" => NrrdScalar::Int16,
+                        "ushort" | "unsigned short" | "unsigned short int" | "uint16"
+                        | "uint16_t" => NrrdScalar::Uint16,
                         "int" | "signed int" | "int32" | "int32_t" => NrrdScalar::Int32,
                         "uint" | "unsigned int" | "uint32" | "uint32_t" => NrrdScalar::Uint32,
                         "float" => NrrdScalar::Float32,
                         "double" => NrrdScalar::Float64,
-                        _ => return Err(NrrdError::UnsupportedType(data.chars().take(64).collect())),
+                        _ => {
+                            return Err(NrrdError::UnsupportedType(data.chars().take(64).collect()))
+                        }
                     });
                     h.type_name = Some(data.to_string());
                 }
                 "endian" => h.endian = Some(data.to_string()),
                 "encoding" => h.encoding = Some(data.to_string()),
                 "dimension" => h.dim = Some(js_parse_int(data, 10)),
-                "sizes" => h.sizes = Some(js_split_ws(data).into_iter().map(|s| js_parse_int(s, 10)).collect()),
+                "sizes" => {
+                    h.sizes = Some(
+                        js_split_ws(data)
+                            .into_iter()
+                            .map(|s| js_parse_int(s, 10))
+                            .collect(),
+                    )
+                }
                 "space" => h.space = Some(data.to_string()),
                 "space origin" => {
-                    let inner = data.split('(').nth(1).ok_or(NrrdError::Malformed("space origin"))?;
+                    let inner = data
+                        .split('(')
+                        .nth(1)
+                        .ok_or(NrrdError::Malformed("space origin"))?;
                     let inner = inner.split(')').next().unwrap_or("");
                     h.space_origin = Some(inner.split(',').map(str::to_string).collect());
                 }
@@ -426,9 +477,16 @@ fn parse_header(text: &str) -> Result<NrrdHeader, NrrdError> {
                         // JS: `null.length` TypeError
                         return Err(NrrdError::Malformed("space directions"));
                     }
-                    vectors = Some(parts.into_iter().map(|v| v.split(',').map(js_parse_float).collect()).collect());
+                    vectors = Some(
+                        parts
+                            .into_iter()
+                            .map(|v| v.split(',').map(js_parse_float).collect())
+                            .collect(),
+                    );
                 }
-                "spacings" => h.spacings = Some(js_split_ws(data).into_iter().map(js_parse_float).collect()),
+                "spacings" => {
+                    h.spacings = Some(js_split_ws(data).into_iter().map(js_parse_float).collect())
+                }
                 _ => {
                     h.fields.insert(field.to_string(), data.to_string());
                 }
@@ -445,7 +503,11 @@ fn parse_header(text: &str) -> Result<NrrdHeader, NrrdError> {
         Some(v) => v,
         None => {
             // no space direction: identity, scaled by spacings if defined
-            let mut v = vec![vec![1.0, 0.0, 0.0], vec![0.0, 1.0, 0.0], vec![0.0, 0.0, 1.0]];
+            let mut v = vec![
+                vec![1.0, 0.0, 0.0],
+                vec![0.0, 1.0, 0.0],
+                vec![0.0, 0.0, 1.0],
+            ];
             if let Some(sp) = &h.spacings {
                 for (i, row) in v.iter_mut().enumerate() {
                     if let Some(&s) = sp.get(i) {
@@ -465,7 +527,8 @@ fn parse_header(text: &str) -> Result<NrrdHeader, NrrdError> {
 
 /// `/NRRD\d+/` anywhere in the line.
 fn has_nrrd_magic(l: &str) -> bool {
-    l.match_indices("NRRD").any(|(i, _)| l.as_bytes().get(i + 4).is_some_and(u8::is_ascii_digit))
+    l.match_indices("NRRD")
+        .any(|(i, _)| l.as_bytes().get(i + 4).is_some_and(u8::is_ascii_digit))
 }
 
 /// `data.match(/\(.*?\)/g)` with the surrounding parentheses removed (`v.slice(1, -1)`).
@@ -490,7 +553,10 @@ fn paren_groups(data: &str) -> Vec<&str> {
 
 /// `parseDataAsText`.
 fn parse_data_as_text(h: &NrrdHeader, data: &[u8]) -> Result<NrrdData, NrrdError> {
-    let sizes = h.sizes.as_ref().ok_or(NrrdError::Malformed("missing sizes"))?;
+    let sizes = h
+        .sizes
+        .as_ref()
+        .ok_or(NrrdError::Malformed("missing sizes"))?;
     let product = sizes.iter().fold(1.0f64, |p, &c| p * c);
     let array = h.array.ok_or(NrrdError::Malformed("missing type"))?;
     // new TypedArray(length): ToIndex
@@ -503,13 +569,21 @@ fn parse_data_as_text(h: &NrrdHeader, data: &[u8]) -> Result<NrrdData, NrrdError
     } else {
         product as usize
     };
-    let base = if h.encoding.as_deref() == Some("hex") { 16 } else { 10 };
+    let base = if h.encoding.as_deref() == Some("hex") {
+        16
+    } else {
+        10
+    };
     let float = array.is_float();
     let mut values: Vec<f64> = Vec::with_capacity(length.min(data.len() / 2 + 1));
     let mut push = |token: &str| {
         // typed arrays ignore out-of-range writes
         if values.len() < length {
-            values.push(if float { js_parse_float(token) } else { js_parse_int(token, base) });
+            values.push(if float {
+                js_parse_float(token)
+            } else {
+                js_parse_int(token, base)
+            });
         }
     };
     let mut number = String::new();
@@ -528,12 +602,42 @@ fn parse_data_as_text(h: &NrrdHeader, data: &[u8]) -> Result<NrrdData, NrrdError
     }
     values.resize(length, 0.0);
     Ok(match array {
-        NrrdScalar::Uint8 => NrrdData::Uint8(values.iter().map(|&v| js_to_int(v, 8, false) as u8).collect()),
-        NrrdScalar::Int8 => NrrdData::Int8(values.iter().map(|&v| js_to_int(v, 8, true) as i8).collect()),
-        NrrdScalar::Int16 => NrrdData::Int16(values.iter().map(|&v| js_to_int(v, 16, true) as i16).collect()),
-        NrrdScalar::Uint16 => NrrdData::Uint16(values.iter().map(|&v| js_to_int(v, 16, false) as u16).collect()),
-        NrrdScalar::Int32 => NrrdData::Int32(values.iter().map(|&v| js_to_int(v, 32, true) as i32).collect()),
-        NrrdScalar::Uint32 => NrrdData::Uint32(values.iter().map(|&v| js_to_int(v, 32, false) as u32).collect()),
+        NrrdScalar::Uint8 => NrrdData::Uint8(
+            values
+                .iter()
+                .map(|&v| js_to_int(v, 8, false) as u8)
+                .collect(),
+        ),
+        NrrdScalar::Int8 => NrrdData::Int8(
+            values
+                .iter()
+                .map(|&v| js_to_int(v, 8, true) as i8)
+                .collect(),
+        ),
+        NrrdScalar::Int16 => NrrdData::Int16(
+            values
+                .iter()
+                .map(|&v| js_to_int(v, 16, true) as i16)
+                .collect(),
+        ),
+        NrrdScalar::Uint16 => NrrdData::Uint16(
+            values
+                .iter()
+                .map(|&v| js_to_int(v, 16, false) as u16)
+                .collect(),
+        ),
+        NrrdScalar::Int32 => NrrdData::Int32(
+            values
+                .iter()
+                .map(|&v| js_to_int(v, 32, true) as i32)
+                .collect(),
+        ),
+        NrrdScalar::Uint32 => NrrdData::Uint32(
+            values
+                .iter()
+                .map(|&v| js_to_int(v, 32, false) as u32)
+                .collect(),
+        ),
         NrrdScalar::Float32 => NrrdData::Float32(values.iter().map(|&v| v as f32).collect()),
         NrrdScalar::Float64 => NrrdData::Float64(values),
     })
@@ -544,7 +648,9 @@ fn typed_from_bytes(array: Option<NrrdScalar>, bytes: &[u8]) -> Result<NrrdData,
     let array = array.ok_or(NrrdError::Malformed("missing type"))?;
     if !bytes.len().is_multiple_of(array.size()) {
         // JS RangeError: byte length should be a multiple of BYTES_PER_ELEMENT
-        return Err(NrrdError::Malformed("data length not a multiple of the element size"));
+        return Err(NrrdError::Malformed(
+            "data length not a multiple of the element size",
+        ));
     }
     macro_rules! typed {
         ($ty:ty, $n:expr) => {
@@ -580,8 +686,16 @@ fn typed_from_bytes(array: Option<NrrdScalar>, bytes: &[u8]) -> Result<NrrdData,
 fn js_ws(c: char) -> bool {
     matches!(
         c,
-        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{feff}' | '\u{1680}' | '\u{2000}'..='\u{200a}'
-            | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
+        '\t' | '\n'
+            | '\u{b}'
+            | '\u{c}'
+            | '\r'
+            | ' '
+            | '\u{a0}'
+            | '\u{feff}'
+            | '\u{1680}'
+            | '\u{2000}'
+            ..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
     )
 }
 
@@ -632,7 +746,9 @@ fn js_parse_int(s: &str, radix: u32) -> f64 {
     let value = if radix == 10 {
         digits.parse::<f64>().unwrap_or(f64::NAN)
     } else {
-        digits.chars().fold(0.0f64, |v, c| v * f64::from(radix) + f64::from(c.to_digit(radix).unwrap_or(0)))
+        digits.chars().fold(0.0f64, |v, c| {
+            v * f64::from(radix) + f64::from(c.to_digit(radix).unwrap_or(0))
+        })
     };
     if negative {
         -value
@@ -650,7 +766,11 @@ fn js_parse_float(s: &str) -> f64 {
         i = 1;
     }
     if s[i..].starts_with("Infinity") {
-        return if b.first() == Some(&b'-') { f64::NEG_INFINITY } else { f64::INFINITY };
+        return if b.first() == Some(&b'-') {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        };
     }
     let digits = |mut k: usize| {
         while b.get(k).is_some_and(u8::is_ascii_digit) {
@@ -731,7 +851,9 @@ fn js_max(a: f64, b: f64) -> f64 {
 
 // ---- Matrix4 (three.js column-major elements, f64) ----------------------------
 
-const IDENTITY: [f64; 16] = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
+const IDENTITY: [f64; 16] = [
+    1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+];
 
 /// `Matrix4.set(n11, n12, ..., n44)`: row-major arguments to column-major elements.
 fn set_rows(n: [f64; 16]) -> [f64; 16] {
@@ -749,7 +871,10 @@ fn multiply(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
     let mut te = [0.0; 16];
     for r in 0..4 {
         for c in 0..4 {
-            te[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
+            te[c * 4 + r] = a[r] * b[c * 4]
+                + a[4 + r] * b[c * 4 + 1]
+                + a[8 + r] * b[c * 4 + 2]
+                + a[12 + r] * b[c * 4 + 3];
         }
     }
     te
@@ -762,10 +887,18 @@ fn invert(te: &[f64; 16]) -> [f64; 16] {
     let (n13, n23, n33, n43) = (te[8], te[9], te[10], te[11]);
     let (n14, n24, n34, n44) = (te[12], te[13], te[14], te[15]);
 
-    let t11 = n23 * n34 * n42 - n24 * n33 * n42 + n24 * n32 * n43 - n22 * n34 * n43 - n23 * n32 * n44 + n22 * n33 * n44;
-    let t12 = n14 * n33 * n42 - n13 * n34 * n42 - n14 * n32 * n43 + n12 * n34 * n43 + n13 * n32 * n44 - n12 * n33 * n44;
-    let t13 = n13 * n24 * n42 - n14 * n23 * n42 + n14 * n22 * n43 - n12 * n24 * n43 - n13 * n22 * n44 + n12 * n23 * n44;
-    let t14 = n14 * n23 * n32 - n13 * n24 * n32 - n14 * n22 * n33 + n12 * n24 * n33 + n13 * n22 * n34 - n12 * n23 * n34;
+    let t11 =
+        n23 * n34 * n42 - n24 * n33 * n42 + n24 * n32 * n43 - n22 * n34 * n43 - n23 * n32 * n44
+            + n22 * n33 * n44;
+    let t12 =
+        n14 * n33 * n42 - n13 * n34 * n42 - n14 * n32 * n43 + n12 * n34 * n43 + n13 * n32 * n44
+            - n12 * n33 * n44;
+    let t13 =
+        n13 * n24 * n42 - n14 * n23 * n42 + n14 * n22 * n43 - n12 * n24 * n43 - n13 * n22 * n44
+            + n12 * n23 * n44;
+    let t14 =
+        n14 * n23 * n32 - n13 * n24 * n32 - n14 * n22 * n33 + n12 * n24 * n33 + n13 * n22 * n34
+            - n12 * n23 * n34;
 
     let det = n11 * t11 + n21 * t12 + n31 * t13 + n41 * t14;
     if det == 0.0 {
@@ -774,20 +907,44 @@ fn invert(te: &[f64; 16]) -> [f64; 16] {
     let d = 1.0 / det;
     [
         t11 * d,
-        (n24 * n33 * n41 - n23 * n34 * n41 - n24 * n31 * n43 + n21 * n34 * n43 + n23 * n31 * n44 - n21 * n33 * n44) * d,
-        (n22 * n34 * n41 - n24 * n32 * n41 + n24 * n31 * n42 - n21 * n34 * n42 - n22 * n31 * n44 + n21 * n32 * n44) * d,
-        (n23 * n32 * n41 - n22 * n33 * n41 - n23 * n31 * n42 + n21 * n33 * n42 + n22 * n31 * n43 - n21 * n32 * n43) * d,
+        (n24 * n33 * n41 - n23 * n34 * n41 - n24 * n31 * n43 + n21 * n34 * n43 + n23 * n31 * n44
+            - n21 * n33 * n44)
+            * d,
+        (n22 * n34 * n41 - n24 * n32 * n41 + n24 * n31 * n42 - n21 * n34 * n42 - n22 * n31 * n44
+            + n21 * n32 * n44)
+            * d,
+        (n23 * n32 * n41 - n22 * n33 * n41 - n23 * n31 * n42 + n21 * n33 * n42 + n22 * n31 * n43
+            - n21 * n32 * n43)
+            * d,
         t12 * d,
-        (n13 * n34 * n41 - n14 * n33 * n41 + n14 * n31 * n43 - n11 * n34 * n43 - n13 * n31 * n44 + n11 * n33 * n44) * d,
-        (n14 * n32 * n41 - n12 * n34 * n41 - n14 * n31 * n42 + n11 * n34 * n42 + n12 * n31 * n44 - n11 * n32 * n44) * d,
-        (n12 * n33 * n41 - n13 * n32 * n41 + n13 * n31 * n42 - n11 * n33 * n42 - n12 * n31 * n43 + n11 * n32 * n43) * d,
+        (n13 * n34 * n41 - n14 * n33 * n41 + n14 * n31 * n43 - n11 * n34 * n43 - n13 * n31 * n44
+            + n11 * n33 * n44)
+            * d,
+        (n14 * n32 * n41 - n12 * n34 * n41 - n14 * n31 * n42 + n11 * n34 * n42 + n12 * n31 * n44
+            - n11 * n32 * n44)
+            * d,
+        (n12 * n33 * n41 - n13 * n32 * n41 + n13 * n31 * n42 - n11 * n33 * n42 - n12 * n31 * n43
+            + n11 * n32 * n43)
+            * d,
         t13 * d,
-        (n14 * n23 * n41 - n13 * n24 * n41 - n14 * n21 * n43 + n11 * n24 * n43 + n13 * n21 * n44 - n11 * n23 * n44) * d,
-        (n12 * n24 * n41 - n14 * n22 * n41 + n14 * n21 * n42 - n11 * n24 * n42 - n12 * n21 * n44 + n11 * n22 * n44) * d,
-        (n13 * n22 * n41 - n12 * n23 * n41 - n13 * n21 * n42 + n11 * n23 * n42 + n12 * n21 * n43 - n11 * n22 * n43) * d,
+        (n14 * n23 * n41 - n13 * n24 * n41 - n14 * n21 * n43 + n11 * n24 * n43 + n13 * n21 * n44
+            - n11 * n23 * n44)
+            * d,
+        (n12 * n24 * n41 - n14 * n22 * n41 + n14 * n21 * n42 - n11 * n24 * n42 - n12 * n21 * n44
+            + n11 * n22 * n44)
+            * d,
+        (n13 * n22 * n41 - n12 * n23 * n41 - n13 * n21 * n42 + n11 * n23 * n42 + n12 * n21 * n43
+            - n11 * n22 * n43)
+            * d,
         t14 * d,
-        (n13 * n24 * n31 - n14 * n23 * n31 + n14 * n21 * n33 - n11 * n24 * n33 - n13 * n21 * n34 + n11 * n23 * n34) * d,
-        (n14 * n22 * n31 - n12 * n24 * n31 - n14 * n21 * n32 + n11 * n24 * n32 + n12 * n21 * n34 - n11 * n22 * n34) * d,
-        (n12 * n23 * n31 - n13 * n22 * n31 + n13 * n21 * n32 - n11 * n23 * n32 - n12 * n21 * n33 + n11 * n22 * n33) * d,
+        (n13 * n24 * n31 - n14 * n23 * n31 + n14 * n21 * n33 - n11 * n24 * n33 - n13 * n21 * n34
+            + n11 * n23 * n34)
+            * d,
+        (n14 * n22 * n31 - n12 * n24 * n31 - n14 * n21 * n32 + n11 * n24 * n32 + n12 * n21 * n34
+            - n11 * n22 * n34)
+            * d,
+        (n12 * n23 * n31 - n13 * n22 * n31 + n13 * n21 * n32 - n11 * n23 * n32 - n12 * n21 * n33
+            + n11 * n22 * n33)
+            * d,
     ]
 }

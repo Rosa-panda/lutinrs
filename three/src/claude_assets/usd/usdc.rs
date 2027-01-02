@@ -82,7 +82,8 @@ fn lz4_decompress_block(
     mut out_off: i64,
     out_end: i64,
 ) -> i64 {
-    let get = |i: i64| -> Option<u8> { usize::try_from(i).ok().and_then(|i| input.get(i).copied()) };
+    let get =
+        |i: i64| -> Option<u8> { usize::try_from(i).ok().and_then(|i| input.get(i).copied()) };
     let out_len = output.len() as i64;
     while in_off < in_end {
         let token = i64::from(get(in_off).unwrap_or(0));
@@ -130,7 +131,8 @@ fn lz4_decompress_block(
         if in_off + 2 > in_end {
             break;
         }
-        let match_offset = i64::from(get(in_off).unwrap_or(0)) | (i64::from(get(in_off + 1).unwrap_or(0)) << 8);
+        let match_offset =
+            i64::from(get(in_off).unwrap_or(0)) | (i64::from(get(in_off + 1).unwrap_or(0)) << 8);
         in_off += 2;
         if match_offset == 0 {
             break;
@@ -162,7 +164,11 @@ fn lz4_decompress_block(
                     break;
                 }
                 let src = match_pos + i;
-                let v = if (0..out_len).contains(&src) { output[src as usize] } else { 0 };
+                let v = if (0..out_len).contains(&src) {
+                    output[src as usize]
+                } else {
+                    0
+                };
                 if (0..out_len).contains(&out_off) {
                     output[out_off as usize] = v;
                 }
@@ -191,7 +197,12 @@ pub fn decompress_lz4(input: &[u8], uncompressed_size: u64) -> Result<Vec<u8>, U
             let mut header = 1usize;
             let mut sizes = Vec::with_capacity(usize::from(num_chunks));
             for _ in 0..num_chunks {
-                sizes.push(get(header) | (get(header + 1) << 8) | (get(header + 2) << 16) | (get(header + 3) << 24));
+                sizes.push(
+                    get(header)
+                        | (get(header + 1) << 8)
+                        | (get(header + 2) << 16)
+                        | (get(header + 3) << 24),
+                );
                 header += 4;
             }
             let mut in_off = header as i64;
@@ -199,7 +210,14 @@ pub fn decompress_lz4(input: &[u8], uncompressed_size: u64) -> Result<Vec<u8>, U
             for chunk in sizes {
                 let chunk = i64::from(chunk);
                 let out_size = 65_536i64.min(size as i64 - out_off);
-                lz4_decompress_block(input, in_off, in_off + chunk, &mut output, out_off, out_off + out_size);
+                lz4_decompress_block(
+                    input,
+                    in_off,
+                    in_off + chunk,
+                    &mut output,
+                    out_off,
+                    out_off + out_size,
+                );
                 in_off += chunk;
                 out_off += out_size;
             }
@@ -220,7 +238,9 @@ pub fn decompress_integers32(compressed: &[u8], num_ints: u64) -> Result<Vec<i32
 }
 
 fn decode_integers32(data: &[u8], n: usize) -> Result<Vec<i32>, UsdError> {
-    let rd = |at: usize, len: usize| -> Result<&[u8], UsdError> { data.get(at..at + len).ok_or(UsdError::Truncated) };
+    let rd = |at: usize, len: usize| -> Result<&[u8], UsdError> {
+        data.get(at..at + len).ok_or(UsdError::Truncated)
+    };
     let c = rd(0, 4)?;
     let common = i64::from(i32::from_le_bytes([c[0], c[1], c[2], c[3]]));
     let num_codes_bytes = (n * 2 + 7) >> 3;
@@ -449,11 +469,20 @@ impl USDCParser {
         c.read_paths()?;
         c.read_specs()?;
 
-        let specs = c.specs.take().ok_or(UsdError::Malformed("USDC: missing SPECS section"))?;
+        let specs = c
+            .specs
+            .take()
+            .ok_or(UsdError::Malformed("USDC: missing SPECS section"))?;
         let mut out: OrderedMap<Spec> = OrderedMap::new();
         for (path_index, field_set_index, spec_type) in specs {
-            let path = c.paths.as_ref().ok_or(UsdError::Malformed("USDC: missing PATHS section"))?.get(path_index);
-            let Some(path) = path.filter(|p| !p.is_empty()) else { continue };
+            let path = c
+                .paths
+                .as_ref()
+                .ok_or(UsdError::Malformed("USDC: missing PATHS section"))?
+                .get(path_index);
+            let Some(path) = path.filter(|p| !p.is_empty()) else {
+                continue;
+            };
             let fields = c.fields_for_spec(field_set_index)?;
             out.insert(path, Spec { spec_type, fields });
         }
@@ -484,7 +513,10 @@ fn split_tokens(data: &[u8], num: u64) -> Result<Vec<String>, UsdError> {
     let mut start = 0usize;
     for _ in 0..num {
         let s = start.min(data.len());
-        let end = data[s..].iter().position(|&b| b == 0).map_or(data.len(), |p| s + p);
+        let end = data[s..]
+            .iter()
+            .position(|&b| b == 0)
+            .map_or(data.len(), |p| s + p);
         out.push(String::from_utf8_lossy(&data[s..end]).into_owned());
         start = end + 1;
     }
@@ -497,23 +529,33 @@ impl<'a> CrateFile<'a> {
     }
 
     fn tokens(&self) -> Result<&Vec<String>, UsdError> {
-        self.tokens.as_ref().ok_or(UsdError::Malformed("USDC: missing TOKENS section"))
+        self.tokens
+            .as_ref()
+            .ok_or(UsdError::Malformed("USDC: missing TOKENS section"))
     }
     /// `this.tokens[i] || ''`
     fn token_or_empty(&self, i: i64) -> Result<String, UsdError> {
         let t = self.tokens()?;
-        Ok(usize::try_from(i).ok().and_then(|i| t.get(i)).cloned().unwrap_or_default())
+        Ok(usize::try_from(i)
+            .ok()
+            .and_then(|i| t.get(i))
+            .cloned()
+            .unwrap_or_default())
     }
     /// `this.tokens[i]` (None is undefined).
     fn token(&self, i: Option<i64>) -> Result<Option<String>, UsdError> {
         let t = self.tokens()?;
-        Ok(i.and_then(|i| usize::try_from(i).ok()).and_then(|i| t.get(i)).cloned())
+        Ok(i.and_then(|i| usize::try_from(i).ok())
+            .and_then(|i| t.get(i))
+            .cloned())
     }
     fn string_index(&self, i: u32) -> Option<i64> {
         self.strings.get(i as usize).map(|&v| i64::from(v))
     }
     fn paths(&self) -> Result<&Paths, UsdError> {
-        self.paths.as_ref().ok_or(UsdError::Malformed("USDC: missing PATHS section"))
+        self.paths
+            .as_ref()
+            .ok_or(UsdError::Malformed("USDC: missing PATHS section"))
     }
 
     fn read_bootstrap(&mut self) -> Result<(), UsdError> {
@@ -554,7 +596,9 @@ impl<'a> CrateFile<'a> {
     }
 
     fn read_tokens(&mut self) -> Result<(), UsdError> {
-        let Some((start, _)) = self.section("TOKENS") else { return Ok(()) };
+        let Some((start, _)) = self.section("TOKENS") else {
+            return Ok(());
+        };
         self.r.seek_u(start);
         let num = self.r.u64()?;
         if self.old() {
@@ -588,7 +632,9 @@ impl<'a> CrateFile<'a> {
     }
 
     fn read_fields(&mut self) -> Result<(), UsdError> {
-        let Some((start, size)) = self.section("FIELDS") else { return Ok(()) };
+        let Some((start, size)) = self.section("FIELDS") else {
+            return Ok(());
+        };
         self.r.seek_u(start);
         let mut fields = Vec::new();
         if self.old() {
@@ -606,10 +652,12 @@ impl<'a> CrateFile<'a> {
             let reps_size = self.r.u64()?;
             let reps_bytes = self.r.take(reps_size)?;
             let reps = decompress_lz4(reps_bytes, n.checked_mul(8).ok_or(UsdError::Limit)?)?;
+            #[allow(clippy::needless_range_loop)]
             for i in 0..n as usize {
                 let at = i * 8;
                 let lo = u32::from_le_bytes([reps[at], reps[at + 1], reps[at + 2], reps[at + 3]]);
-                let hi = u32::from_le_bytes([reps[at + 4], reps[at + 5], reps[at + 6], reps[at + 7]]);
+                let hi =
+                    u32::from_le_bytes([reps[at + 4], reps[at + 5], reps[at + 6], reps[at + 7]]);
                 fields.push((i64::from(token_indices[i]), ValueRep { lo, hi }));
             }
         }
@@ -618,7 +666,9 @@ impl<'a> CrateFile<'a> {
     }
 
     fn read_field_sets(&mut self) -> Result<(), UsdError> {
-        let Some((start, size)) = self.section("FIELDSETS") else { return Ok(()) };
+        let Some((start, size)) = self.section("FIELDSETS") else {
+            return Ok(());
+        };
         self.r.seek_u(start);
         let mut sets = Vec::new();
         if self.old() {
@@ -629,20 +679,29 @@ impl<'a> CrateFile<'a> {
             }
         } else {
             let n = self.r.u64()?;
-            sets = self.compressed_ints(n)?.into_iter().map(i64::from).collect();
+            sets = self
+                .compressed_ints(n)?
+                .into_iter()
+                .map(i64::from)
+                .collect();
         }
         self.field_sets = Some(sets);
         Ok(())
     }
 
     fn read_paths(&mut self) -> Result<(), UsdError> {
-        let Some((start, _)) = self.section("PATHS") else { return Ok(()) };
+        let Some((start, _)) = self.section("PATHS") else {
+            return Ok(());
+        };
         self.r.seek_u(start);
         let num = self.r.u64()?;
         if num > MAX_INTS {
             return Err(UsdError::Limit);
         }
-        self.paths = Some(Paths { len: num, map: HashMap::new() });
+        self.paths = Some(Paths {
+            len: num,
+            map: HashMap::new(),
+        });
         if self.old() {
             self.read_paths_recursive("", 0)?;
         } else {
@@ -699,12 +758,20 @@ impl<'a> CrateFile<'a> {
 
     /// `_buildPathsFromCompressed`; the recursion is run on an explicit
     /// stack in the same visiting order.
-    fn build_paths_from_compressed(&mut self, path_indices: &[i32], element_tokens: &[i32], jumps: &[i32]) -> Result<(), UsdError> {
+    fn build_paths_from_compressed(
+        &mut self,
+        path_indices: &[i32],
+        element_tokens: &[i32],
+        jumps: &[i32],
+    ) -> Result<(), UsdError> {
         struct Frame {
             cur: usize,
             parent: String,
         }
-        let mut stack = vec![Frame { cur: 0, parent: String::new() }];
+        let mut stack = vec![Frame {
+            cur: 0,
+            parent: String::new(),
+        }];
         let mut work = 0u64;
         while let Some(mut frame) = stack.pop() {
             loop {
@@ -742,7 +809,10 @@ impl<'a> CrateFile<'a> {
                         let sibling_parent = frame.parent.clone();
                         frame.parent = path;
                         stack.push(frame);
-                        frame = Frame { cur: usize::try_from(sibling).unwrap_or(usize::MAX), parent: sibling_parent };
+                        frame = Frame {
+                            cur: usize::try_from(sibling).unwrap_or(usize::MAX),
+                            parent: sibling_parent,
+                        };
                         continue;
                     }
                     frame.parent = path;
@@ -757,11 +827,17 @@ impl<'a> CrateFile<'a> {
     }
 
     fn read_specs(&mut self) -> Result<(), UsdError> {
-        let Some((start, size)) = self.section("SPECS") else { return Ok(()) };
+        let Some((start, size)) = self.section("SPECS") else {
+            return Ok(());
+        };
         self.r.seek_u(start);
         let mut specs = Vec::new();
         if self.old() {
-            let spec_size = if self.minor == 0 && self.patch == 1 { 16 } else { 12 };
+            let spec_size = if self.minor == 0 && self.patch == 1 {
+                16
+            } else {
+                12
+            };
             let n = size / spec_size;
             self.r.check(n, spec_size)?;
             for _ in 0..n {
@@ -796,7 +872,11 @@ impl<'a> CrateFile<'a> {
         let mut fsi = field_set_index;
         let mut iterations = 0;
         while fsi < sets_len && iterations < 10_000 {
-            let field_index = if fsi >= 0 { self.field_sets.as_ref().map(|s| s[fsi as usize]) } else { None };
+            let field_index = if fsi >= 0 {
+                self.field_sets.as_ref().map(|s| s[fsi as usize])
+            } else {
+                None
+            };
             if field_index == Some(FIELD_SET_TERMINATOR) || field_index == Some(-1) {
                 break;
             }
@@ -806,7 +886,9 @@ impl<'a> CrateFile<'a> {
                 _ => None,
             };
             if let Some((token_index, rep)) = field {
-                let name = self.token(Some(token_index))?.unwrap_or_else(|| "undefined".to_owned());
+                let name = self
+                    .token(Some(token_index))?
+                    .unwrap_or_else(|| "undefined".to_owned());
                 let value = self.read_value(rep, 0)?;
                 out.insert(name, value);
             }
@@ -840,7 +922,11 @@ impl<'a> CrateFile<'a> {
         }
         let saved = self.r.tell();
         self.r.seek_u(offset);
-        let value = if rep.is_array() { self.read_array_value(rep)? } else { self.read_scalar_value(t)? };
+        let value = if rep.is_array() {
+            self.read_array_value(rep)?
+        } else {
+            self.read_scalar_value(t)?
+        };
         self.r.seek(saved);
         Ok(value)
     }
@@ -848,7 +934,11 @@ impl<'a> CrateFile<'a> {
     fn read_inlined_value(&self, rep: ValueRep) -> Result<UsdValue, UsdError> {
         let p = rep.lo;
         let bytes = p.to_le_bytes();
-        let i8s = |n: usize| -> Vec<UsdValue> { (0..n).map(|i| UsdValue::Number(f64::from(bytes[i] as i8))).collect() };
+        let i8s = |n: usize| -> Vec<UsdValue> {
+            (0..n)
+                .map(|i| UsdValue::Number(f64::from(bytes[i] as i8)))
+                .collect()
+        };
         let n = |v: f64| UsdValue::Number(v);
         Ok(match rep.type_enum() {
             ty::BOOL => UsdValue::Bool(p != 0),
@@ -875,7 +965,17 @@ impl<'a> CrateFile<'a> {
             ty::MATRIX3D => {
                 let d = i8s(3);
                 let z = || n(0.0);
-                UsdValue::Array(vec![d[0].clone(), z(), z(), z(), d[1].clone(), z(), z(), z(), d[2].clone()])
+                UsdValue::Array(vec![
+                    d[0].clone(),
+                    z(),
+                    z(),
+                    z(),
+                    d[1].clone(),
+                    z(),
+                    z(),
+                    z(),
+                    d[2].clone(),
+                ])
             }
             ty::MATRIX4D => {
                 let d = i8s(4);
@@ -925,7 +1025,12 @@ impl<'a> CrateFile<'a> {
         Ok(UsdValue::TimeSamples { times, values })
     }
 
-    fn numbers<F: FnMut(&mut Reader<'a>) -> Result<f64, UsdError>>(&mut self, count: u64, size: u64, mut f: F) -> Result<Vec<UsdValue>, UsdError> {
+    fn numbers<F: FnMut(&mut Reader<'a>) -> Result<f64, UsdError>>(
+        &mut self,
+        count: u64,
+        size: u64,
+        mut f: F,
+    ) -> Result<Vec<UsdValue>, UsdError> {
         self.r.check(count, size)?;
         let mut v = Vec::with_capacity(count as usize);
         for _ in 0..count {
@@ -957,7 +1062,9 @@ impl<'a> CrateFile<'a> {
             ty::VEC3F => UsdValue::Array(self.numbers(3, 4, |r| r.f32().map(f64::from))?),
             ty::VEC3D => UsdValue::Array(self.numbers(3, 8, |r| r.f64())?),
             ty::VEC3I => UsdValue::Array(self.numbers(3, 4, |r| r.i32().map(f64::from))?),
-            ty::VEC4F | ty::QUATF => UsdValue::Array(self.numbers(4, 4, |r| r.f32().map(f64::from))?),
+            ty::VEC4F | ty::QUATF => {
+                UsdValue::Array(self.numbers(4, 4, |r| r.f32().map(f64::from))?)
+            }
             ty::VEC4D | ty::QUATD => UsdValue::Array(self.numbers(4, 8, |r| r.f64())?),
             ty::MATRIX4D => UsdValue::Array(self.numbers(16, 8, |r| r.f64())?),
             ty::TOKEN_VECTOR => {
@@ -976,7 +1083,9 @@ impl<'a> CrateFile<'a> {
                 let mut v = Vec::with_capacity(count as usize);
                 for _ in 0..count {
                     let i = self.r.u32()?;
-                    v.push(UsdValue::String(self.paths()?.get(i64::from(i)).unwrap_or_default()));
+                    v.push(UsdValue::String(
+                        self.paths()?.get(i64::from(i)).unwrap_or_default(),
+                    ));
                 }
                 UsdValue::Array(v)
             }
@@ -1018,14 +1127,34 @@ impl<'a> CrateFile<'a> {
                     let mut v = Vec::with_capacity(count as usize);
                     for _ in 0..count {
                         let i = s.r.u32()?;
-                        v.push(s.paths()?.get(i64::from(i)).map_or(UsdValue::Undefined, UsdValue::String));
+                        v.push(
+                            s.paths()?
+                                .get(i64::from(i))
+                                .map_or(UsdValue::Undefined, UsdValue::String),
+                        );
                     }
                     Ok(v)
                 };
-                let explicit = if flags & 0x02 != 0 { Some(read_list(self)?) } else { None };
-                let add = if flags & 0x04 != 0 { Some(read_list(self)?) } else { None };
-                let prepend = if flags & 0x20 != 0 { Some(read_list(self)?) } else { None };
-                let append = if flags & 0x40 != 0 { Some(read_list(self)?) } else { None };
+                let explicit = if flags & 0x02 != 0 {
+                    Some(read_list(self)?)
+                } else {
+                    None
+                };
+                let add = if flags & 0x04 != 0 {
+                    Some(read_list(self)?)
+                } else {
+                    None
+                };
+                let prepend = if flags & 0x20 != 0 {
+                    Some(read_list(self)?)
+                } else {
+                    None
+                };
+                let append = if flags & 0x40 != 0 {
+                    Some(read_list(self)?)
+                } else {
+                    None
+                };
                 if flags & 0x08 != 0 {
                     read_list(self)?;
                 }
@@ -1063,9 +1192,15 @@ impl<'a> CrateFile<'a> {
 
     fn read_array_value(&mut self, rep: ValueRep) -> Result<UsdValue, UsdError> {
         let t = rep.type_enum();
-        let size = if self.major == 0 && self.minor < 7 { u64::from(self.r.u32()?) } else { self.r.u64()? };
+        let size = if self.major == 0 && self.minor < 7 {
+            u64::from(self.r.u32()?)
+        } else {
+            self.r.u64()?
+        };
         if size > 0x7fff_ffff {
-            return Err(UsdError::Malformed("USDC: array size exceeds implementation limits"));
+            return Err(UsdError::Malformed(
+                "USDC: array size exceeds implementation limits",
+            ));
         }
         if size == 0 {
             return Ok(UsdValue::Array(Vec::new()));
@@ -1130,7 +1265,12 @@ impl<'a> CrateFile<'a> {
                     UsdValue::Float32(
                         indices
                             .into_iter()
-                            .map(|i| usize::try_from(i).ok().and_then(|i| lut.get(i).copied()).unwrap_or(f32::NAN))
+                            .map(|i| {
+                                usize::try_from(i)
+                                    .ok()
+                                    .and_then(|i| lut.get(i).copied())
+                                    .unwrap_or(f32::NAN)
+                            })
                             .collect(),
                     )
                 } else {

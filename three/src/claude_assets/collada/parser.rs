@@ -1,15 +1,20 @@
 //! `ColladaParser` of r188 `examples/jsm/loaders/collada/ColladaParser.js`.
 use super::m4;
 use super::{
-    js_get, js_max, js_parse_float, js_parse_int, js_parse_int_opt, key_null, parse_floats, parse_id, parse_ints, parse_strings, srgb_to_linear,
-    ColladaAnimationChannel, ColladaAnimationClipData, ColladaAnimationData, ColladaAnimationSampler, ColladaAsset, ColladaBindJointAxis,
-    ColladaCameraData, ColladaCameraOptics, ColladaControllerData, ColladaEffectData, ColladaEffectExtra, ColladaEffectExtraTechnique,
-    ColladaEffectParameter, ColladaEffectParameterValue, ColladaEffectProfile, ColladaEffectSampler, ColladaEffectSurface, ColladaEffectTechnique,
-    ColladaEffectTexture, ColladaError, ColladaExtraBump, ColladaGeometryData, ColladaImageData, ColladaInput, ColladaKinematicsAttachment,
-    ColladaKinematicsJoint, ColladaKinematicsLink, ColladaKinematicsModel, ColladaKinematicsScene, ColladaLibrary, ColladaLightData,
-    ColladaLightParameters, ColladaMaterialData, ColladaNodeData, ColladaNodeInstance, ColladaPhysicsModel, ColladaPrimitive, ColladaRigidBody,
-    ColladaSkinData, ColladaSkinJoints, ColladaSource, ColladaSourceArray, ColladaTextureExtra, ColladaTransform, ColladaTransformData,
-    ColladaTransformObject, ColladaVertexWeights, ColladaVisualSceneChild, ColladaVisualSceneData, JsMap,
+    js_get, js_max, js_parse_float, js_parse_int, js_parse_int_opt, key_null, parse_floats,
+    parse_id, parse_ints, parse_strings, srgb_to_linear, ColladaAnimationChannel,
+    ColladaAnimationClipData, ColladaAnimationData, ColladaAnimationSampler, ColladaAsset,
+    ColladaBindJointAxis, ColladaCameraData, ColladaCameraOptics, ColladaControllerData,
+    ColladaEffectData, ColladaEffectExtra, ColladaEffectExtraTechnique, ColladaEffectParameter,
+    ColladaEffectParameterValue, ColladaEffectProfile, ColladaEffectSampler, ColladaEffectSurface,
+    ColladaEffectTechnique, ColladaEffectTexture, ColladaError, ColladaExtraBump,
+    ColladaGeometryData, ColladaImageData, ColladaInput, ColladaKinematicsAttachment,
+    ColladaKinematicsJoint, ColladaKinematicsLink, ColladaKinematicsModel, ColladaKinematicsScene,
+    ColladaLibrary, ColladaLightData, ColladaLightParameters, ColladaMaterialData, ColladaNodeData,
+    ColladaNodeInstance, ColladaPhysicsModel, ColladaPrimitive, ColladaRigidBody, ColladaSkinData,
+    ColladaSkinJoints, ColladaSource, ColladaSourceArray, ColladaTextureExtra, ColladaTransform,
+    ColladaTransformData, ColladaTransformObject, ColladaVertexWeights, ColladaVisualSceneChild,
+    ColladaVisualSceneData, JsMap,
 };
 use crate::claude_assets::xml::{self, XmlElement};
 
@@ -27,7 +32,10 @@ pub(super) fn first_child<'a>(x: &'a XmlElement, name: &str) -> Option<&'a XmlEl
     x.elements().find(|e| e.name == name)
 }
 /// Non recursive `getElementsByTagName( xml, name )`.
-pub(super) fn children<'a>(x: &'a XmlElement, name: &'a str) -> impl Iterator<Item = &'a XmlElement> + 'a {
+pub(super) fn children<'a>(
+    x: &'a XmlElement,
+    name: &'a str,
+) -> impl Iterator<Item = &'a XmlElement> + 'a {
     x.elements().filter(move |e| e.name == name)
 }
 /// Recursive DOM `element.getElementsByTagName( name )` (descendants only).
@@ -60,26 +68,74 @@ pub(super) fn parse(text: &str) -> R<Parsed> {
         return Err(ColladaError::Malformed("missing COLLADA root"));
     }
     let version = collada.attr("version").map(str::to_owned);
-    let asset = parse_asset(first_child(&collada, "asset").ok_or(ColladaError::Malformed("missing asset"))?);
-    let mut p = Parser { count: 0, uuid: 0, library: ColladaLibrary::default() };
+    let asset = parse_asset(
+        first_child(&collada, "asset").ok_or(ColladaError::Malformed("missing asset"))?,
+    );
+    let mut p = Parser {
+        count: 0,
+        uuid: 0,
+        library: ColladaLibrary::default(),
+    };
     p.prepare_nodes(&mut collada);
     let c = &collada;
-    p.parse_library(c, "library_animations", "animation", Parser::parse_animation)?;
-    p.parse_library(c, "library_animation_clips", "animation_clip", Parser::parse_animation_clip)?;
-    p.parse_library(c, "library_controllers", "controller", Parser::parse_controller)?;
+    p.parse_library(
+        c,
+        "library_animations",
+        "animation",
+        Parser::parse_animation,
+    )?;
+    p.parse_library(
+        c,
+        "library_animation_clips",
+        "animation_clip",
+        Parser::parse_animation_clip,
+    )?;
+    p.parse_library(
+        c,
+        "library_controllers",
+        "controller",
+        Parser::parse_controller,
+    )?;
     p.parse_library(c, "library_images", "image", Parser::parse_image)?;
     p.parse_library(c, "library_effects", "effect", Parser::parse_effect)?;
     p.parse_library(c, "library_materials", "material", Parser::parse_material)?;
     p.parse_library(c, "library_cameras", "camera", Parser::parse_camera)?;
     p.parse_library(c, "library_lights", "light", Parser::parse_light)?;
     p.parse_library(c, "library_geometries", "geometry", Parser::parse_geometry)?;
-    p.parse_library(c, "library_nodes", "node", |p, x| p.parse_node(x).map(|_| ()))?;
-    p.parse_library(c, "library_visual_scenes", "visual_scene", Parser::parse_visual_scene)?;
+    p.parse_library(c, "library_nodes", "node", |p, x| {
+        p.parse_node(x).map(|_| ())
+    })?;
+    p.parse_library(
+        c,
+        "library_visual_scenes",
+        "visual_scene",
+        Parser::parse_visual_scene,
+    )?;
     p.parse_library(c, "library_joints", "joint", Parser::parse_library_joint)?;
-    p.parse_library(c, "library_kinematics_models", "kinematics_model", Parser::parse_kinematics_model)?;
-    p.parse_library(c, "library_physics_models", "physics_model", Parser::parse_physics_model)?;
-    p.parse_library(c, "scene", "instance_kinematics_scene", Parser::parse_kinematics_scene)?;
-    Ok(Parsed { library: p.library, asset, collada, version })
+    p.parse_library(
+        c,
+        "library_kinematics_models",
+        "kinematics_model",
+        Parser::parse_kinematics_model,
+    )?;
+    p.parse_library(
+        c,
+        "library_physics_models",
+        "physics_model",
+        Parser::parse_physics_model,
+    )?;
+    p.parse_library(
+        c,
+        "scene",
+        "instance_kinematics_scene",
+        Parser::parse_kinematics_scene,
+    )?;
+    Ok(Parsed {
+        library: p.library,
+        asset,
+        collada,
+        version,
+    })
 }
 
 fn parse_asset(x: &XmlElement) -> ColladaAsset {
@@ -93,7 +149,10 @@ fn parse_asset(x: &XmlElement) -> ColladaAsset {
 
 /// `parseSource`.
 pub(super) fn parse_source(x: &XmlElement) -> ColladaSource {
-    let mut data = ColladaSource { array: ColladaSourceArray::Floats(Vec::new()), stride: 3.0 };
+    let mut data = ColladaSource {
+        array: ColladaSourceArray::Floats(Vec::new()),
+        stride: 3.0,
+    };
     for child in x.elements() {
         match child.name.as_str() {
             "float_array" => data.array = ColladaSourceArray::Floats(parse_floats(&child.text())),
@@ -137,7 +196,13 @@ impl Parser {
         walk(self, root);
     }
 
-    fn parse_library(&mut self, x: &XmlElement, library: &str, node: &str, f: impl Fn(&mut Self, &XmlElement) -> R<()>) -> R<()> {
+    fn parse_library(
+        &mut self,
+        x: &XmlElement,
+        library: &str,
+        node: &str,
+        f: impl Fn(&mut Self, &XmlElement) -> R<()>,
+    ) -> R<()> {
         if let Some(lib) = first_child(x, library) {
             for e in children(lib, node) {
                 f(self, e)?;
@@ -153,9 +218,16 @@ impl Parser {
         let mut has_children = false;
         for child in x.elements() {
             match child.name.as_str() {
-                "source" => data.sources.insert(key_null(child.attr("id")), parse_source(child)),
-                "sampler" => data.samplers.insert(key_null(child.attr("id")), parse_animation_sampler(child)?),
-                "channel" => data.channels.insert(key_null(child.attr("target")), parse_animation_channel(child)?),
+                "source" => data
+                    .sources
+                    .insert(key_null(child.attr("id")), parse_source(child)),
+                "sampler" => data
+                    .samplers
+                    .insert(key_null(child.attr("id")), parse_animation_sampler(child)?),
+                "channel" => data.channels.insert(
+                    key_null(child.attr("target")),
+                    parse_animation_channel(child)?,
+                ),
                 "animation" => {
                     self.parse_animation(child)?;
                     has_children = true;
@@ -192,7 +264,8 @@ impl Parser {
             animations: Vec::new(),
         };
         for child in children(x, "instance_animation") {
-            data.animations.push(parse_id(req_attr(child, "url", "instance_animation url")?));
+            data.animations
+                .push(parse_id(req_attr(child, "url", "instance_animation url")?));
         }
         self.library.clips.insert(key_null(x.attr("id")), data);
         Ok(())
@@ -215,15 +288,21 @@ impl Parser {
                 _ => {}
             }
         }
-        self.library.controllers.insert(key_null(x.attr("id")), data);
+        self.library
+            .controllers
+            .insert(key_null(x.attr("id")), data);
         Ok(())
     }
 
     // image
 
     fn parse_image(&mut self, x: &XmlElement) -> R<()> {
-        let init_from = first_child(x, "init_from").ok_or(ColladaError::Malformed("image without init_from"))?.text();
-        self.library.images.insert(key_null(x.attr("id")), ColladaImageData { init_from });
+        let init_from = first_child(x, "init_from")
+            .ok_or(ColladaError::Malformed("image without init_from"))?
+            .text();
+        self.library
+            .images
+            .insert(key_null(x.attr("id")), ColladaImageData { init_from });
         Ok(())
     }
 
@@ -241,7 +320,10 @@ impl Parser {
     // material
 
     fn parse_material(&mut self, x: &XmlElement) -> R<()> {
-        let mut data = ColladaMaterialData { name: x.attr("name").map(str::to_owned), url: None };
+        let mut data = ColladaMaterialData {
+            name: x.attr("name").map(str::to_owned),
+            url: None,
+        };
         for child in children(x, "instance_effect") {
             data.url = Some(parse_id(req_attr(child, "url", "instance_effect url")?));
         }
@@ -252,7 +334,10 @@ impl Parser {
     // camera
 
     fn parse_camera(&mut self, x: &XmlElement) -> R<()> {
-        let mut data = ColladaCameraData { name: x.attr("name").map(str::to_owned), optics: None };
+        let mut data = ColladaCameraData {
+            name: x.attr("name").map(str::to_owned),
+            optics: None,
+        };
         for child in children(x, "optics") {
             data.optics = Some(parse_camera_optics(child));
         }
@@ -274,14 +359,21 @@ impl Parser {
     // geometry
 
     fn parse_geometry(&mut self, x: &XmlElement) -> R<()> {
-        let mut data = ColladaGeometryData { name: x.attr("name").map(str::to_owned), ..Default::default() };
-        let Some(mesh) = first_child(x, "mesh") else { return Ok(()) };
+        let mut data = ColladaGeometryData {
+            name: x.attr("name").map(str::to_owned),
+            ..Default::default()
+        };
+        let Some(mesh) = first_child(x, "mesh") else {
+            return Ok(());
+        };
         for child in mesh.elements() {
             let id = child.attr("id");
             match child.name.as_str() {
                 "source" => data.sources.insert(key_null(id), parse_source(child)),
                 "vertices" => data.vertices = parse_geometry_vertices(child)?,
-                "polygons" | "lines" | "linestrips" | "polylist" | "triangles" => data.primitives.push(parse_geometry_primitive(child)?),
+                "polygons" | "lines" | "linestrips" | "polylist" | "triangles" => {
+                    data.primitives.push(parse_geometry_primitive(child)?)
+                }
                 _ => {}
             }
         }
@@ -298,12 +390,20 @@ impl Parser {
     }
 
     fn parse_kinematics_model(&mut self, x: &XmlElement) -> R<()> {
-        let mut data =
-            ColladaKinematicsModel { name: x.attr("name").filter(|s| !s.is_empty()).unwrap_or("").to_owned(), ..Default::default() };
+        let mut data = ColladaKinematicsModel {
+            name: x
+                .attr("name")
+                .filter(|s| !s.is_empty())
+                .unwrap_or("")
+                .to_owned(),
+            ..Default::default()
+        };
         for child in children(x, "technique_common") {
             for c in child.elements() {
                 match c.name.as_str() {
-                    "joint" => data.joints.insert(key_null(c.attr("sid")), parse_kinematics_joint(c)?),
+                    "joint" => data
+                        .joints
+                        .insert(key_null(c.attr("sid")), parse_kinematics_joint(c)?),
                     "instance_joint" => {
                         let url = parse_id(req_attr(c, "url", "instance_joint url")?);
                         let j = self.library.joints.get(&url).cloned().flatten();
@@ -314,14 +414,19 @@ impl Parser {
                 }
             }
         }
-        self.library.kinematics_models.insert(key_null(x.attr("id")), data);
+        self.library
+            .kinematics_models
+            .insert(key_null(x.attr("id")), data);
         Ok(())
     }
 
     // physics
 
     fn parse_physics_model(&mut self, x: &XmlElement) -> R<()> {
-        let mut data = ColladaPhysicsModel { name: x.attr("name").unwrap_or("").to_owned(), rigid_bodies: JsMap::new() };
+        let mut data = ColladaPhysicsModel {
+            name: x.attr("name").unwrap_or("").to_owned(),
+            rigid_bodies: JsMap::new(),
+        };
         for child in children(x, "rigid_body") {
             let mut body = ColladaRigidBody::default();
             for tc in children(child, "technique_common") {
@@ -335,7 +440,9 @@ impl Parser {
             }
             data.rigid_bodies.insert(key_null(child.attr("name")), body);
         }
-        self.library.physics_models.insert(key_null(x.attr("id")), data);
+        self.library
+            .physics_models
+            .insert(key_null(x.attr("id")), data);
         Ok(())
     }
 
@@ -344,7 +451,8 @@ impl Parser {
     fn parse_kinematics_scene(&mut self, x: &XmlElement) -> R<()> {
         let mut data = ColladaKinematicsScene::default();
         for child in children(x, "bind_joint_axis") {
-            data.bind_joint_axis.push(parse_kinematics_bind_joint_axis(child)?);
+            data.bind_joint_axis
+                .push(parse_kinematics_bind_joint_axis(child)?);
         }
         let url = parse_id(req_attr(x, "url", "instance_kinematics_scene url")?);
         self.library.kinematics_scenes.insert(url, data);
@@ -377,16 +485,31 @@ impl Parser {
                     data.nodes.push(key_null(child.attr("id")));
                     self.parse_node(child)?;
                 }
-                "instance_camera" => data.instance_cameras.push(parse_id(req_attr(child, "url", "instance_camera url")?)),
-                "instance_controller" => data.instance_controllers.push(parse_node_instance(child)?),
-                "instance_light" => data.instance_lights.push(parse_id(req_attr(child, "url", "instance_light url")?)),
+                "instance_camera" => data.instance_cameras.push(parse_id(req_attr(
+                    child,
+                    "url",
+                    "instance_camera url",
+                )?)),
+                "instance_controller" => {
+                    data.instance_controllers.push(parse_node_instance(child)?)
+                }
+                "instance_light" => data.instance_lights.push(parse_id(req_attr(
+                    child,
+                    "url",
+                    "instance_light url",
+                )?)),
                 "instance_geometry" => data.instance_geometries.push(parse_node_instance(child)?),
-                "instance_node" => data.instance_nodes.push(parse_id(req_attr(child, "url", "instance_node url")?)),
+                "instance_node" => {
+                    data.instance_nodes
+                        .push(parse_id(req_attr(child, "url", "instance_node url")?))
+                }
                 "matrix" => {
                     let array = parse_floats(&child.text());
-                    data.matrix = m4::multiply(&data.matrix, &m4::transpose(&m4::from_array(&array)));
+                    data.matrix =
+                        m4::multiply(&data.matrix, &m4::transpose(&m4::from_array(&array)));
                     data.transforms.insert(sid.clone(), child.name.clone());
-                    data.transform_data.insert(sid.clone(), ColladaTransformData::Matrix { array });
+                    data.transform_data
+                        .insert(sid.clone(), ColladaTransformData::Matrix { array });
                     data.transform_order.push(sid);
                 }
                 "translate" => {
@@ -396,17 +519,32 @@ impl Parser {
                         return Err(ColladaError::Malformed("empty translate"));
                     }
                     let v = vec3(&array);
-                    data.matrix = m4::multiply(&data.matrix, &m4::make_translation(v[0], v[1], v[2]));
+                    data.matrix =
+                        m4::multiply(&data.matrix, &m4::make_translation(v[0], v[1], v[2]));
                     data.transforms.insert(sid.clone(), child.name.clone());
-                    data.transform_data.insert(sid.clone(), ColladaTransformData::Translate { x: v[0], y: v[1], z: v[2] });
+                    data.transform_data.insert(
+                        sid.clone(),
+                        ColladaTransformData::Translate {
+                            x: v[0],
+                            y: v[1],
+                            z: v[2],
+                        },
+                    );
                     data.transform_order.push(sid);
                 }
                 "rotate" => {
                     let array = parse_floats(&child.text());
                     let angle = m4::deg_to_rad(js_get(&array, 3.0));
-                    data.matrix = m4::multiply(&data.matrix, &m4::make_rotation_axis(vec3(&array), angle));
+                    data.matrix =
+                        m4::multiply(&data.matrix, &m4::make_rotation_axis(vec3(&array), angle));
                     data.transforms.insert(sid.clone(), child.name.clone());
-                    data.transform_data.insert(sid.clone(), ColladaTransformData::Rotate { axis: vec3(&array), angle: js_get(&array, 3.0) });
+                    data.transform_data.insert(
+                        sid.clone(),
+                        ColladaTransformData::Rotate {
+                            axis: vec3(&array),
+                            angle: js_get(&array, 3.0),
+                        },
+                    );
                     data.transform_order.push(sid);
                 }
                 "scale" => {
@@ -414,7 +552,14 @@ impl Parser {
                     let v = vec3(&array);
                     data.matrix = m4::scale(&data.matrix, v);
                     data.transforms.insert(sid.clone(), child.name.clone());
-                    data.transform_data.insert(sid.clone(), ColladaTransformData::Scale { x: v[0], y: v[1], z: v[2] });
+                    data.transform_data.insert(
+                        sid.clone(),
+                        ColladaTransformData::Scale {
+                            x: v[0],
+                            y: v[1],
+                            z: v[2],
+                        },
+                    );
                     data.transform_order.push(sid);
                 }
                 _ => {}
@@ -430,12 +575,20 @@ impl Parser {
     // visual scenes
 
     fn parse_visual_scene(&mut self, x: &XmlElement) -> R<()> {
-        let mut data = ColladaVisualSceneData { name: x.attr("name").map(str::to_owned), children: Vec::new() };
+        let mut data = ColladaVisualSceneData {
+            name: x.attr("name").map(str::to_owned),
+            children: Vec::new(),
+        };
         for e in children(x, "node") {
             let n = self.parse_node(e)?;
-            data.children.push(ColladaVisualSceneChild { id: n.id, type_: n.type_ });
+            data.children.push(ColladaVisualSceneChild {
+                id: n.id,
+                type_: n.type_,
+            });
         }
-        self.library.visual_scenes.insert(key_null(x.attr("id")), data);
+        self.library
+            .visual_scenes
+            .insert(key_null(x.attr("id")), data);
         Ok(())
     }
 }
@@ -453,7 +606,10 @@ fn parse_animation_channel(x: &XmlElement) -> R<ColladaAnimationChannel> {
     let target = req_attr(x, "target", "channel target")?;
     let mut parts = target.split('/');
     let id = parts.next().unwrap_or("").to_owned();
-    let mut sid = parts.next().ok_or(ColladaError::Malformed("channel target without sid"))?.to_owned();
+    let mut sid = parts
+        .next()
+        .ok_or(ColladaError::Malformed("channel target without sid"))?
+        .to_owned();
     let array_syntax = sid.contains('(');
     let member_syntax = sid.contains('.');
     let mut member = None;
@@ -470,7 +626,15 @@ fn parse_animation_channel(x: &XmlElement) -> R<ColladaAnimationChannel> {
         sid = s;
     }
     let sampler = parse_id(req_attr(x, "source", "channel source")?);
-    Ok(ColladaAnimationChannel { id, sid, member, indices, array_syntax, member_syntax, sampler })
+    Ok(ColladaAnimationChannel {
+        id,
+        sid,
+        member,
+        indices,
+        array_syntax,
+        member_syntax,
+        sampler,
+    })
 }
 
 fn parse_skin(x: &XmlElement) -> R<ColladaSkinData> {
@@ -478,7 +642,9 @@ fn parse_skin(x: &XmlElement) -> R<ColladaSkinData> {
     for child in x.elements() {
         match child.name.as_str() {
             "bind_shape_matrix" => data.bind_shape_matrix = Some(parse_floats(&child.text())),
-            "source" => data.sources.insert(key_null(child.attr("id")), parse_source(child)),
+            "source" => data
+                .sources
+                .insert(key_null(child.attr("id")), parse_source(child)),
             "joints" => {
                 let mut j = ColladaSkinJoints::default();
                 for input in children(child, "input") {
@@ -492,9 +658,11 @@ fn parse_skin(x: &XmlElement) -> R<ColladaSkinData> {
                 for c in child.elements() {
                     match c.name.as_str() {
                         "input" => {
-                            let id = parse_id(req_attr(c, "source", "vertex_weights input source")?);
+                            let id =
+                                parse_id(req_attr(c, "source", "vertex_weights input source")?);
                             let offset = js_parse_int_opt(c.attr("offset"));
-                            w.inputs.insert(key_null(c.attr("semantic")), ColladaInput { id, offset });
+                            w.inputs
+                                .insert(key_null(c.attr("semantic")), ColladaInput { id, offset });
                         }
                         "vcount" => w.vcount = Some(parse_ints(&c.text())),
                         "v" => w.v = Some(parse_ints(&c.text())),
@@ -562,9 +730,11 @@ fn parse_effect_parameters(x: &XmlElement) -> JsMap<ColladaEffectParameterValue>
     let mut data = JsMap::new();
     for child in x.elements() {
         match child.name.as_str() {
-            "emission" | "diffuse" | "specular" | "bump" | "ambient" | "shininess" | "transparency" => {
-                data.insert(child.name.clone(), ColladaEffectParameterValue::Parameter(parse_effect_parameter(child)))
-            }
+            "emission" | "diffuse" | "specular" | "bump" | "ambient" | "shininess"
+            | "transparency" => data.insert(
+                child.name.clone(),
+                ColladaEffectParameterValue::Parameter(parse_effect_parameter(child)),
+            ),
             "transparent" => data.insert(
                 child.name.clone(),
                 ColladaEffectParameterValue::Transparent {
@@ -585,8 +755,11 @@ fn parse_effect_parameter(x: &XmlElement) -> ColladaEffectParameter {
             "color" => data.color = Some(parse_floats(&child.text())),
             "float" => data.float = Some(js_parse_float(&child.text())),
             "texture" => {
-                data.texture =
-                    Some(ColladaEffectTexture { id: child.attr("texture").map(str::to_owned), texcoord: None, extra: parse_effect_parameter_texture(child) })
+                data.texture = Some(ColladaEffectTexture {
+                    id: child.attr("texture").map(str::to_owned),
+                    texcoord: None,
+                    extra: parse_effect_parameter_texture(child),
+                })
             }
             _ => {}
         }
@@ -600,7 +773,9 @@ fn parse_effect_parameter_texture(x: &XmlElement) -> ColladaTextureExtra {
         for technique in children(extra, "technique") {
             for child in technique.elements() {
                 match child.name.as_str() {
-                    "repeatU" | "repeatV" | "offsetU" | "offsetV" => data.technique.insert(child.name.clone(), js_parse_float(&child.text())),
+                    "repeatU" | "repeatV" | "offsetU" | "offsetV" => data
+                        .technique
+                        .insert(child.name.clone(), js_parse_float(&child.text())),
                     "wrapU" | "wrapV" => {
                         let t = child.text();
                         let upper = t.to_uppercase();
@@ -658,7 +833,10 @@ fn parse_camera_optics(x: &XmlElement) -> ColladaCameraOptics {
                 data.technique = Some(child.name.clone());
                 let mut params = JsMap::new();
                 for c in child.elements() {
-                    if matches!(c.name.as_str(), "xfov" | "yfov" | "xmag" | "ymag" | "znear" | "zfar" | "aspect_ratio") {
+                    if matches!(
+                        c.name.as_str(),
+                        "xfov" | "yfov" | "xmag" | "ymag" | "znear" | "zfar" | "aspect_ratio"
+                    ) {
                         params.insert(c.name.clone(), js_parse_float(&c.text()));
                     }
                 }
@@ -673,7 +851,10 @@ fn parse_camera_optics(x: &XmlElement) -> ColladaCameraOptics {
 fn parse_light_technique(x: &XmlElement) -> ColladaLightData {
     let mut data = ColladaLightData::default();
     for child in x.elements() {
-        if matches!(child.name.as_str(), "directional" | "point" | "spot" | "ambient") {
+        if matches!(
+            child.name.as_str(),
+            "directional" | "point" | "spot" | "ambient"
+        ) {
             data.technique = Some(child.name.clone());
             let mut p = ColladaLightParameters::default();
             for c in child.elements() {
@@ -685,7 +866,11 @@ fn parse_light_technique(x: &XmlElement) -> ColladaLightData {
                     "falloff_angle" => p.falloff_angle = Some(js_parse_float(&c.text())),
                     "quadratic_attenuation" => {
                         let f = js_parse_float(&c.text());
-                        p.distance = Some(if super::truthy(f) { (1.0 / f).sqrt() } else { 0.0 });
+                        p.distance = Some(if super::truthy(f) {
+                            (1.0 / f).sqrt()
+                        } else {
+                            0.0
+                        });
                     }
                     _ => {}
                 }
@@ -724,8 +909,17 @@ fn parse_geometry_primitive(x: &XmlElement) -> R<ColladaPrimitive> {
                 let semantic = key_null(child.attr("semantic"));
                 let offset = js_parse_int_opt(child.attr("offset"));
                 let set = js_parse_int_opt(child.attr("set"));
-                let inputname = if set > 0.0 { format!("{semantic}{}", crate::claude_assets::amf::js_int_to_string(set)) } else { semantic.clone() };
-                primitive.inputs.insert(inputname, ColladaInput { id, offset });
+                let inputname = if set > 0.0 {
+                    format!(
+                        "{semantic}{}",
+                        crate::claude_assets::amf::js_int_to_string(set)
+                    )
+                } else {
+                    semantic.clone()
+                };
+                primitive
+                    .inputs
+                    .insert(inputname, ColladaInput { id, offset });
                 primitive.stride = js_max(primitive.stride, offset + 1.0);
                 if semantic == "TEXCOORD" {
                     primitive.has_uv = true;
@@ -779,8 +973,12 @@ fn parse_kinematics_joint_parameter(x: &XmlElement) -> R<ColladaKinematicsJoint>
                 descendants(child, "max", &mut max);
                 let mut min = Vec::new();
                 descendants(child, "min", &mut min);
-                let max = max.first().ok_or(ColladaError::Malformed("joint limits without max"))?;
-                let min = min.first().ok_or(ColladaError::Malformed("joint limits without min"))?;
+                let max = max
+                    .first()
+                    .ok_or(ColladaError::Malformed("joint limits without max"))?;
+                let min = min
+                    .first()
+                    .ok_or(ColladaError::Malformed("joint limits without min"))?;
                 data.limits_max = js_parse_float(&max.text());
                 data.limits_min = js_parse_float(&min.text());
             }
@@ -804,7 +1002,9 @@ fn parse_kinematics_link(x: &XmlElement) -> R<ColladaKinematicsLink> {
     for child in x.elements() {
         match child.name.as_str() {
             "attachment_full" => data.attachments.push(parse_kinematics_attachment(child)?),
-            "matrix" | "translate" | "rotate" => data.transforms.push(parse_kinematics_transform(child)),
+            "matrix" | "translate" | "rotate" => {
+                data.transforms.push(parse_kinematics_transform(child))
+            }
             _ => {}
         }
     }
@@ -812,12 +1012,22 @@ fn parse_kinematics_link(x: &XmlElement) -> R<ColladaKinematicsLink> {
 }
 
 fn parse_kinematics_attachment(x: &XmlElement) -> R<ColladaKinematicsAttachment> {
-    let joint = req_attr(x, "joint", "attachment joint")?.rsplit('/').next().unwrap_or("").to_owned();
-    let mut data = ColladaKinematicsAttachment { joint, transforms: Vec::new(), links: Vec::new() };
+    let joint = req_attr(x, "joint", "attachment joint")?
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_owned();
+    let mut data = ColladaKinematicsAttachment {
+        joint,
+        transforms: Vec::new(),
+        links: Vec::new(),
+    };
     for child in x.elements() {
         match child.name.as_str() {
             "link" => data.links.push(parse_kinematics_link(child)?),
-            "matrix" | "translate" | "rotate" => data.transforms.push(parse_kinematics_transform(child)),
+            "matrix" | "translate" | "rotate" => {
+                data.transforms.push(parse_kinematics_transform(child))
+            }
             _ => {}
         }
     }
@@ -828,23 +1038,50 @@ fn parse_kinematics_attachment(x: &XmlElement) -> R<ColladaKinematicsAttachment>
 pub(super) fn parse_kinematics_transform(x: &XmlElement) -> ColladaTransform {
     let array = parse_floats(&x.text());
     let (obj, angle) = match x.name.as_str() {
-        "matrix" => (ColladaTransformObject::Matrix(m4::transpose(&m4::from_array(&array))), None),
+        "matrix" => (
+            ColladaTransformObject::Matrix(m4::transpose(&m4::from_array(&array))),
+            None,
+        ),
         "translate" | "scale" => (ColladaTransformObject::Vector(vec3(&array)), None),
-        "rotate" => (ColladaTransformObject::Vector(vec3(&array)), Some(m4::deg_to_rad(js_get(&array, 3.0)))),
+        "rotate" => (
+            ColladaTransformObject::Vector(vec3(&array)),
+            Some(m4::deg_to_rad(js_get(&array, 3.0))),
+        ),
         _ => (ColladaTransformObject::None, None),
     };
-    ColladaTransform { sid: None, type_: x.name.clone(), obj, angle }
+    ColladaTransform {
+        sid: None,
+        type_: x.name.clone(),
+        obj,
+        angle,
+    }
 }
 
 fn parse_kinematics_bind_joint_axis(x: &XmlElement) -> R<ColladaBindJointAxis> {
-    let target = req_attr(x, "target", "bind_joint_axis target")?.rsplit('/').next().unwrap_or("").to_owned();
-    let mut data = ColladaBindJointAxis { target, axis: None, joint_index: None };
+    let target = req_attr(x, "target", "bind_joint_axis target")?
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_owned();
+    let mut data = ColladaBindJointAxis {
+        target,
+        axis: None,
+        joint_index: None,
+    };
     for child in children(x, "axis") {
         let mut params = Vec::new();
         descendants(child, "param", &mut params);
-        let param = params.first().ok_or(ColladaError::Malformed("bind_joint_axis axis without param"))?;
+        let param = params.first().ok_or(ColladaError::Malformed(
+            "bind_joint_axis axis without param",
+        ))?;
         let axis = param.text();
-        let tmp = axis.rsplit("inst_").next().unwrap_or("").split("axis").next().unwrap_or("");
+        let tmp = axis
+            .rsplit("inst_")
+            .next()
+            .unwrap_or("")
+            .split("axis")
+            .next()
+            .unwrap_or("");
         // `substring( 0, length - 1 )` (UTF-16 based; here char based).
         let mut chars: Vec<char> = tmp.chars().collect();
         chars.pop();
@@ -855,15 +1092,20 @@ fn parse_kinematics_bind_joint_axis(x: &XmlElement) -> R<ColladaBindJointAxis> {
 }
 
 fn parse_node_instance(x: &XmlElement) -> R<ColladaNodeInstance> {
-    let mut data = ColladaNodeInstance { id: parse_id(req_attr(x, "url", "instance url")?), ..Default::default() };
+    let mut data = ColladaNodeInstance {
+        id: parse_id(req_attr(x, "url", "instance url")?),
+        ..Default::default()
+    };
     for child in x.elements() {
         match child.name.as_str() {
             "bind_material" => {
                 let mut instances = Vec::new();
                 descendants(child, "instance_material", &mut instances);
                 for instance in instances {
-                    let target = parse_id(req_attr(instance, "target", "instance_material target")?);
-                    data.materials.insert(key_null(instance.attr("symbol")), target);
+                    let target =
+                        parse_id(req_attr(instance, "target", "instance_material target")?);
+                    data.materials
+                        .insert(key_null(instance.attr("symbol")), target);
                 }
             }
             "skeleton" => data.skeletons.push(parse_id(&child.text())),

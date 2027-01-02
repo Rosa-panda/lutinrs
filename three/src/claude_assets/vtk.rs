@@ -200,7 +200,11 @@ fn js_parse_float(s: &str) -> f64 {
         i += 1;
     }
     if s[i..].starts_with("Infinity") {
-        return if negative { f64::NEG_INFINITY } else { f64::INFINITY };
+        return if negative {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        };
     }
     let int_start = i;
     while i < b.len() && b[i].is_ascii_digit() {
@@ -257,7 +261,9 @@ fn js_parse_int(s: &str, hex: bool) -> f64 {
     let mut value = 0.0f64;
     let mut any = false;
     while i < b.len() {
-        let Some(d) = (b[i] as char).to_digit(radix) else { break };
+        let Some(d) = (b[i] as char).to_digit(radix) else {
+            break;
+        };
         value = value * f64::from(radix) + f64::from(d);
         any = true;
         i += 1;
@@ -296,13 +302,18 @@ fn js_to_number(s: &str) -> f64 {
         if let Some(radix) = radix {
             let mut v = 0.0f64;
             for &c in &b[2..] {
-                let Some(d) = (c as char).to_digit(radix) else { return f64::NAN };
+                let Some(d) = (c as char).to_digit(radix) else {
+                    return f64::NAN;
+                };
                 v = v * f64::from(radix) + f64::from(d);
             }
             return v;
         }
     }
-    if !b.iter().all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'e' | b'E' | b'+' | b'-')) {
+    if !b
+        .iter()
+        .all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'e' | b'E' | b'+' | b'-'))
+    {
         return f64::NAN;
     }
     t.parse::<f64>().unwrap_or(f64::NAN)
@@ -351,7 +362,11 @@ fn srgb_to_linear(c: f64) -> f64 {
 }
 
 fn f32_attribute(values: &[f64]) -> Result<BufferAttribute<f32>, VtkError> {
-    Ok(BufferAttribute::new(values.iter().map(|&v| v as f32).collect(), 3, false)?)
+    Ok(BufferAttribute::new(
+        values.iter().map(|&v| v as f32).collect(),
+        3,
+        false,
+    )?)
 }
 
 fn check_len(len: usize) -> Result<(), VtkError> {
@@ -368,16 +383,24 @@ fn check_len(len: usize) -> Result<(), VtkError> {
 
 /// `/^[^\d.\s-]+/.exec( line ) !== null` (line already trimmed).
 fn pat_word(line: &str) -> bool {
-    line.chars().next().is_some_and(|c| !(c.is_ascii_digit() || c == '.' || c == '-' || is_js_ws(c)))
+    line.chars()
+        .next()
+        .is_some_and(|c| !(c.is_ascii_digit() || c == '.' || c == '-' || is_js_ws(c)))
 }
 
 fn parse_floats(line: &str) -> Vec<f64> {
-    split_ws(line).into_iter().filter(|p| !p.is_empty()).map(js_parse_float).collect()
+    split_ws(line)
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .map(js_parse_float)
+        .collect()
 }
 
 /// `/^(\d+)\s+([\s\d]*)/` -> (group 1, group 2).
 fn pat_connectivity(line: &str) -> Option<(&str, &str)> {
-    let d_end = line.find(|c: char| !c.is_ascii_digit()).unwrap_or(line.len());
+    let d_end = line
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(line.len());
     if d_end == 0 {
         return None;
     }
@@ -387,7 +410,9 @@ fn pat_connectivity(line: &str) -> Option<(&str, &str)> {
         return None;
     }
     let g2 = &rest[ws_end..];
-    let g2_end = g2.find(|c: char| !(is_js_ws(c) || c.is_ascii_digit())).unwrap_or(g2.len());
+    let g2_end = g2
+        .find(|c: char| !(is_js_ws(c) || c.is_ascii_digit()))
+        .unwrap_or(g2.len());
     Some((&line[..d_end], &g2[..g2_end]))
 }
 
@@ -619,9 +644,9 @@ fn find_string(buffer: &[u8], start: usize) -> (&[u8], usize) {
 
 /// `parseInt( line.split( ' ' )[ n ], 10 )` on a latin-1 line.
 fn binary_arg(line: &[u8], n: usize) -> f64 {
-    line.split(|&b| b == b' ')
-        .nth(n)
-        .map_or(f64::NAN, |tok| js_parse_int(&tok.iter().map(|&b| b as char).collect::<String>(), false))
+    line.split(|&b| b == b' ').nth(n).map_or(f64::NAN, |tok| {
+        js_parse_int(&tok.iter().map(|&b| b as char).collect::<String>(), false)
+    })
 }
 
 fn read_be<const N: usize>(buffer: &[u8], at: usize) -> Result<[u8; N], VtkError> {
@@ -665,7 +690,11 @@ fn read_vec3_block(buffer: &[u8], at: usize, n: f64) -> Result<(Vec<f32>, usize)
 
 /// Shared allocation of the `TRIANGLE_STRIPS` / `POLYGONS` cell sections:
 /// returns (cells, total byte count, preallocated index length).
-fn binary_cells_header(line: &[u8], next: usize, len: usize) -> Result<(f64, usize, usize), VtkError> {
+fn binary_cells_header(
+    line: &[u8],
+    next: usize,
+    len: usize,
+) -> Result<(f64, usize, usize), VtkError> {
     let cells = binary_arg(line, 1);
     let size = binary_arg(line, 2);
     if size.is_nan() {
@@ -812,7 +841,12 @@ fn jattrs(el: &XmlElement) -> Option<JAttrs> {
     if el.attributes.is_empty() {
         return None;
     }
-    Some(el.attributes.iter().map(|(k, v)| (k.clone(), js_trim(v).to_owned())).collect())
+    Some(
+        el.attributes
+            .iter()
+            .map(|(k, v)| (k.clone(), js_trim(v).to_owned()))
+            .collect(),
+    )
 }
 
 /// `obj[ '#text' ]` after the parent collapses arrays: first non-empty
@@ -844,7 +878,11 @@ struct DataArray {
 
 impl DataArray {
     fn new(el: &XmlElement) -> Self {
-        Self { attrs: jattrs(el), text: jtext(el), parsed: None }
+        Self {
+            attrs: jattrs(el),
+            text: jtext(el),
+            parsed: None,
+        }
     }
 }
 
@@ -886,7 +924,15 @@ enum PieceLook {
     One(Piece),
 }
 
-const APPENDED_SECTIONS: [&str; 7] = ["PointData", "CellData", "Points", "Verts", "Lines", "Strips", "Polys"];
+const APPENDED_SECTIONS: [&str; 7] = [
+    "PointData",
+    "CellData",
+    "Points",
+    "Verts",
+    "Lines",
+    "Strips",
+    "Polys",
+];
 const POLY_SECTIONS: [&str; 4] = ["PointData", "Points", "Strips", "Polys"];
 
 fn build_piece(el: &XmlElement) -> Piece {
@@ -899,10 +945,19 @@ fn build_piece(el: &XmlElement) -> Piece {
                 Look::One(d) => DataArrays::One(DataArray::new(d)),
                 Look::Many(v) => DataArrays::Many(v.into_iter().map(DataArray::new).collect()),
             };
-            sections.insert(name, Section { attrs: jattrs(sect), arrays });
+            sections.insert(
+                name,
+                Section {
+                    attrs: jattrs(sect),
+                    arrays,
+                },
+            );
         }
     }
-    Piece { attrs: jattrs(el), sections }
+    Piece {
+        attrs: jattrs(el),
+        sections,
+    }
 }
 
 /// Decoded DataArray contents (`Float32Array` or `Int32Array`).
@@ -963,7 +1018,10 @@ fn base64_to_bytes(b64: &[u16]) -> Result<Vec<u8>, VtkError> {
     let l = if place_holders > 0 { len - 4 } else { len };
     let mut i = 0;
     while i < l {
-        let tmp = (rev(b64.get(i)) << 18) | (rev(b64.get(i + 1)) << 12) | (rev(b64.get(i + 2)) << 6) | rev(b64.get(i + 3));
+        let tmp = (rev(b64.get(i)) << 18)
+            | (rev(b64.get(i + 1)) << 12)
+            | (rev(b64.get(i + 2)) << 6)
+            | rev(b64.get(i + 3));
         arr.push(((tmp & 0xff0000) >> 16) as u8);
         arr.push(((tmp & 0xff00) >> 8) as u8);
         arr.push((tmp & 0xff) as u8);
@@ -989,7 +1047,10 @@ fn header_value(bytes: &[u8], at: usize, num_bytes: usize) -> f64 {
     }
     let mut v = to_int32(first);
     for i in 1..num_bytes - 1 {
-        let b = at.checked_add(i).and_then(|k| bytes.get(k)).map_or(0i32, |&b| i32::from(b));
+        let b = at
+            .checked_add(i)
+            .and_then(|k| bytes.get(k))
+            .map_or(0i32, |&b| i32::from(b));
         v |= b.wrapping_shl((i * 8) as u32);
     }
     f64::from(v)
@@ -1035,16 +1096,30 @@ fn fflate_unzlib(d: &[u8], limit: usize) -> Result<Vec<u8>, VtkError> {
 
 fn le_f32(bytes: &[u8]) -> Result<Vec<f32>, VtkError> {
     if !bytes.len().is_multiple_of(4) {
-        return Err(VtkError::Malformed("Float32Array byte length must be a multiple of 4"));
+        return Err(VtkError::Malformed(
+            "Float32Array byte length must be a multiple of 4",
+        ));
     }
-    Ok(bytes.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect())
+    Ok(bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| f32::from_le_bytes(*c))
+        .collect())
 }
 
 fn le_i32(bytes: &[u8]) -> Result<Vec<i32>, VtkError> {
     if !bytes.len().is_multiple_of(4) {
-        return Err(VtkError::Malformed("Int32Array byte length must be a multiple of 4"));
+        return Err(VtkError::Malformed(
+            "Int32Array byte length must be a multiple of 4",
+        ));
     }
-    Ok(bytes.as_chunks::<4>().0.iter().map(|c| i32::from_le_bytes(*c)).collect())
+    Ok(bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| i32::from_le_bytes(*c))
+        .collect())
 }
 
 fn even_words(v: Vec<i32>) -> Vec<i32> {
@@ -1059,7 +1134,11 @@ enum Content<'a> {
 
 /// `parseDataArray( ele, compressed )`. `None` is the JS `undefined` result
 /// for types other than Float32, Int32 and Int64.
-fn parse_data_array(da: &DataArray, compressed: bool, num_bytes: usize) -> Result<Option<Typed>, VtkError> {
+fn parse_data_array(
+    da: &DataArray,
+    compressed: bool,
+    num_bytes: usize,
+) -> Result<Option<Typed>, VtkError> {
     let format = attr(&da.attrs, "format")?;
     let ty = attr(&da.attrs, "type")?;
     let text = da.text.as_deref().unwrap_or("");
@@ -1075,7 +1154,11 @@ fn parse_data_array(da: &DataArray, compressed: bool, num_bytes: usize) -> Resul
 
         let blocks = header_value(&byte_data, 0, num_bytes);
         let mut header_size = (blocks + 3.0) * num_bytes as f64;
-        let padding = if header_size % 3.0 > 0.0 { 3.0 - header_size % 3.0 } else { 0.0 };
+        let padding = if header_size % 3.0 > 0.0 {
+            3.0 - header_size % 3.0
+        } else {
+            0.0
+        };
         header_size += padding;
 
         let mut data_offsets = vec![header_size];
@@ -1119,7 +1202,12 @@ fn parse_data_array(da: &DataArray, compressed: bool, num_bytes: usize) -> Resul
         let bytes = base64_to_bytes(&b64)?;
         Content::Buffer(bytes.get(num_bytes..).map_or_else(Vec::new, <[u8]>::to_vec))
     } else if !text.is_empty() {
-        Content::Strings(split_ws(text).into_iter().filter(|s| !s.is_empty()).collect())
+        Content::Strings(
+            split_ws(text)
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect(),
+        )
     } else {
         Content::Buffer(Vec::new())
     };
@@ -1142,7 +1230,11 @@ fn parse_data_array(da: &DataArray, compressed: bool, num_bytes: usize) -> Resul
         Some("Int32") => Some(Typed::I32(to_i32(&content)?)),
         Some("Int64") => {
             let v = to_i32(&content)?;
-            Some(Typed::I32(if format == Some("binary") { even_words(v) } else { v }))
+            Some(Typed::I32(if format == Some("binary") {
+                even_words(v)
+            } else {
+                v
+            }))
         }
         _ => None,
     };
@@ -1153,11 +1245,18 @@ fn parse_data_array(da: &DataArray, compressed: bool, num_bytes: usize) -> Resul
 }
 
 /// `new Float32Array( n * components ).set( text, 0 )`.
-fn float_array_set(n: f64, components: Option<&str>, text: Option<&Typed>, input_len: usize) -> Result<Vec<f32>, VtkError> {
+fn float_array_set(
+    n: f64,
+    components: Option<&str>,
+    text: Option<&Typed>,
+    input_len: usize,
+) -> Result<Vec<f32>, VtkError> {
     let len = to_index(n * js_to_number_opt(components))?;
     let text = text.ok_or(VtkError::Malformed("DataArray has no decoded text"))?;
     if text.len() > len {
-        return Err(VtkError::Malformed("DataArray longer than its declared size"));
+        return Err(VtkError::Malformed(
+            "DataArray longer than its declared size",
+        ));
     }
     if len - text.len() > input_len {
         return Err(VtkError::Limit);
@@ -1186,7 +1285,10 @@ fn strip_loop_count(len1: f64, prev: f64, later: bool, minus: f64) -> u64 {
 }
 
 fn offset_at(offsets: &[i32], i: i64) -> f64 {
-    usize::try_from(i).ok().and_then(|k| offsets.get(k)).map_or(f64::NAN, |&v| f64::from(v))
+    usize::try_from(i)
+        .ok()
+        .and_then(|k| offsets.get(k))
+        .map_or(f64::NAN, |&v| f64::from(v))
 }
 
 /// `connectivity[ k ]` converted into a `Uint32Array` slot (undefined -> 0).
@@ -1194,7 +1296,10 @@ fn conn_value(conn: &[i32], k: u64, available: u64) -> u32 {
     if k >= available {
         return 0;
     }
-    usize::try_from(k).ok().and_then(|k| conn.get(k)).map_or(0, |&v| v as u32)
+    usize::try_from(k)
+        .ok()
+        .and_then(|k| conn.get(k))
+        .map_or(0, |&v| v as u32)
 }
 
 fn write3(indices: &mut [u32], at: &mut usize, values: [u32; 3]) {
@@ -1208,7 +1313,9 @@ fn write3(indices: &mut [u32], at: &mut usize, values: [u32; 3]) {
 
 fn two_arrays(sect: &Section) -> Result<(Vec<i32>, Vec<i32>), VtkError> {
     let DataArrays::Many(arrays) = &sect.arrays else {
-        return Err(VtkError::Malformed("cell section needs connectivity and offsets DataArrays"));
+        return Err(VtkError::Malformed(
+            "cell section needs connectivity and offsets DataArrays",
+        ));
     };
     let get = |k: usize| -> Result<Vec<i32>, VtkError> {
         arrays
@@ -1227,7 +1334,11 @@ fn xml_strips(conn: &[i32], offsets: &[i32], number_of_strips: f64) -> Result<Ve
     let mut i = 0i64;
     while (i as f64) < number_of_strips {
         let len1 = offset_at(offsets, i);
-        let prev = if i > 0 { offset_at(offsets, i - 1) } else { 0.0 };
+        let prev = if i > 0 {
+            offset_at(offsets, i - 1)
+        } else {
+            0.0
+        };
         // `strip` holds connectivity[ 0 .. count ) (the JS never offsets it).
         let strip_len = strip_loop_count(len1, prev, i > 0, 0.0);
         let triangles = strip_loop_count(len1, prev, i > 0, 2.0);
@@ -1320,9 +1431,19 @@ fn parse_xml(string_file: &str, input_len: usize) -> Result<BufferGeometryData, 
                 for s in APPENDED_SECTIONS {
                     if let Some(sect) = p.sections.get_mut(s) {
                         for da in sect.arrays.as_mut_slice() {
-                            let start = offsets.get(k).and_then(|o| o.as_deref()).map_or(0.0, js_to_number);
-                            let end = offsets.get(k + 1).and_then(|o| o.as_deref()).map_or(f64::INFINITY, js_to_number);
-                            da.text = Some(String::from_utf16_lossy(js_slice(&appended_data, start, end)));
+                            let start = offsets
+                                .get(k)
+                                .and_then(|o| o.as_deref())
+                                .map_or(0.0, js_to_number);
+                            let end = offsets
+                                .get(k + 1)
+                                .and_then(|o| o.as_deref())
+                                .map_or(f64::INFINITY, js_to_number);
+                            da.text = Some(String::from_utf16_lossy(js_slice(
+                                &appended_data,
+                                start,
+                                end,
+                            )));
                             if let Some(a) = da.attrs.as_mut() {
                                 a.insert("format".to_owned(), "binary".to_owned());
                             }
@@ -1355,7 +1476,9 @@ fn parse_xml(string_file: &str, input_len: usize) -> Result<BufferGeometryData, 
         PieceLook::Many => {}
         PieceLook::One(p) => {
             for name in POLY_SECTIONS {
-                let Some(sect) = p.sections.get_mut(name) else { continue };
+                let Some(sect) = p.sections.get_mut(name) else {
+                    continue;
+                };
                 for da in sect.arrays.as_mut_slice() {
                     if da.text.as_deref().is_some_and(|t| !t.is_empty()) {
                         da.parsed = parse_data_array(da, compressed, num_bytes)?;
@@ -1364,36 +1487,52 @@ fn parse_xml(string_file: &str, input_len: usize) -> Result<BufferGeometryData, 
                 let sect = &*sect;
                 match name {
                     "PointData" => {
-                        let number_of_points = js_parse_int_opt(attr(&p.attrs, "NumberOfPoints")?, true);
+                        let number_of_points =
+                            js_parse_int_opt(attr(&p.attrs, "NumberOfPoints")?, true);
                         let normals_name = attr(&sect.attrs, "Normals")?;
                         if number_of_points > 0.0 {
                             for da in sect.arrays.as_slice() {
                                 if normals_name == attr(&da.attrs, "Name")? {
                                     let components = attr(&da.attrs, "NumberOfComponents")?;
-                                    normals = float_array_set(number_of_points, components, da.parsed.as_ref(), input_len)?;
+                                    normals = float_array_set(
+                                        number_of_points,
+                                        components,
+                                        da.parsed.as_ref(),
+                                        input_len,
+                                    )?;
                                 }
                             }
                         }
                     }
                     "Points" => {
-                        let number_of_points = js_parse_int_opt(attr(&p.attrs, "NumberOfPoints")?, true);
+                        let number_of_points =
+                            js_parse_int_opt(attr(&p.attrs, "NumberOfPoints")?, true);
                         if number_of_points > 0.0 {
                             let DataArrays::One(da) = &sect.arrays else {
-                                return Err(VtkError::Malformed("Points needs exactly one DataArray"));
+                                return Err(VtkError::Malformed(
+                                    "Points needs exactly one DataArray",
+                                ));
                             };
                             let components = attr(&da.attrs, "NumberOfComponents")?;
-                            points = float_array_set(number_of_points, components, da.parsed.as_ref(), input_len)?;
+                            points = float_array_set(
+                                number_of_points,
+                                components,
+                                da.parsed.as_ref(),
+                                input_len,
+                            )?;
                         }
                     }
                     "Strips" => {
-                        let number_of_strips = js_parse_int_opt(attr(&p.attrs, "NumberOfStrips")?, true);
+                        let number_of_strips =
+                            js_parse_int_opt(attr(&p.attrs, "NumberOfStrips")?, true);
                         if number_of_strips > 0.0 {
                             let (conn, offsets) = two_arrays(sect)?;
                             indices = xml_strips(&conn, &offsets, number_of_strips)?;
                         }
                     }
                     "Polys" => {
-                        let number_of_polys = js_parse_int_opt(attr(&p.attrs, "NumberOfPolys")?, true);
+                        let number_of_polys =
+                            js_parse_int_opt(attr(&p.attrs, "NumberOfPolys")?, true);
                         if number_of_polys > 0.0 {
                             let (conn, offsets) = two_arrays(sect)?;
                             indices = xml_polys(&conn, &offsets, number_of_polys)?;

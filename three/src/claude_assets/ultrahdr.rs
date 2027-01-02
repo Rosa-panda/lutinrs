@@ -94,7 +94,10 @@
 use std::fmt;
 
 use crate::claude_assets::xml::{self, XmlElement};
-use crate::{decode_jpeg_texture, ColorSpace, DataUtils, PixelFormat, TexelData, TextureError, TextureFilter, TextureMapping, Wrapping};
+use crate::{
+    decode_jpeg_texture, ColorSpace, DataUtils, PixelFormat, TexelData, TextureError,
+    TextureFilter, TextureMapping, Wrapping,
+};
 
 /// Errors produced by [`UltraHDRLoader::parse`].
 #[derive(Clone, Debug, PartialEq)]
@@ -218,7 +221,9 @@ struct Section {
 }
 
 fn be_u32(data: &[u8], at: usize) -> Result<u32, UltraHdrError> {
-    let b = data.get(at..at.checked_add(4).ok_or(UltraHdrError::Truncated)?).ok_or(UltraHdrError::Truncated)?;
+    let b = data
+        .get(at..at.checked_add(4).ok_or(UltraHdrError::Truncated)?)
+        .ok_or(UltraHdrError::Truncated)?;
     Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
 }
 fn u32_endian(data: &[u8], at: usize, little: bool) -> Result<u32, UltraHdrError> {
@@ -231,11 +236,19 @@ fn be_i32(data: &[u8], at: usize) -> Result<i32, UltraHdrError> {
 
 /// JS `Math.max(a, b)` (NaN propagates).
 fn js_max(a: f64, b: f64) -> f64 {
-    if a.is_nan() || b.is_nan() { f64::NAN } else { a.max(b) }
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else {
+        a.max(b)
+    }
 }
 /// JS `Math.min(a, b)` (NaN propagates).
 fn js_min(a: f64, b: f64) -> f64 {
-    if a.is_nan() || b.is_nan() { f64::NAN } else { a.min(b) }
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else {
+        a.min(b)
+    }
 }
 
 fn is_js_space(c: char) -> bool {
@@ -293,7 +306,11 @@ fn signed_decimal_prefix(s: &str) -> Option<(f64, usize)> {
     };
     let rest = &s[start..];
     if rest.starts_with("Infinity") {
-        let v = if neg { f64::NEG_INFINITY } else { f64::INFINITY };
+        let v = if neg {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        };
         return Some((v, start + 8));
     }
     let n = decimal_prefix_len(rest.as_bytes());
@@ -356,7 +373,9 @@ fn first_element_named<'a>(root: &'a XmlElement, name: &str) -> Option<&'a XmlEl
 }
 
 fn build_srgb_table() -> Vec<f64> {
-    (0..1024).map(|i| (f64::from(i) * 0.003717127 + 0.0521327014).powf(2.4)).collect()
+    (0..1024)
+        .map(|i| (f64::from(i) * 0.003717127 + 0.0521327014).powf(2.4))
+        .collect()
 }
 
 /// `_srgbToLinear`.
@@ -397,11 +416,20 @@ fn decode_rgba8(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), UltraHdrError> {
 
 /// Stand-in for `ctx.drawImage(gainmap, 0, 0, gw, gh, 0, 0, w, h)` followed
 /// by `getImageData`: bilinear, pixel-centre, clamp-to-edge, 8-bit rounding.
-fn resample_rgba8(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Result<Vec<u8>, UltraHdrError> {
+fn resample_rgba8(
+    src: &[u8],
+    sw: u32,
+    sh: u32,
+    dw: u32,
+    dh: u32,
+) -> Result<Vec<u8>, UltraHdrError> {
     if sw == dw && sh == dh {
         return Ok(src.to_vec());
     }
-    let len = (dw as usize).checked_mul(dh as usize).and_then(|n| n.checked_mul(4)).ok_or(UltraHdrError::Limit)?;
+    let len = (dw as usize)
+        .checked_mul(dh as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or(UltraHdrError::Limit)?;
     let mut out = Vec::with_capacity(len);
     let (sw_us, sh_us) = (sw as usize, sh as usize);
     if sw_us == 0 || sh_us == 0 {
@@ -411,7 +439,10 @@ fn resample_rgba8(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Result<Vec<
     let sy = f64::from(sh) / f64::from(dh);
     let max_x = (sw - 1) as f64;
     let max_y = (sh - 1) as f64;
-    let px = |x: usize, y: usize, c: usize| -> f64 { src.get((y * sw_us + x) * 4 + c).map_or(0.0, |&v| f64::from(v)) };
+    let px = |x: usize, y: usize, c: usize| -> f64 {
+        src.get((y * sw_us + x) * 4 + c)
+            .map_or(0.0, |&v| f64::from(v))
+    };
     for y in 0..dh {
         let fy = ((f64::from(y) + 0.5) * sy - 0.5).clamp(0.0, max_y);
         let y0 = fy.floor() as usize;
@@ -466,7 +497,12 @@ impl UltraHDRLoader {
 
             // SOI - no length field.
             if marker_type == 0xd8 {
-                sections.push(Section { section_type: marker_type, start: offset, end: offset + 2, section_offset: offset + 2 });
+                sections.push(Section {
+                    section_type: marker_type,
+                    start: offset,
+                    end: offset + 2,
+                    section_offset: offset + 2,
+                });
                 offset += 2;
                 continue;
             }
@@ -486,7 +522,10 @@ impl UltraHDRLoader {
             }
 
             // Skip other markers with length fields (except RST and EOI).
-            if (0xc0..=0xfe).contains(&marker_type) && marker_type != 0xd9 && !(0xd0..=0xd7).contains(&marker_type) {
+            if (0xc0..=0xfe).contains(&marker_type)
+                && marker_type != 0xd9
+                && !(0xd0..=0xd7).contains(&marker_type)
+            {
                 let segment_length = (byte(offset + 2) << 8) | byte(offset + 3);
                 offset += 2 + segment_length;
                 continue;
@@ -513,7 +552,9 @@ impl UltraHDRLoader {
                     let section_data = section.get(2..).ok_or(UltraHdrError::Truncated)?;
 
                     // r188 compares the namespace at section[2..] (see module docs).
-                    if section.len() >= ISO_NAMESPACE.len() + 2 && section.get(2..2 + ISO_NAMESPACE.len()) == Some(ISO_NAMESPACE) {
+                    if section.len() >= ISO_NAMESPACE.len() + 2
+                        && section.get(2..2 + ISO_NAMESPACE.len()) == Some(ISO_NAMESPACE)
+                    {
                         let iso_data = &section[2 + ISO_NAMESPACE.len()..];
                         parse_iso_metadata(iso_data, &mut metadata)?;
                         continue;
@@ -525,22 +566,30 @@ impl UltraHDRLoader {
                         let mpf_little_endian = be_u32(section_data, 6)? == 0x4949_2a00;
                         let mpf_bytes_offset = 60;
 
-                        let primary_size = u32_endian(section_data, mpf_bytes_offset, mpf_little_endian)? as usize;
-                        let primary_offset = u32_endian(section_data, mpf_bytes_offset + 4, mpf_little_endian)? as usize;
-                        let gainmap_size = u32_endian(section_data, mpf_bytes_offset + 16, mpf_little_endian)? as usize;
-                        let gainmap_offset = (u32_endian(section_data, mpf_bytes_offset + 20, mpf_little_endian)? as usize)
-                            .checked_add(s.section_offset)
-                            .and_then(|v| v.checked_add(6))
-                            .ok_or(UltraHdrError::Truncated)?;
+                        let primary_size =
+                            u32_endian(section_data, mpf_bytes_offset, mpf_little_endian)? as usize;
+                        let primary_offset =
+                            u32_endian(section_data, mpf_bytes_offset + 4, mpf_little_endian)?
+                                as usize;
+                        let gainmap_size =
+                            u32_endian(section_data, mpf_bytes_offset + 16, mpf_little_endian)?
+                                as usize;
+                        let gainmap_offset =
+                            (u32_endian(section_data, mpf_bytes_offset + 20, mpf_little_endian)?
+                                as usize)
+                                .checked_add(s.section_offset)
+                                .and_then(|v| v.checked_add(6))
+                                .ok_or(UltraHdrError::Truncated)?;
 
                         // `new Uint8Array(buffer, offset, size)` throws RangeError out of range.
-                        let check = |off: usize, size: usize| -> Result<(usize, usize), UltraHdrError> {
-                            let end = off.checked_add(size).ok_or(UltraHdrError::Truncated)?;
-                            if end > bytes.len() {
-                                return Err(UltraHdrError::Truncated);
-                            }
-                            Ok((off, end))
-                        };
+                        let check =
+                            |off: usize, size: usize| -> Result<(usize, usize), UltraHdrError> {
+                                let end = off.checked_add(size).ok_or(UltraHdrError::Truncated)?;
+                                if end > bytes.len() {
+                                    return Err(UltraHdrError::Truncated);
+                                }
+                                Ok((off, end))
+                            };
                         primary_image = Some(check(primary_offset, primary_size)?);
                         gainmap_image = Some(check(gainmap_offset, gainmap_size)?);
                     }
@@ -555,20 +604,31 @@ impl UltraHDRLoader {
         }
 
         match (primary_image, gainmap_image) {
-            (Some((ps, pe)), Some((gs, ge))) => self.apply_gainmap_to_sdr(metadata, &bytes[ps..pe], &bytes[gs..ge]),
-            _ => Err(UltraHdrError::Malformed("THREE.UltraHDRLoader: Could not parse UltraHDR images")),
+            (Some((ps, pe)), Some((gs, ge))) => {
+                self.apply_gainmap_to_sdr(metadata, &bytes[ps..pe], &bytes[gs..ge])
+            }
+            _ => Err(UltraHdrError::Malformed(
+                "THREE.UltraHDRLoader: Could not parse UltraHDR images",
+            )),
         }
     }
 
     /// `_applyGainmapToSDR`.
-    fn apply_gainmap_to_sdr(&self, metadata: UltraHdrMetadata, sdr_buffer: &[u8], gainmap_buffer: &[u8]) -> Result<UltraHdrTextureData, UltraHdrError> {
+    fn apply_gainmap_to_sdr(
+        &self,
+        metadata: UltraHdrMetadata,
+        sdr_buffer: &[u8],
+        gainmap_buffer: &[u8],
+    ) -> Result<UltraHdrTextureData, UltraHdrError> {
         let (sdr_width, sdr_height, sdr_data) = decode_rgba8(sdr_buffer)?;
         let (gm_width, gm_height, gm_raw) = decode_rgba8(gainmap_buffer)?;
 
         let sdr_aspect = f64::from(sdr_width) / f64::from(sdr_height);
         let gm_aspect = f64::from(gm_width) / f64::from(gm_height);
         if sdr_aspect != gm_aspect {
-            return Err(UltraHdrError::Malformed("THREE.UltraHDRLoader Error: Aspect ratio mismatch between SDR and Gainmap images"));
+            return Err(UltraHdrError::Malformed(
+                "THREE.UltraHDRLoader Error: Aspect ratio mismatch between SDR and Gainmap images",
+            ));
         }
 
         let gainmap_data = resample_rgba8(&gm_raw, gm_width, gm_height, sdr_width, sdr_height)?;
@@ -580,7 +640,8 @@ impl UltraHDRLoader {
 
         // 1.8 instead of 2 rectifies the SRGB_TO_LINEAR approximation (JS comment).
         let max_display_boost = 1.8f64.powf(hdr_capacity_max * 0.5);
-        let unclamped_weight_factor = (max_display_boost.log2() - hdr_capacity_min) / (hdr_capacity_max - hdr_capacity_min);
+        let unclamped_weight_factor =
+            (max_display_boost.log2() - hdr_capacity_min) / (hdr_capacity_max - hdr_capacity_min);
         let weight_factor = js_min(js_max(unclamped_weight_factor, 0.0), 1.0);
 
         let data_length = sdr_data.len();
@@ -607,14 +668,24 @@ impl UltraHDRLoader {
             for c in 0..3 {
                 let idx = i + c;
                 let sdr_value = f64::from(sdr_data[idx]);
-                let gainmap_value = f64::from(gainmap_data.get(idx).copied().unwrap_or(0)) * 0.00392156862745098; // 1/255
+                let gainmap_value =
+                    f64::from(gainmap_data.get(idx).copied().unwrap_or(0)) * 0.00392156862745098; // 1/255
 
-                let log_recovery = if use_gamma_one { gainmap_value } else { gainmap_value.powf(inv_gamma) };
+                let log_recovery = if use_gamma_one {
+                    gainmap_value
+                } else {
+                    gainmap_value.powf(inv_gamma)
+                };
                 let log_boost = gain_map_min + (gain_map_max - gain_map_min) * log_recovery;
-                let boost = if log_boost * weight_factor == 0.0 { 1.0 } else { 2f64.powf(log_boost * weight_factor) };
+                let boost = if log_boost * weight_factor == 0.0 {
+                    1.0
+                } else {
+                    2f64.powf(log_boost * weight_factor)
+                };
                 let hdr_value = (sdr_value + offset_sdr) * boost - offset_hdr;
 
-                let linear_hdr_value = js_min(js_max(srgb_to_linear(hdr_value, &table), 0.0), 65504.0);
+                let linear_hdr_value =
+                    js_min(js_max(srgb_to_linear(hdr_value, &table), 0.0), 65504.0);
 
                 if is_half_float {
                     half[idx] = DataUtils::to_half_float(linear_hdr_value as f32);
@@ -628,7 +699,11 @@ impl UltraHDRLoader {
         Ok(UltraHdrTextureData {
             width: sdr_width,
             height: sdr_height,
-            data: if is_half_float { UltraHdrData::HalfFloat(half) } else { UltraHdrData::Float(full) },
+            data: if is_half_float {
+                UltraHdrData::HalfFloat(half)
+            } else {
+                UltraHdrData::Float(full)
+            },
             format: PixelFormat::Rgba,
             data_type: self.data_type,
             mapping: TextureMapping::Uv,
@@ -650,8 +725,14 @@ fn parse_xmp_metadata(xmp_data_string: &str, metadata: &mut UltraHdrMetadata) {
     // substring(indexOf('<'), lastIndexOf('>') + 1) with JS clamping/swap.
     let start = xmp_data_string.find('<').unwrap_or(0);
     let end = xmp_data_string.rfind('>').map_or(0, |i| i + 1);
-    let (a, b) = if start > end { (end, start) } else { (start, end) };
-    let Some(slice) = xmp_data_string.get(a..b) else { return };
+    let (a, b) = if start > end {
+        (end, start)
+    } else {
+        (start, end)
+    };
+    let Some(slice) = xmp_data_string.get(a..b) else {
+        return;
+    };
 
     // Deviation: DOMParser error documents make the JS throw; skip instead.
     let Ok(root) = xml::parse(slice) else { return };
@@ -662,7 +743,9 @@ fn parse_xmp_metadata(xmp_data_string: &str, metadata: &mut UltraHdrMetadata) {
         return;
     }
 
-    let Some(gainmap_node) = first_element_named(&root, "rdf:Description") else { return };
+    let Some(gainmap_node) = first_element_named(&root, "rdf:Description") else {
+        return;
+    };
     let attr = |n: &str| gainmap_node.attr(n);
     // `parseFloat(attr || default)`.
     let or_default = |n: &str, d: f64| match attr(n) {
@@ -698,7 +781,15 @@ fn parse_iso_metadata(data: &[u8], metadata: &mut UltraHdrMetadata) -> Result<()
         *o += 4;
         Ok(f64::from(v))
     };
-    let (gain_map_min, gain_map_max, gamma, offset_sdr, offset_hdr, hdr_capacity_min, hdr_capacity_max);
+    let (
+        gain_map_min,
+        gain_map_max,
+        gamma,
+        offset_sdr,
+        offset_hdr,
+        hdr_capacity_min,
+        hdr_capacity_max,
+    );
 
     if use_common_denominator {
         let common_denominator = u(&mut offset)?;

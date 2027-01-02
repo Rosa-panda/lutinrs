@@ -181,20 +181,45 @@ pub struct MarchingCubes {
 
 /// JS `Math.max` for two numbers (NaN propagates).
 fn js_max(a: f64, b: f64) -> f64 {
-    if a.is_nan() || b.is_nan() { f64::NAN } else { a.max(b) }
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else {
+        a.max(b)
+    }
 }
 /// JS `Math.min` for two numbers (NaN propagates).
 fn js_min(a: f64, b: f64) -> f64 {
-    if a.is_nan() || b.is_nan() { f64::NAN } else { a.min(b) }
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else {
+        a.min(b)
+    }
 }
 /// JS `Math.sign`.
 fn js_sign(v: f64) -> f64 {
-    if v.is_nan() { f64::NAN } else if v > 0.0 { 1.0 } else if v < 0.0 { -1.0 } else { v }
+    if v.is_nan() {
+        f64::NAN
+    } else if v > 0.0 {
+        1.0
+    } else if v < 0.0 {
+        -1.0
+    } else {
+        v
+    }
 }
 
 /// r188 `ensureNormal`.
 #[allow(clippy::too_many_arguments)]
-fn ensure_normal(field: &[f32], q: usize, yd: usize, zd: usize, xy: usize, slice: &mut [f32], stamps: &mut [i32], stamp: i32) -> usize {
+fn ensure_normal(
+    field: &[f32],
+    q: usize,
+    yd: usize,
+    zd: usize,
+    xy: usize,
+    slice: &mut [f32],
+    stamps: &mut [i32],
+    stamp: i32,
+) -> usize {
     let n = xy * 3;
     if stamps[xy] != stamp {
         stamps[xy] = stamp;
@@ -228,7 +253,13 @@ fn pack_word32(field: &[f32], b: usize, isol: f64) -> u32 {
 
 impl MarchingCubes {
     /// r188 `new MarchingCubes( resolution, material, enableUvs, enableColors, maxPolyCount )`.
-    pub fn new(resolution: usize, material: Option<String>, enable_uvs: bool, enable_colors: bool, max_poly_count: usize) -> Result<Self, MarchingCubesError> {
+    pub fn new(
+        resolution: usize,
+        material: Option<String>,
+        enable_uvs: bool,
+        enable_colors: bool,
+        max_poly_count: usize,
+    ) -> Result<Self, MarchingCubesError> {
         if max_poly_count > MAX_POLY_COUNT {
             return Err(MarchingCubesError::Limit("maxPolyCount"));
         }
@@ -298,7 +329,10 @@ impl MarchingCubes {
 
     /// `new MarchingCubes( resolution, material )` with the r188 defaults
     /// (`enableUvs = false`, `enableColors = false`, `maxPolyCount = 10000`).
-    pub fn with_defaults(resolution: usize, material: Option<String>) -> Result<Self, MarchingCubesError> {
+    pub fn with_defaults(
+        resolution: usize,
+        material: Option<String>,
+    ) -> Result<Self, MarchingCubesError> {
         Self::new(resolution, material, false, false, DEFAULT_MAX_POLY_COUNT)
     }
 
@@ -348,8 +382,12 @@ impl MarchingCubes {
         }
 
         let size = resolution;
-        let size2 = size.checked_mul(size).ok_or(MarchingCubesError::Limit("resolution"))?;
-        let size3 = size2.checked_mul(size).ok_or(MarchingCubesError::Limit("resolution"))?;
+        let size2 = size
+            .checked_mul(size)
+            .ok_or(MarchingCubesError::Limit("resolution"))?;
+        let size3 = size2
+            .checked_mul(size)
+            .ok_or(MarchingCubesError::Limit("resolution"))?;
         if size3 > MAX_FIELD_CELLS {
             return Err(MarchingCubesError::Limit("resolution"));
         }
@@ -410,7 +448,15 @@ impl MarchingCubes {
 
     /// r188 `addBall( ballx, bally, ballz, strength, subtract, colors )`: adds a reciprocal ball
     /// that fades to zero after a fixed distance determined by strength and subtract.
-    pub fn add_ball(&mut self, ballx: f64, bally: f64, ballz: f64, strength: f64, subtract: f64, colors: Option<&BallColor>) {
+    pub fn add_ball(
+        &mut self,
+        ballx: f64,
+        bally: f64,
+        ballz: f64,
+        strength: f64,
+        subtract: f64,
+        colors: Option<&BallColor>,
+    ) {
         if strength == 0.0 || subtract <= 0.0 {
             return;
         }
@@ -468,7 +514,10 @@ impl MarchingCubes {
         }
 
         // A NaN bound makes every JS loop condition false: nothing is written.
-        if [min_x, max_x, min_y, max_y, min_z, max_z].iter().any(|v| v.is_nan()) {
+        if [min_x, max_x, min_y, max_y, min_z, max_z]
+            .iter()
+            .any(|v| v.is_nan())
+        {
             return;
         }
 
@@ -477,8 +526,16 @@ impl MarchingCubes {
         let (min_z, max_z) = (min_z as i64, max_z as i64);
 
         let field = &mut self.field;
-        let mut palette = if use_color { self.palette.as_deref_mut() } else { None };
-        let mut weights = if use_color { self.palette_weight.as_deref_mut() } else { None };
+        let mut palette = if use_color {
+            self.palette.as_deref_mut()
+        } else {
+            None
+        };
+        let mut weights = if use_color {
+            self.palette_weight.as_deref_mut()
+        } else {
+            None
+        };
 
         for z in min_z..max_z {
             let fz = z as f64 * inv_size - ballz;
@@ -516,12 +573,14 @@ impl MarchingCubes {
                         if d2 < max_d2 {
                             let index = y_offset + x as usize;
                             if let Some(v) = field.get_mut(index) {
-                                *v = (*v as f64 + (abs_strength / (0.000001 + d2) - subtract)) as f32;
+                                *v = (*v as f64 + (abs_strength / (0.000001 + d2) - subtract))
+                                    as f32;
                             }
 
                             // quintic fade: http://www.geisswerks.com/ryan/BLOBS/blobs.html
                             let ratio = d2.sqrt() * inv_radius_norm;
-                            let contrib = 1.0 - ratio * ratio * ratio * (ratio * (ratio * 6.0 - 15.0) + 10.0);
+                            let contrib =
+                                1.0 - ratio * ratio * ratio * (ratio * (ratio * 6.0 - 15.0) + 10.0);
                             let p = index * 3;
                             if let Some(pal) = palette.as_deref_mut() {
                                 if let Some(px) = pal.get_mut(p..p + 3) {
@@ -542,7 +601,8 @@ impl MarchingCubes {
 
                         if d2 < max_d2 {
                             if let Some(v) = field.get_mut(y_offset + x as usize) {
-                                *v = (*v as f64 + (strength / (0.000001 + d2) - signed_subtract)) as f32;
+                                *v = (*v as f64 + (strength / (0.000001 + d2) - signed_subtract))
+                                    as f32;
                             }
                         }
                     }
@@ -552,12 +612,22 @@ impl MarchingCubes {
     }
 
     /// r188 `resolveBallColor( ballx, bally, ballz, colors, _color )`.
-    fn resolve_ball_color(&mut self, ballx: f64, bally: f64, ballz: f64, colors: Option<&BallColor>) -> [f64; 3] {
+    fn resolve_ball_color(
+        &mut self,
+        ballx: f64,
+        bally: f64,
+        ballz: f64,
+        colors: Option<&BallColor>,
+    ) -> [f64; 3] {
         if let Some(colors) = colors {
             match colors {
                 BallColor::Color(c) => return [c.r as f64, c.g as f64, c.b as f64],
                 BallColor::Array(a) => {
-                    self.ball_color = [js_min(a[0].abs(), 1.0), js_min(a[1].abs(), 1.0), js_min(a[2].abs(), 1.0)];
+                    self.ball_color = [
+                        js_min(a[0].abs(), 1.0),
+                        js_min(a[1].abs(), 1.0),
+                        js_min(a[2].abs(), 1.0),
+                    ];
                     return self.ball_color;
                 }
                 BallColor::Hex(hex) => {
@@ -591,7 +661,8 @@ impl MarchingCubes {
             for y in 0..size {
                 let base = z_offset + y * size;
                 for x in 0..count {
-                    self.field[base + x] = (self.field[base + x] as f64 + self.plane_values[x] as f64) as f32;
+                    self.field[base + x] =
+                        (self.field[base + x] as f64 + self.plane_values[x] as f64) as f32;
                 }
             }
         }
@@ -645,11 +716,15 @@ impl MarchingCubes {
 
     /// r188 `getCell( x, y, z )`. `None` where JS would read `undefined`.
     pub fn get_cell(&self, x: usize, y: usize, z: usize) -> Option<f32> {
-        self.cell_index(x, y, z).and_then(|i| self.field.get(i).copied())
+        self.cell_index(x, y, z)
+            .and_then(|i| self.field.get(i).copied())
     }
 
     fn cell_index(&self, x: usize, y: usize, z: usize) -> Option<usize> {
-        self.size2.checked_mul(z)?.checked_add(self.size.checked_mul(y)?)?.checked_add(x)
+        self.size2
+            .checked_mul(z)?
+            .checked_add(self.size.checked_mul(y)?)?
+            .checked_add(x)
     }
 
     /// r188 `blur( intensity = 1 )`: symmetric 3x3x3 box blur blended with the original field.
@@ -687,9 +762,11 @@ impl MarchingCubes {
                 tmp[base] = ((field[base] as f64 + field[base + 1] as f64) * 0.5) as f32;
                 for x in 1..last {
                     let i = base + x;
-                    tmp[i] = ((field[i - 1] as f64 + field[i] as f64 + field[i + 1] as f64) * INV3) as f32;
+                    tmp[i] = ((field[i - 1] as f64 + field[i] as f64 + field[i + 1] as f64) * INV3)
+                        as f32;
                 }
-                tmp[base + last] = ((field[base + last - 1] as f64 + field[base + last] as f64) * 0.5) as f32;
+                tmp[base + last] =
+                    ((field[base + last - 1] as f64 + field[base + last] as f64) * 0.5) as f32;
             }
         }
 
@@ -707,7 +784,8 @@ impl MarchingCubes {
                 for x in 0..size {
                     let c = tmp[curr + x];
                     row1[x] = c;
-                    tmp[curr + x] = ((row0[x] as f64 + c as f64 + tmp[next + x] as f64) * INV3) as f32;
+                    tmp[curr + x] =
+                        ((row0[x] as f64 + c as f64 + tmp[next + x] as f64) * INV3) as f32;
                 }
                 std::mem::swap(&mut row0, &mut row1);
             }
@@ -725,24 +803,34 @@ impl MarchingCubes {
                 let next = curr + size2;
                 if intensity == 1.0 {
                     for i in 0..size2 {
-                        field[curr + i] = ((tmp[prev + i] as f64 + tmp[curr + i] as f64 + tmp[next + i] as f64) * INV3) as f32;
+                        field[curr + i] =
+                            ((tmp[prev + i] as f64 + tmp[curr + i] as f64 + tmp[next + i] as f64)
+                                * INV3) as f32;
                     }
                 } else {
                     for i in 0..size2 {
                         let f = field[curr + i] as f64;
-                        field[curr + i] = (f + intensity * ((tmp[prev + i] as f64 + tmp[curr + i] as f64 + tmp[next + i] as f64) * INV3 - f)) as f32;
+                        field[curr + i] = (f + intensity
+                            * ((tmp[prev + i] as f64
+                                + tmp[curr + i] as f64
+                                + tmp[next + i] as f64)
+                                * INV3
+                                - f)) as f32;
                     }
                 }
             } else {
                 let neighbor = if z == 0 { curr + size2 } else { curr - size2 };
                 if intensity == 1.0 {
                     for i in 0..size2 {
-                        field[curr + i] = ((tmp[curr + i] as f64 + tmp[neighbor + i] as f64) * 0.5) as f32;
+                        field[curr + i] =
+                            ((tmp[curr + i] as f64 + tmp[neighbor + i] as f64) * 0.5) as f32;
                     }
                 } else {
                     for i in 0..size2 {
                         let f = field[curr + i] as f64;
-                        field[curr + i] = (f + intensity * ((tmp[curr + i] as f64 + tmp[neighbor + i] as f64) * 0.5 - f)) as f32;
+                        field[curr + i] = (f + intensity
+                            * ((tmp[curr + i] as f64 + tmp[neighbor + i] as f64) * 0.5 - f))
+                            as f32;
                     }
                 }
             }
@@ -793,7 +881,11 @@ impl MarchingCubes {
         let cell_count = size - 3;
         let cell_words = (cell_count + 31) >> 5;
         let cell_rem = cell_count & 31;
-        let last_cell_mask: u32 = if cell_rem == 0 { u32::MAX } else { u32::MAX >> (32 - cell_rem) };
+        let last_cell_mask: u32 = if cell_rem == 0 {
+            u32::MAX
+        } else {
+            u32::MAX >> (32 - cell_rem)
+        };
         let words_stride = self.words_per_row + 1;
         let delta = self.delta;
 
@@ -837,7 +929,11 @@ impl MarchingCubes {
 
                         let any1 = a0 | b0 | c0 | d0 | a1 | b1 | c1 | d1;
                         let all1 = a0 & b0 & c0 & d0 & a1 & b1 & c1 & d1;
-                        let mask = if w == cell_words - 1 { last_cell_mask } else { u32::MAX };
+                        let mask = if w == cell_words - 1 {
+                            last_cell_mask
+                        } else {
+                            u32::MAX
+                        };
                         let mut active = any1 & !all1 & mask;
 
                         if active == 0 {
@@ -863,7 +959,17 @@ impl MarchingCubes {
 
                             let x = x_base + k as usize;
 
-                            if !self.polygonize_cell(x, y, z, x as f64 * delta - 1.0, fy, fz, y_offset + x, xy_row + x, cubeindex as usize) {
+                            if !self.polygonize_cell(
+                                x,
+                                y,
+                                z,
+                                x as f64 * delta - 1.0,
+                                fy,
+                                fz,
+                                y_offset + x,
+                                xy_row + x,
+                                cubeindex as usize,
+                            ) {
                                 break 'outer;
                             }
                         }
@@ -892,8 +998,16 @@ impl MarchingCubes {
                 index: index_count,
                 position: vertex_count * 3,
                 normal: vertex_count * 3,
-                uv: if self.enable_uvs { Some(vertex_count * 2) } else { self.update_ranges.and_then(|r| r.uv) },
-                color: if self.enable_colors { Some(vertex_count * 3) } else { self.update_ranges.and_then(|r| r.color) },
+                uv: if self.enable_uvs {
+                    Some(vertex_count * 2)
+                } else {
+                    self.update_ranges.and_then(|r| r.uv)
+                },
+                color: if self.enable_colors {
+                    Some(vertex_count * 3)
+                } else {
+                    self.update_ranges.and_then(|r| r.color)
+                },
             });
             self.update_serial += 1;
         }
@@ -916,7 +1030,10 @@ impl MarchingCubes {
         }
         let size = self.size;
         let inv_size = 1.0 / size as f64;
-        let limit = js_min((size as f64 * (strength / subtract).sqrt()).ceil(), size as f64);
+        let limit = js_min(
+            (size as f64 * (strength / subtract).sqrt()).ceil(),
+            size as f64,
+        );
         let mut count = 0;
         let mut i = 0usize;
         // `i < NaN` is false in JS, as here.
@@ -943,7 +1060,11 @@ impl MarchingCubes {
         let words_stride = self.words_per_row + 1;
         let full_words = count >> 5;
         let rem = count & 31;
-        let pad_mask: u32 = if rem == 0 { 0 } else { !(u32::MAX >> (32 - rem)) };
+        let pad_mask: u32 = if rem == 0 {
+            0
+        } else {
+            !(u32::MAX >> (32 - rem))
+        };
         let isol = self.isolation;
         let z_offset = z * self.size2;
 
@@ -981,12 +1102,27 @@ impl MarchingCubes {
 
     /// Typed-array store of an `Int32` edge id into `indexArray`.
     fn index_value(&self, v: i32) -> u32 {
-        if self.index_is_u16 { (v as u32) & 0xffff } else { v as u32 }
+        if self.index_is_u16 {
+            (v as u32) & 0xffff
+        } else {
+            v as u32
+        }
     }
 
     /// r188 `_polygonizeCell( x, y, z, fx, fy, fz, q0, xy0, cubeindex )`.
     #[allow(clippy::too_many_arguments)]
-    fn polygonize_cell(&mut self, x: usize, y: usize, z: usize, fx: f64, fy: f64, fz: f64, q0: usize, xy0: usize, cubeindex: usize) -> bool {
+    fn polygonize_cell(
+        &mut self,
+        x: usize,
+        y: usize,
+        z: usize,
+        fx: f64,
+        fy: f64,
+        fz: f64,
+        q0: usize,
+        xy0: usize,
+        cubeindex: usize,
+    ) -> bool {
         let bits = EDGE_TABLE[cubeindex & 255];
         let yd = self.yd;
         let zd = self.zd;
@@ -1036,7 +1172,19 @@ impl MarchingCubes {
         edge!(64, 6, false, edge_x1, xy2, q6, fx, fy2, fz2, 0, true);
         edge!(128, 7, has_x, edge_y1, xy0, q4, fx, fy, fz2, 1, true);
 
-        edge!(256, 8, has_x || has_y, edge_z0, xy0, q0, fx, fy, fz, 2, false);
+        edge!(
+            256,
+            8,
+            has_x || has_y,
+            edge_z0,
+            xy0,
+            q0,
+            fx,
+            fy,
+            fz,
+            2,
+            false
+        );
         edge!(512, 9, has_y, edge_z0, xy1, q1, fx2, fy, fz, 2, false);
         edge!(1024, 10, false, edge_z0, xy3, q3, fx2, fy2, fz, 2, false);
         edge!(2048, 11, has_x, edge_z0, xy2, q2, fx, fy2, fz, 2, false);
@@ -1073,7 +1221,16 @@ impl MarchingCubes {
 
     /// r188 `_emitEdge( q1, xy1, px, py, pz, axis, upper )`: returns the new vertex id or `-1` on overflow.
     #[allow(clippy::too_many_arguments)]
-    fn emit_edge(&mut self, q1: usize, xy1: usize, px: f64, py: f64, pz: f64, axis: u8, upper: bool) -> i32 {
+    fn emit_edge(
+        &mut self,
+        q1: usize,
+        xy1: usize,
+        px: f64,
+        py: f64,
+        pz: f64,
+        axis: u8,
+        upper: bool,
+    ) -> i32 {
         let vertex_index = self.vertex_count;
 
         if vertex_index >= self.max_vertex_count {
@@ -1109,23 +1266,47 @@ impl MarchingCubes {
 
         let n1 = {
             let (slice, stamps, stamp) = if use_upper1 {
-                (&mut self.normal_slice1, &mut self.normal_stamp1, self.stamp1)
+                (
+                    &mut self.normal_slice1,
+                    &mut self.normal_stamp1,
+                    self.stamp1,
+                )
             } else {
-                (&mut self.normal_slice0, &mut self.normal_stamp0, self.stamp0)
+                (
+                    &mut self.normal_slice0,
+                    &mut self.normal_stamp0,
+                    self.stamp0,
+                )
             };
             ensure_normal(&self.field, q1, yd, zd, xy1, slice, stamps, stamp)
         };
         let n2 = {
             let (slice, stamps, stamp) = if use_upper2 {
-                (&mut self.normal_slice1, &mut self.normal_stamp1, self.stamp1)
+                (
+                    &mut self.normal_slice1,
+                    &mut self.normal_stamp1,
+                    self.stamp1,
+                )
             } else {
-                (&mut self.normal_slice0, &mut self.normal_stamp0, self.stamp0)
+                (
+                    &mut self.normal_slice0,
+                    &mut self.normal_stamp0,
+                    self.stamp0,
+                )
             };
             ensure_normal(&self.field, q2, yd, zd, xy2, slice, stamps, stamp)
         };
 
-        let s1: &[f32] = if use_upper1 { &self.normal_slice1 } else { &self.normal_slice0 };
-        let s2: &[f32] = if use_upper2 { &self.normal_slice1 } else { &self.normal_slice0 };
+        let s1: &[f32] = if use_upper1 {
+            &self.normal_slice1
+        } else {
+            &self.normal_slice0
+        };
+        let s2: &[f32] = if use_upper2 {
+            &self.normal_slice1
+        } else {
+            &self.normal_slice0
+        };
 
         let (a0, a1, a2) = (s1[n1] as f64, s1[n1 + 1] as f64, s1[n1 + 2] as f64);
         let mut nx = a0 + (s2[n2] as f64 - a0) * mu;
@@ -1153,7 +1334,11 @@ impl MarchingCubes {
         }
 
         if self.enable_colors {
-            if let (Some(palette), Some(weights), Some(colors)) = (self.palette.as_ref(), self.palette_weight.as_ref(), self.color_array.as_mut()) {
+            if let (Some(palette), Some(weights), Some(colors)) = (
+                self.palette.as_ref(),
+                self.palette_weight.as_ref(),
+                self.color_array.as_mut(),
+            ) {
                 let w1 = weights[q1] as f64;
                 let w2 = weights[q2] as f64;
                 let inv_w1 = if w1 > 1.0 { 1.0 / w1 } else { 1.0 };
@@ -1177,61 +1362,119 @@ impl MarchingCubes {
     // ---- accessors -------------------------------------------------------------------------
 
     /// JS `resolution`.
-    pub fn resolution(&self) -> usize { self.resolution }
+    pub fn resolution(&self) -> usize {
+        self.resolution
+    }
     /// JS `size`.
-    pub fn size(&self) -> usize { self.size }
+    pub fn size(&self) -> usize {
+        self.size
+    }
     /// JS `size2`.
-    pub fn size2(&self) -> usize { self.size2 }
+    pub fn size2(&self) -> usize {
+        self.size2
+    }
     /// JS `size3`.
-    pub fn size3(&self) -> usize { self.size3 }
+    pub fn size3(&self) -> usize {
+        self.size3
+    }
     /// JS `halfsize`.
-    pub fn halfsize(&self) -> f64 { self.halfsize }
+    pub fn halfsize(&self) -> f64 {
+        self.halfsize
+    }
     /// JS `delta`.
-    pub fn delta(&self) -> f64 { self.delta }
+    pub fn delta(&self) -> f64 {
+        self.delta
+    }
     /// JS `yd`.
-    pub fn yd(&self) -> usize { self.yd }
+    pub fn yd(&self) -> usize {
+        self.yd
+    }
     /// JS `zd`.
-    pub fn zd(&self) -> usize { self.zd }
+    pub fn zd(&self) -> usize {
+        self.zd
+    }
     /// JS `field` (the scalar field, `Float32Array( size3 )`).
-    pub fn field(&self) -> &[f32] { &self.field }
+    pub fn field(&self) -> &[f32] {
+        &self.field
+    }
     /// Mutable JS `field` (user code may write it directly, as in JS).
-    pub fn field_mut(&mut self) -> &mut [f32] { &mut self.field }
+    pub fn field_mut(&mut self) -> &mut [f32] {
+        &mut self.field
+    }
     /// JS `palette` (`Float32Array( size3 * 3 )` or `null`).
-    pub fn palette(&self) -> Option<&[f32]> { self.palette.as_deref() }
+    pub fn palette(&self) -> Option<&[f32]> {
+        self.palette.as_deref()
+    }
     /// JS `_paletteWeight`.
-    pub fn palette_weight(&self) -> Option<&[f32]> { self.palette_weight.as_deref() }
+    pub fn palette_weight(&self) -> Option<&[f32]> {
+        self.palette_weight.as_deref()
+    }
     /// JS `indexArray` (full `maxPolyCount * 3` buffer).
-    pub fn index_array(&self) -> &[u32] { &self.index_array }
+    pub fn index_array(&self) -> &[u32] {
+        &self.index_array
+    }
     /// Whether JS would allocate `indexArray` as `Uint16Array` (`maxVertexCount < 65535`).
-    pub fn index_is_u16(&self) -> bool { self.index_is_u16 }
+    pub fn index_is_u16(&self) -> bool {
+        self.index_is_u16
+    }
     /// JS `positionArray` (full `maxVertexCount * 3` buffer).
-    pub fn position_array(&self) -> &[f32] { &self.position_array }
+    pub fn position_array(&self) -> &[f32] {
+        &self.position_array
+    }
     /// JS `normalArray` (full `maxVertexCount * 3` buffer).
-    pub fn normal_array(&self) -> &[f32] { &self.normal_array }
+    pub fn normal_array(&self) -> &[f32] {
+        &self.normal_array
+    }
     /// JS `uvArray` (`maxVertexCount * 2`, or `null`).
-    pub fn uv_array(&self) -> Option<&[f32]> { self.uv_array.as_deref() }
+    pub fn uv_array(&self) -> Option<&[f32]> {
+        self.uv_array.as_deref()
+    }
     /// JS `colorArray` (`maxVertexCount * 3`, or `null`).
-    pub fn color_array(&self) -> Option<&[f32]> { self.color_array.as_deref() }
+    pub fn color_array(&self) -> Option<&[f32]> {
+        self.color_array.as_deref()
+    }
     /// JS `_maxIndexCount`.
-    pub fn max_index_count(&self) -> usize { self.max_index_count }
+    pub fn max_index_count(&self) -> usize {
+        self.max_index_count
+    }
     /// JS `_maxVertexCount`.
-    pub fn max_vertex_count(&self) -> usize { self.max_vertex_count }
+    pub fn max_vertex_count(&self) -> usize {
+        self.max_vertex_count
+    }
     /// JS `_vertexCount` after the last `update()`.
-    pub fn vertex_count(&self) -> usize { self.vertex_count }
+    pub fn vertex_count(&self) -> usize {
+        self.vertex_count
+    }
     /// JS `_indexCount` after the last `update()`.
-    pub fn index_count(&self) -> usize { self.index_count }
+    pub fn index_count(&self) -> usize {
+        self.index_count
+    }
     /// JS `_overflow`: the last `update()` ran out of buffer space (JS `console.warn`s).
-    pub fn overflow(&self) -> bool { self.overflow }
+    pub fn overflow(&self) -> bool {
+        self.overflow
+    }
     /// `geometry.drawRange` as `(start, count)`; count is in index elements.
-    pub fn draw_range(&self) -> (usize, usize) { self.draw_range }
+    pub fn draw_range(&self) -> (usize, usize) {
+        self.draw_range
+    }
     /// `geometry.boundingSphere` (`new Sphere( new Vector3(), Math.sqrt( 3 ) )`) as `(center, radius)`.
-    pub fn bounding_sphere(&self) -> ([f64; 3], f64) { ([0.0; 3], BOUNDING_RADIUS) }
+    pub fn bounding_sphere(&self) -> ([f64; 3], f64) {
+        ([0.0; 3], BOUNDING_RADIUS)
+    }
     /// Update ranges recorded by the last `update()` with `indexCount > 0` (JS `markAttributeUpdated`).
-    pub fn update_ranges(&self) -> Option<MarchingCubesUpdateRanges> { self.update_ranges }
+    pub fn update_ranges(&self) -> Option<MarchingCubesUpdateRanges> {
+        self.update_ranges
+    }
     /// Number of `update()` calls that marked attributes as updated (JS `needsUpdate = true`).
-    pub fn update_serial(&self) -> u64 { self.update_serial }
+    pub fn update_serial(&self) -> u64 {
+        self.update_serial
+    }
 
-    fn dyn_attr(array: Vec<f32>, item_size: usize, update: Option<usize>) -> Result<BufferAttribute<f32>, AttributeError> {
+    fn dyn_attr(
+        array: Vec<f32>,
+        item_size: usize,
+        update: Option<usize>,
+    ) -> Result<BufferAttribute<f32>, AttributeError> {
         let mut a = BufferAttribute::new(array, item_size, false)?;
         a.set_usage(BufferUsage::Dynamic);
         if let Some(count) = update {
@@ -1249,13 +1492,22 @@ impl MarchingCubes {
         let vertices = self.vertex_count.min(self.max_vertex_count);
         let mut g = BufferGeometryData::new();
         g.set_index(Some(self.index_array[..count].to_vec()))?;
-        g.set_attribute("position", Self::dyn_attr(self.position_array[..vertices * 3].to_vec(), 3, None)?)?;
-        g.set_attribute("normal", Self::dyn_attr(self.normal_array[..vertices * 3].to_vec(), 3, None)?)?;
+        g.set_attribute(
+            "position",
+            Self::dyn_attr(self.position_array[..vertices * 3].to_vec(), 3, None)?,
+        )?;
+        g.set_attribute(
+            "normal",
+            Self::dyn_attr(self.normal_array[..vertices * 3].to_vec(), 3, None)?,
+        )?;
         if let Some(uv) = &self.uv_array {
             g.set_attribute("uv", Self::dyn_attr(uv[..vertices * 2].to_vec(), 2, None)?)?;
         }
         if let Some(color) = &self.color_array {
-            g.set_attribute("color", Self::dyn_attr(color[..vertices * 3].to_vec(), 3, None)?)?;
+            g.set_attribute(
+                "color",
+                Self::dyn_attr(color[..vertices * 3].to_vec(), 3, None)?,
+            )?;
         }
         g.set_draw_range(start.min(count), Some(count))?;
         Ok(g)
@@ -1267,13 +1519,22 @@ impl MarchingCubes {
         let r = self.update_ranges;
         let mut g = BufferGeometryData::new();
         g.set_index(Some(self.index_array.clone()))?;
-        g.set_attribute("position", Self::dyn_attr(self.position_array.clone(), 3, r.map(|r| r.position))?)?;
-        g.set_attribute("normal", Self::dyn_attr(self.normal_array.clone(), 3, r.map(|r| r.normal))?)?;
+        g.set_attribute(
+            "position",
+            Self::dyn_attr(self.position_array.clone(), 3, r.map(|r| r.position))?,
+        )?;
+        g.set_attribute(
+            "normal",
+            Self::dyn_attr(self.normal_array.clone(), 3, r.map(|r| r.normal))?,
+        )?;
         if let Some(uv) = &self.uv_array {
             g.set_attribute("uv", Self::dyn_attr(uv.clone(), 2, r.and_then(|r| r.uv))?)?;
         }
         if let Some(color) = &self.color_array {
-            g.set_attribute("color", Self::dyn_attr(color.clone(), 3, r.and_then(|r| r.color))?)?;
+            g.set_attribute(
+                "color",
+                Self::dyn_attr(color.clone(), 3, r.and_then(|r| r.color))?,
+            )?;
         }
         g.set_draw_range(self.draw_range.0, Some(self.draw_range.1))?;
         Ok(g)

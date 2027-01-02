@@ -192,7 +192,13 @@ pub struct TdsTexture {
 }
 impl TdsTexture {
     fn placeholder() -> Self {
-        Self { name: None, url: None, offset: [0.0; 2], repeat: [1.0; 2], color_space: TdsColorSpace::NoColorSpace }
+        Self {
+            name: None,
+            url: None,
+            offset: [0.0; 2],
+            repeat: [1.0; 2],
+            color_space: TdsColorSpace::NoColorSpace,
+        }
     }
 }
 
@@ -315,7 +321,11 @@ impl TDSLoader {
     /// `parse(arraybuffer, path)`: `path` is used for texture URLs when no
     /// resource path is set.
     pub fn parse_with_path(&self, data: &[u8], path: &str) -> Result<TdsGroup, TdsError> {
-        let tex_path = if self.resource_path.is_empty() { path.to_string() } else { self.resource_path.clone() };
+        let tex_path = if self.resource_path.is_empty() {
+            path.to_string()
+        } else {
+            self.resource_path.clone()
+        };
         let mut p = Parser {
             data,
             tex_path,
@@ -326,7 +336,11 @@ impl TDSLoader {
             budget: 0,
         };
         p.read_file()?;
-        Ok(TdsGroup { scale: p.scale, meshes: p.meshes, materials: p.materials })
+        Ok(TdsGroup {
+            scale: p.scale,
+            meshes: p.meshes,
+            materials: p.materials,
+        })
     }
 }
 
@@ -339,7 +353,13 @@ struct Chunk<'a> {
 }
 impl<'a> Chunk<'a> {
     fn new(data: &'a [u8], position: u64) -> Result<Self, TdsError> {
-        let mut c = Self { data, id: 0, size: 0, position, end: 0 };
+        let mut c = Self {
+            data,
+            id: 0,
+            size: 0,
+            position,
+            end: 0,
+        };
         c.id = c.read_word()?;
         c.size = u64::from(c.read_dword()?);
         c.end = position + c.size;
@@ -431,7 +451,11 @@ struct Parser<'a> {
 
 impl<'a> Parser<'a> {
     fn spend(&mut self, n: usize) -> Result<(), TdsError> {
-        self.budget = self.budget.checked_add(n).filter(|&b| b <= MAX_OUTPUT_SCALARS).ok_or(TdsError::Limit)?;
+        self.budget = self
+            .budget
+            .checked_add(n)
+            .filter(|&b| b <= MAX_OUTPUT_SCALARS)
+            .ok_or(TdsError::Limit)?;
         Ok(())
     }
 
@@ -605,7 +629,11 @@ impl<'a> Parser<'a> {
         finish_mesh(m)
     }
 
-    fn read_face_array(&mut self, chunk: &mut Chunk<'a>, m: &mut MeshState) -> Result<(), TdsError> {
+    fn read_face_array(
+        &mut self,
+        chunk: &mut Chunk<'a>,
+        m: &mut MeshState,
+    ) -> Result<(), TdsError> {
         let faces = usize::from(chunk.read_word()?);
         self.spend(faces * 3)?;
         let mut index = Vec::with_capacity(faces * 3);
@@ -621,17 +649,25 @@ impl<'a> Parser<'a> {
         let mut material_index = 0usize;
         let mut start = 0usize;
         while !chunk.end_of_chunk() {
-            let mut sub = chunk.read_chunk()?.ok_or(TdsError::Malformed("unreadable face array sub-chunk"))?;
+            let mut sub = chunk
+                .read_chunk()?
+                .ok_or(TdsError::Malformed("unreadable face array sub-chunk"))?;
             if sub.id == MSH_MAT_GROUP {
                 let (name, face_count) = read_material_group(&mut sub)?;
                 let count = face_count * 3; // assuming successive indices
-                m.groups.push(GeometryGroup { start, count, material_index });
+                m.groups.push(GeometryGroup {
+                    start,
+                    count,
+                    material_index,
+                });
                 start += count;
                 material_index += 1;
                 if !matches!(m.material, MatState::Array(_)) {
                     m.material = MatState::Array(Vec::new());
                 }
-                if let (Some(&found), MatState::Array(list)) = (self.by_name.get(&name), &mut m.material) {
+                if let (Some(&found), MatState::Array(list)) =
+                    (self.by_name.get(&name), &mut m.material)
+                {
                     list.push(found);
                 }
                 m.group_names.push(name);
@@ -693,12 +729,18 @@ fn read_material_group(chunk: &mut Chunk<'_>) -> Result<(String, usize), TdsErro
 }
 
 fn read_color(chunk: &mut Chunk<'_>) -> Result<[f64; 3], TdsError> {
-    let mut sub = chunk.read_chunk()?.ok_or(TdsError::Malformed("missing color sub-chunk"))?;
+    let mut sub = chunk
+        .read_chunk()?
+        .ok_or(TdsError::Malformed("missing color sub-chunk"))?;
     if sub.id == COLOR_24 || sub.id == LIN_COLOR_24 {
         let r = f64::from(sub.read_byte()?);
         let g = f64::from(sub.read_byte()?);
         let b = f64::from(sub.read_byte()?);
-        Ok([srgb_to_linear(r / 255.0), srgb_to_linear(g / 255.0), srgb_to_linear(b / 255.0)])
+        Ok([
+            srgb_to_linear(r / 255.0),
+            srgb_to_linear(g / 255.0),
+            srgb_to_linear(b / 255.0),
+        ])
     } else if sub.id == COLOR_F || sub.id == LIN_COLOR_F {
         let r = f64::from(sub.read_float());
         let g = f64::from(sub.read_float());
@@ -710,7 +752,9 @@ fn read_color(chunk: &mut Chunk<'_>) -> Result<[f64; 3], TdsError> {
 }
 
 fn read_percentage(chunk: &mut Chunk<'_>) -> Result<f64, TdsError> {
-    let mut sub = chunk.read_chunk()?.ok_or(TdsError::Malformed("missing percentage sub-chunk"))?;
+    let mut sub = chunk
+        .read_chunk()?
+        .ok_or(TdsError::Malformed("missing percentage sub-chunk"))?;
     match sub.id {
         INT_PERCENTAGE => Ok(f64::from(sub.read_short()?) / 100.0),
         FLOAT_PERCENTAGE => Ok(f64::from(sub.read_float())),
@@ -727,7 +771,9 @@ fn srgb_to_linear(c: f64) -> f64 {
     }
 }
 
-const IDENTITY: [f64; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+const IDENTITY: [f64; 16] = [
+    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+];
 
 fn transpose(e: [f64; 16]) -> [f64; 16] {
     std::array::from_fn(|i| e[(i % 4) * 4 + i / 4])
@@ -739,10 +785,18 @@ fn invert(te: [f64; 16]) -> [f64; 16] {
     let (n12, n22, n32, n42) = (te[4], te[5], te[6], te[7]);
     let (n13, n23, n33, n43) = (te[8], te[9], te[10], te[11]);
     let (n14, n24, n34, n44) = (te[12], te[13], te[14], te[15]);
-    let t11 = n23 * n34 * n42 - n24 * n33 * n42 + n24 * n32 * n43 - n22 * n34 * n43 - n23 * n32 * n44 + n22 * n33 * n44;
-    let t12 = n14 * n33 * n42 - n13 * n34 * n42 - n14 * n32 * n43 + n12 * n34 * n43 + n13 * n32 * n44 - n12 * n33 * n44;
-    let t13 = n13 * n24 * n42 - n14 * n23 * n42 + n14 * n22 * n43 - n12 * n24 * n43 - n13 * n22 * n44 + n12 * n23 * n44;
-    let t14 = n14 * n23 * n32 - n13 * n24 * n32 - n14 * n22 * n33 + n12 * n24 * n33 + n13 * n22 * n34 - n12 * n23 * n34;
+    let t11 =
+        n23 * n34 * n42 - n24 * n33 * n42 + n24 * n32 * n43 - n22 * n34 * n43 - n23 * n32 * n44
+            + n22 * n33 * n44;
+    let t12 =
+        n14 * n33 * n42 - n13 * n34 * n42 - n14 * n32 * n43 + n12 * n34 * n43 + n13 * n32 * n44
+            - n12 * n33 * n44;
+    let t13 =
+        n13 * n24 * n42 - n14 * n23 * n42 + n14 * n22 * n43 - n12 * n24 * n43 - n13 * n22 * n44
+            + n12 * n23 * n44;
+    let t14 =
+        n14 * n23 * n32 - n13 * n24 * n32 - n14 * n22 * n33 + n12 * n24 * n33 + n13 * n22 * n34
+            - n12 * n23 * n34;
     let det = n11 * t11 + n21 * t12 + n31 * t13 + n41 * t14;
     if det == 0.0 {
         return [0.0; 16];
@@ -750,21 +804,45 @@ fn invert(te: [f64; 16]) -> [f64; 16] {
     let d = 1.0 / det;
     [
         t11 * d,
-        (n24 * n33 * n41 - n23 * n34 * n41 - n24 * n31 * n43 + n21 * n34 * n43 + n23 * n31 * n44 - n21 * n33 * n44) * d,
-        (n22 * n34 * n41 - n24 * n32 * n41 + n24 * n31 * n42 - n21 * n34 * n42 - n22 * n31 * n44 + n21 * n32 * n44) * d,
-        (n23 * n32 * n41 - n22 * n33 * n41 - n23 * n31 * n42 + n21 * n33 * n42 + n22 * n31 * n43 - n21 * n32 * n43) * d,
+        (n24 * n33 * n41 - n23 * n34 * n41 - n24 * n31 * n43 + n21 * n34 * n43 + n23 * n31 * n44
+            - n21 * n33 * n44)
+            * d,
+        (n22 * n34 * n41 - n24 * n32 * n41 + n24 * n31 * n42 - n21 * n34 * n42 - n22 * n31 * n44
+            + n21 * n32 * n44)
+            * d,
+        (n23 * n32 * n41 - n22 * n33 * n41 - n23 * n31 * n42 + n21 * n33 * n42 + n22 * n31 * n43
+            - n21 * n32 * n43)
+            * d,
         t12 * d,
-        (n13 * n34 * n41 - n14 * n33 * n41 + n14 * n31 * n43 - n11 * n34 * n43 - n13 * n31 * n44 + n11 * n33 * n44) * d,
-        (n14 * n32 * n41 - n12 * n34 * n41 - n14 * n31 * n42 + n11 * n34 * n42 + n12 * n31 * n44 - n11 * n32 * n44) * d,
-        (n12 * n33 * n41 - n13 * n32 * n41 + n13 * n31 * n42 - n11 * n33 * n42 - n12 * n31 * n43 + n11 * n32 * n43) * d,
+        (n13 * n34 * n41 - n14 * n33 * n41 + n14 * n31 * n43 - n11 * n34 * n43 - n13 * n31 * n44
+            + n11 * n33 * n44)
+            * d,
+        (n14 * n32 * n41 - n12 * n34 * n41 - n14 * n31 * n42 + n11 * n34 * n42 + n12 * n31 * n44
+            - n11 * n32 * n44)
+            * d,
+        (n12 * n33 * n41 - n13 * n32 * n41 + n13 * n31 * n42 - n11 * n33 * n42 - n12 * n31 * n43
+            + n11 * n32 * n43)
+            * d,
         t13 * d,
-        (n14 * n23 * n41 - n13 * n24 * n41 - n14 * n21 * n43 + n11 * n24 * n43 + n13 * n21 * n44 - n11 * n23 * n44) * d,
-        (n12 * n24 * n41 - n14 * n22 * n41 + n14 * n21 * n42 - n11 * n24 * n42 - n12 * n21 * n44 + n11 * n22 * n44) * d,
-        (n13 * n22 * n41 - n12 * n23 * n41 - n13 * n21 * n42 + n11 * n23 * n42 + n12 * n21 * n43 - n11 * n22 * n43) * d,
+        (n14 * n23 * n41 - n13 * n24 * n41 - n14 * n21 * n43 + n11 * n24 * n43 + n13 * n21 * n44
+            - n11 * n23 * n44)
+            * d,
+        (n12 * n24 * n41 - n14 * n22 * n41 + n14 * n21 * n42 - n11 * n24 * n42 - n12 * n21 * n44
+            + n11 * n22 * n44)
+            * d,
+        (n13 * n22 * n41 - n12 * n23 * n41 - n13 * n21 * n42 + n11 * n23 * n42 + n12 * n21 * n43
+            - n11 * n22 * n43)
+            * d,
         t14 * d,
-        (n13 * n24 * n31 - n14 * n23 * n31 + n14 * n21 * n33 - n11 * n24 * n33 - n13 * n21 * n34 + n11 * n23 * n34) * d,
-        (n14 * n22 * n31 - n12 * n24 * n31 - n14 * n21 * n32 + n11 * n24 * n32 + n12 * n21 * n34 - n11 * n22 * n34) * d,
-        (n12 * n23 * n31 - n13 * n22 * n31 + n13 * n21 * n32 - n11 * n23 * n32 - n12 * n21 * n33 + n11 * n22 * n33) * d,
+        (n13 * n24 * n31 - n14 * n23 * n31 + n14 * n21 * n33 - n11 * n24 * n33 - n13 * n21 * n34
+            + n11 * n23 * n34)
+            * d,
+        (n14 * n22 * n31 - n12 * n24 * n31 - n14 * n21 * n32 + n11 * n24 * n32 + n12 * n21 * n34
+            - n11 * n22 * n34)
+            * d,
+        (n12 * n23 * n31 - n13 * n22 * n31 + n13 * n21 * n32 - n11 * n23 * n32 - n12 * n21 * n33
+            + n11 * n22 * n33)
+            * d,
     ]
 }
 
@@ -774,10 +852,21 @@ fn determinant(te: &[f64; 16]) -> f64 {
     let (n21, n22, n23, n24) = (te[1], te[5], te[9], te[13]);
     let (n31, n32, n33, n34) = (te[2], te[6], te[10], te[14]);
     let (n41, n42, n43, n44) = (te[3], te[7], te[11], te[15]);
-    n41 * (n14 * n23 * n32 - n13 * n24 * n32 - n14 * n22 * n33 + n12 * n24 * n33 + n13 * n22 * n34 - n12 * n23 * n34)
-        + n42 * (n11 * n23 * n34 - n11 * n24 * n33 + n14 * n21 * n33 - n13 * n21 * n34 + n13 * n24 * n31 - n14 * n23 * n31)
-        + n43 * (n11 * n24 * n32 - n11 * n22 * n34 - n14 * n21 * n32 + n12 * n21 * n34 + n14 * n22 * n31 - n12 * n24 * n31)
-        + n44 * (-n13 * n22 * n31 - n11 * n23 * n32 + n11 * n22 * n33 + n13 * n21 * n32 - n12 * n21 * n33 + n12 * n23 * n31)
+    n41 * (n14 * n23 * n32 - n13 * n24 * n32 - n14 * n22 * n33 + n12 * n24 * n33 + n13 * n22 * n34
+        - n12 * n23 * n34)
+        + n42
+            * (n11 * n23 * n34 - n11 * n24 * n33 + n14 * n21 * n33 - n13 * n21 * n34
+                + n13 * n24 * n31
+                - n14 * n23 * n31)
+        + n43
+            * (n11 * n24 * n32 - n11 * n22 * n34 - n14 * n21 * n32
+                + n12 * n21 * n34
+                + n14 * n22 * n31
+                - n12 * n24 * n31)
+        + n44
+            * (-n13 * n22 * n31 - n11 * n23 * n32 + n11 * n22 * n33 + n13 * n21 * n32
+                - n12 * n21 * n33
+                + n12 * n23 * n31)
 }
 
 /// three.js `Matrix4.decompose` + `Quaternion.setFromRotationMatrix`.
@@ -836,7 +925,11 @@ fn compute_vertex_normals(pos: &[f32], index: Option<&[u32]>) -> Vec<f32> {
     let mut normal = vec![0.0f32; count * 3];
     let read = |a: &[f32], i: usize| -> [f64; 3] {
         if i < count {
-            [f64::from(a[i * 3]), f64::from(a[i * 3 + 1]), f64::from(a[i * 3 + 2])]
+            [
+                f64::from(a[i * 3]),
+                f64::from(a[i * 3 + 1]),
+                f64::from(a[i * 3 + 2]),
+            ]
         } else {
             [f64::NAN; 3]
         }
@@ -844,7 +937,11 @@ fn compute_vertex_normals(pos: &[f32], index: Option<&[u32]>) -> Vec<f32> {
     let face = |pa: [f64; 3], pb: [f64; 3], pc: [f64; 3]| -> [f64; 3] {
         let cb = [pc[0] - pb[0], pc[1] - pb[1], pc[2] - pb[2]];
         let ab = [pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]];
-        [cb[1] * ab[2] - cb[2] * ab[1], cb[2] * ab[0] - cb[0] * ab[2], cb[0] * ab[1] - cb[1] * ab[0]]
+        [
+            cb[1] * ab[2] - cb[2] * ab[1],
+            cb[2] * ab[0] - cb[0] * ab[2],
+            cb[0] * ab[1] - cb[1] * ab[0],
+        ]
     };
     let write = |n: &mut [f32], i: usize, v: [f64; 3]| {
         if i < count {
@@ -892,15 +989,27 @@ fn compute_vertex_normals(pos: &[f32], index: Option<&[u32]>) -> Vec<f32> {
 
 fn finish_mesh(m: MeshState) -> Result<TdsMesh, TdsError> {
     let mut geometry = BufferGeometryData::new();
-    let normals = m.positions.as_deref().map(|p| compute_vertex_normals(p, m.index.as_deref()));
+    let normals = m
+        .positions
+        .as_deref()
+        .map(|p| compute_vertex_normals(p, m.index.as_deref()));
     if let Some(p) = m.positions {
-        geometry.attributes.insert("position".into(), AttributeData::from(BufferAttribute::new(p, 3, false)?));
+        geometry.attributes.insert(
+            "position".into(),
+            AttributeData::from(BufferAttribute::new(p, 3, false)?),
+        );
     }
     if let Some(uv) = m.uvs {
-        geometry.attributes.insert("uv".into(), AttributeData::from(BufferAttribute::new(uv, 2, false)?));
+        geometry.attributes.insert(
+            "uv".into(),
+            AttributeData::from(BufferAttribute::new(uv, 2, false)?),
+        );
     }
     if let Some(n) = normals {
-        geometry.attributes.insert("normal".into(), AttributeData::from(BufferAttribute::new(n, 3, false)?));
+        geometry.attributes.insert(
+            "normal".into(),
+            AttributeData::from(BufferAttribute::new(n, 3, false)?),
+        );
     }
     geometry.index = m.index;
     geometry.groups = m.groups;

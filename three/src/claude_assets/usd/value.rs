@@ -20,7 +20,10 @@ pub struct OrderedMap<V> {
 
 impl<V> Default for OrderedMap<V> {
     fn default() -> Self {
-        Self { entries: Vec::new(), index: HashMap::new() }
+        Self {
+            entries: Vec::new(),
+            index: HashMap::new(),
+        }
     }
 }
 
@@ -118,7 +121,10 @@ pub enum UsdValue {
     /// Plain JS object (dictionary, variant selection map, JSON object).
     Dict(OrderedMap<UsdValue>),
     /// The `{ times, values }` record of a time-sampled attribute.
-    TimeSamples { times: Vec<UsdValue>, values: Vec<UsdValue> },
+    TimeSamples {
+        times: Vec<UsdValue>,
+        values: Vec<UsdValue>,
+    },
 }
 
 /// One entry of `specsByPath`.
@@ -145,7 +151,11 @@ pub fn js_number_to_string(n: f64) -> String {
         return "NaN".into();
     }
     if n.is_infinite() {
-        return if n > 0.0 { "Infinity".into() } else { "-Infinity".into() };
+        return if n > 0.0 {
+            "Infinity".into()
+        } else {
+            "-Infinity".into()
+        };
     }
     if n == 0.0 {
         return "0".into();
@@ -226,10 +236,18 @@ impl UsdValue {
     pub fn index(&self, i: usize) -> UsdValue {
         match self {
             UsdValue::Array(a) => a.get(i).cloned().unwrap_or_default(),
-            UsdValue::Float32(a) => a.get(i).map_or(UsdValue::Undefined, |&x| UsdValue::Number(f64::from(x))),
-            UsdValue::Float64(a) => a.get(i).map_or(UsdValue::Undefined, |&x| UsdValue::Number(x)),
-            UsdValue::Int32(a) => a.get(i).map_or(UsdValue::Undefined, |&x| UsdValue::Number(f64::from(x))),
-            UsdValue::Uint32(a) => a.get(i).map_or(UsdValue::Undefined, |&x| UsdValue::Number(f64::from(x))),
+            UsdValue::Float32(a) => a
+                .get(i)
+                .map_or(UsdValue::Undefined, |&x| UsdValue::Number(f64::from(x))),
+            UsdValue::Float64(a) => a
+                .get(i)
+                .map_or(UsdValue::Undefined, |&x| UsdValue::Number(x)),
+            UsdValue::Int32(a) => a
+                .get(i)
+                .map_or(UsdValue::Undefined, |&x| UsdValue::Number(f64::from(x))),
+            UsdValue::Uint32(a) => a
+                .get(i)
+                .map_or(UsdValue::Undefined, |&x| UsdValue::Number(f64::from(x))),
             UsdValue::String(s) => {
                 let units: Vec<u16> = s.encode_utf16().skip(i).take(1).collect();
                 if units.is_empty() {
@@ -544,7 +562,11 @@ impl JsonParser<'_> {
                 0..=0x1f => return Err(()),
                 _ => {
                     // Copy one UTF-8 scalar.
-                    let ch = self.s.get(self.i..).and_then(|r| r.chars().next()).ok_or(())?;
+                    let ch = self
+                        .s
+                        .get(self.i..)
+                        .and_then(|r| r.chars().next())
+                        .ok_or(())?;
                     let mut buf = [0u16; 2];
                     out.extend_from_slice(ch.encode_utf16(&mut buf));
                     self.i += ch.len_utf8();

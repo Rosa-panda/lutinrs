@@ -182,19 +182,33 @@ impl GCodeLoader {
         let mut current_layer: Option<usize> = None;
 
         fn new_layer(layers: &mut Vec<Layer>, current: &mut Option<usize>, z: f64) {
-            layers.push(Layer { vertex: Vec::new(), path_vertex: Vec::new(), z });
+            layers.push(Layer {
+                vertex: Vec::new(),
+                path_vertex: Vec::new(),
+                z,
+            });
             *current = Some(layers.len() - 1);
         }
 
         let absolute = |state: &State, v1: f64, v2: f64| if state.relative { v1 + v2 } else { v2 };
         let absolute_extrusion = |state: &State, v1: f64, v2: f64| {
-            let relative = if state.extrusion_override { state.extrusion_relative } else { state.relative };
-            if relative { v1 + v2 } else { v2 }
+            let relative = if state.extrusion_override {
+                state.extrusion_relative
+            } else {
+                state.relative
+            };
+            if relative {
+                v1 + v2
+            } else {
+                v2
+            }
         };
 
         let stripped = strip_comments(data);
         for raw in stripped.split('\n') {
-            let mut tokens = js_trim(raw).split(is_js_whitespace).filter(|t| !t.is_empty());
+            let mut tokens = js_trim(raw)
+                .split(is_js_whitespace)
+                .filter(|t| !t.is_empty());
             let cmd = tokens.next().unwrap_or("").to_uppercase();
 
             // Arguments
@@ -253,7 +267,11 @@ impl GCodeLoader {
                         }
                     };
                     let layer = &mut layers[index];
-                    let target = if state.extruding { &mut layer.vertex } else { &mut layer.path_vertex };
+                    let target = if state.extruding {
+                        &mut layer.vertex
+                    } else {
+                        &mut layer.path_vertex
+                    };
                     target.extend([state.x, state.y, state.z, line.x, line.y, line.z]);
                     state = line;
                 }
@@ -291,8 +309,16 @@ impl GCodeLoader {
         }
 
         let materials = vec![
-            GCodeLineMaterial { name: "path".into(), color_hex: 0xFF0000, color: Color::hex(0xFF0000) },
-            GCodeLineMaterial { name: "extruded".into(), color_hex: 0x00FF00, color: Color::hex(0x00FF00) },
+            GCodeLineMaterial {
+                name: "path".into(),
+                color_hex: 0xFF0000,
+                color: Color::hex(0xFF0000),
+            },
+            GCodeLineMaterial {
+                name: "extruded".into(),
+                color_hex: 0x00FF00,
+                color: Color::hex(0x00FF00),
+            },
         ];
 
         fn add_object(
@@ -304,12 +330,19 @@ impl GCodeLoader {
             let values: Vec<f32> = vertex.iter().map(|&v| v as f32).collect();
             let mut geometry = BufferGeometryData::new();
             geometry
-                .set_attribute("position", BufferAttribute::new(values, 3, false).map_err(|_| GCodeError::Limit)?)
+                .set_attribute(
+                    "position",
+                    BufferAttribute::new(values, 3, false).map_err(|_| GCodeError::Limit)?,
+                )
                 .map_err(|_| GCodeError::Limit)?;
             children.push(GCodeLineSegments {
                 name: format!("layer{i}"),
                 geometry,
-                material: if extruding { EXTRUDED_MATERIAL } else { PATH_MATERIAL },
+                material: if extruding {
+                    EXTRUDED_MATERIAL
+                } else {
+                    PATH_MATERIAL
+                },
             });
             Ok(())
         }

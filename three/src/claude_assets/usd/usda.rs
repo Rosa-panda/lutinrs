@@ -3,8 +3,8 @@
 //! `VALUE_METADATA` side table), and `parseData` (specsByPath building,
 //! attribute value parsing, skel elementSize inference).
 use super::value::{
-    is_word, js_is_space, js_trim, js_trim_end, json_parse, LayerData, OrderedMap, Spec, UsdValue, SPEC_ATTRIBUTE,
-    SPEC_PRIM, SPEC_RELATIONSHIP,
+    is_word, js_is_space, js_trim, js_trim_end, json_parse, LayerData, OrderedMap, Spec, UsdValue,
+    SPEC_ATTRIBUTE, SPEC_PRIM, SPEC_RELATIONSHIP,
 };
 use super::UsdError;
 use crate::claude_assets::amf::js_parse_float;
@@ -52,8 +52,12 @@ impl Tree {
                 self.arena[i].map.insert(key, value);
                 Ok(())
             }
-            Target::Str => Err(UsdError::Malformed("USDA: property assignment on a string value")),
-            Target::Undef => Err(UsdError::Malformed("USDA: property assignment on undefined")),
+            Target::Str => Err(UsdError::Malformed(
+                "USDA: property assignment on a string value",
+            )),
+            Target::Undef => Err(UsdError::Malformed(
+                "USDA: property assignment on undefined",
+            )),
         }
     }
 }
@@ -76,7 +80,9 @@ impl USDAParser {
 
     fn parse_text(&self, text: &str) -> Result<Tree, UsdError> {
         let text = preprocess(text);
-        let mut tree = Tree { arena: vec![Obj::default()] };
+        let mut tree = Tree {
+            arena: vec![Obj::default()],
+        };
         let mut string: Option<String> = None;
         let mut target = Target::Obj(0);
         let mut stack: Vec<Target> = vec![Target::Obj(0)];
@@ -94,8 +100,8 @@ impl USDAParser {
                     stack.push(Target::Obj(group));
                     tree.assign(target, &lhs, Node::Obj(group))?;
                     target = Target::Obj(group);
-                } else if rhs.ends_with('(') {
-                    let values = js_trim(&rhs[..rhs.len() - 1]).to_owned();
+                } else if let Some(stripped) = rhs.strip_suffix('(') {
+                    let values = js_trim(stripped).to_owned();
                     tree.assign(target, &lhs, Node::Str(values))?;
                     let meta = tree.new_obj()?;
                     let Target::Obj(t) = target else {
@@ -123,8 +129,8 @@ impl USDAParser {
                 if is_time_key(key) {
                     tree.assign(target, key, Node::Str(value.to_owned()))?;
                 }
-            } else if line.ends_with('{') {
-                let s = js_trim(&line[..line.len() - 1]);
+            } else if let Some(stripped) = line.strip_suffix('{') {
+                let s = js_trim(stripped);
                 if !s.is_empty() {
                     string = Some(s.to_owned());
                 }
@@ -132,7 +138,9 @@ impl USDAParser {
                 let existing = match target {
                     Target::Obj(i) => tree.arena[i].map.get(&key).cloned(),
                     Target::Str => None,
-                    Target::Undef => return Err(UsdError::Malformed("USDA: property read on undefined")),
+                    Target::Undef => {
+                        return Err(UsdError::Malformed("USDA: property read on undefined"))
+                    }
                 };
                 let group = match existing {
                     Some(Node::Obj(i)) => Node::Obj(i),
@@ -179,8 +187,8 @@ impl USDAParser {
         let root = &tree.arena[0];
 
         let mut root_fields = OrderedMap::new();
-        if let Some(header) = root.map.get("#usda 1.0") {
-            if let Node::Obj(h) = header {
+        if let Some(Node::Obj(h)) = root.map.get("#usda 1.0") {
+            {
                 let h = &tree.arena[*h].map;
                 for key in ["upAxis", "defaultPrim"] {
                     // `if ( header.upAxis )` is a truthiness test.
@@ -205,11 +213,19 @@ impl USDAParser {
                 }
             }
         }
-        specs.insert("/", Spec { spec_type: SPEC_PRIM, fields: root_fields });
+        specs.insert(
+            "/",
+            Spec {
+                spec_type: SPEC_PRIM,
+                fields: root_fields,
+            },
+        );
 
         self.walk_tree(&tree, &Node::Obj(0), "/", &mut specs, 0)?;
         infer_skel_element_size(&mut specs);
-        Ok(LayerData { specs_by_path: specs })
+        Ok(LayerData {
+            specs_by_path: specs,
+        })
     }
 
     fn walk_tree(
@@ -226,24 +242,41 @@ impl USDAParser {
         // `for key in <string>` only yields index keys, which never match.
         let Node::Obj(d) = data else { return Ok(()) };
         let mut prim_children = Vec::new();
-        let entries: Vec<(String, Node)> =
-            tree.arena[*d].map.iter().map(|(k, v)| (k.to_owned(), v.clone())).collect();
+        let entries: Vec<(String, Node)> = tree.arena[*d]
+            .map
+            .iter()
+            .map(|(k, v)| (k.to_owned(), v.clone()))
+            .collect();
         for (key, prim_data) in &entries {
             if key == "#usda 1.0" || key == "variants" {
                 continue;
             }
-            let Some((type_name, name)) = match_def(key) else { continue };
-            let path = if parent_path == "/" { format!("/{name}") } else { format!("{parent_path}/{name}") };
+            let Some((type_name, name)) = match_def(key) else {
+                continue;
+            };
+            let path = if parent_path == "/" {
+                format!("/{name}")
+            } else {
+                format!("{parent_path}/{name}")
+            };
             prim_children.push(UsdValue::String(name.clone()));
             let mut prim_fields = OrderedMap::new();
             prim_fields.insert("typeName", UsdValue::String(type_name));
             self.extract_prim_data(tree, prim_data, &path, &mut prim_fields, specs)?;
-            specs.insert(path.clone(), Spec { spec_type: SPEC_PRIM, fields: prim_fields });
+            specs.insert(
+                path.clone(),
+                Spec {
+                    spec_type: SPEC_PRIM,
+                    fields: prim_fields,
+                },
+            );
             self.walk_tree(tree, prim_data, &path, specs, depth + 1)?;
         }
         if !prim_children.is_empty() {
             if let Some(parent) = specs.get_mut(parent_path) {
-                parent.fields.insert("primChildren", UsdValue::Array(prim_children));
+                parent
+                    .fields
+                    .insert("primChildren", UsdValue::Array(prim_children));
             }
         }
         Ok(())
@@ -264,7 +297,10 @@ impl USDAParser {
                 continue;
             }
             if key == "prepend references" {
-                prim_fields.insert("references", UsdValue::Array(vec![node_value(tree, value, 0)?]));
+                prim_fields.insert(
+                    "references",
+                    UsdValue::Array(vec![node_value(tree, value, 0)?]),
+                );
                 continue;
             }
             if key == "payload" {
@@ -288,16 +324,31 @@ impl USDAParser {
             }
             if let Some(rel_name) = key.strip_prefix("rel ") {
                 let rel_path = format!("{path}.{rel_name}");
-                let target: String = node_str(value)?.chars().filter(|&c| c != '<' && c != '>').collect();
+                let target: String = node_str(value)?
+                    .chars()
+                    .filter(|&c| c != '<' && c != '>')
+                    .collect();
                 let mut fields = OrderedMap::new();
-                fields.insert("targetPaths", UsdValue::Array(vec![UsdValue::String(target)]));
+                fields.insert(
+                    "targetPaths",
+                    UsdValue::Array(vec![UsdValue::String(target)]),
+                );
                 let metadata = obj.meta.and_then(|m| tree.arena[m].map.get(key));
                 if let Some(Node::Obj(m)) = metadata {
                     if let Some(Node::Str(bind)) = tree.arena[*m].map.get("bindMaterialAs") {
-                        fields.insert("bindMaterialAs", UsdValue::String(parse_string(js_trim(bind))));
+                        fields.insert(
+                            "bindMaterialAs",
+                            UsdValue::String(parse_string(js_trim(bind))),
+                        );
                     }
                 }
-                specs.insert(rel_path, Spec { spec_type: SPEC_RELATIONSHIP, fields });
+                specs.insert(
+                    rel_path,
+                    Spec {
+                        spec_type: SPEC_RELATIONSHIP,
+                        fields,
+                    },
+                );
                 continue;
             }
             if key.contains("xformOpOrder") {
@@ -310,7 +361,9 @@ impl USDAParser {
                 prim_fields.insert("xformOpOrder", UsdValue::Array(ops));
                 continue;
             }
-            let Some((value_type, attr_name)) = match_attr(key) else { continue };
+            let Some((value_type, attr_name)) = match_attr(key) else {
+                continue;
+            };
 
             if let Some(base) = attr_name.strip_suffix(".connect") {
                 let Node::Str(raw) = value else { continue };
@@ -325,10 +378,19 @@ impl USDAParser {
                 if !specs.contains_key(&attr_path) {
                     let mut f = OrderedMap::new();
                     f.insert("typeName", UsdValue::String(value_type.to_owned()));
-                    specs.insert(attr_path.clone(), Spec { spec_type: SPEC_ATTRIBUTE, fields: f });
+                    specs.insert(
+                        attr_path.clone(),
+                        Spec {
+                            spec_type: SPEC_ATTRIBUTE,
+                            fields: f,
+                        },
+                    );
                 }
                 if let Some(s) = specs.get_mut(&attr_path) {
-                    s.fields.insert("connectionPaths", UsdValue::Array(vec![UsdValue::String(conn.to_owned())]));
+                    s.fields.insert(
+                        "connectionPaths",
+                        UsdValue::Array(vec![UsdValue::String(conn.to_owned())]),
+                    );
                 }
                 continue;
             }
@@ -350,13 +412,20 @@ impl USDAParser {
                         pairs.push((frame, v));
                     }
                     // Array.prototype.sort is stable; (a,b)=>a.t-b.t.
-                    pairs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                    pairs
+                        .sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
                     let times = pairs.iter().map(|p| UsdValue::Number(p.0)).collect();
                     let values = pairs.into_iter().map(|p| p.1).collect();
                     let mut f = OrderedMap::new();
                     f.insert("timeSamples", UsdValue::TimeSamples { times, values });
                     f.insert("typeName", UsdValue::String(value_type.to_owned()));
-                    specs.insert(attr_path, Spec { spec_type: SPEC_ATTRIBUTE, fields: f });
+                    specs.insert(
+                        attr_path,
+                        Spec {
+                            spec_type: SPEC_ATTRIBUTE,
+                            fields: f,
+                        },
+                    );
                 }
                 Node::Obj(_) => {}
                 Node::Str(raw) => {
@@ -364,12 +433,19 @@ impl USDAParser {
                     let attr_path = format!("{path}.{attr_name}");
                     if let Some(s) = specs.get_mut(&attr_path) {
                         s.fields.insert("default", parsed);
-                        s.fields.insert("typeName", UsdValue::String(value_type.to_owned()));
+                        s.fields
+                            .insert("typeName", UsdValue::String(value_type.to_owned()));
                     } else {
                         let mut f = OrderedMap::new();
                         f.insert("default", parsed);
                         f.insert("typeName", UsdValue::String(value_type.to_owned()));
-                        specs.insert(attr_path, Spec { spec_type: SPEC_ATTRIBUTE, fields: f });
+                        specs.insert(
+                            attr_path,
+                            Spec {
+                                spec_type: SPEC_ATTRIBUTE,
+                                fields: f,
+                            },
+                        );
                     }
                 }
             }
@@ -381,7 +457,9 @@ impl USDAParser {
 fn node_str(n: &Node) -> Result<&str, UsdError> {
     match n {
         Node::Str(s) => Ok(s),
-        Node::Obj(_) => Err(UsdError::Malformed("USDA: string method called on an object value")),
+        Node::Obj(_) => Err(UsdError::Malformed(
+            "USDA: string method called on an object value",
+        )),
     }
 }
 
@@ -408,11 +486,15 @@ fn is_time_key(k: &str) -> bool {
 }
 
 fn leading_ws(s: &str) -> usize {
-    s.char_indices().find(|&(_, c)| !js_is_space(c)).map_or(s.len(), |(i, _)| i)
+    s.char_indices()
+        .find(|&(_, c)| !js_is_space(c))
+        .map_or(s.len(), |(i, _)| i)
 }
 
 fn leading_word(s: &str) -> usize {
-    s.char_indices().find(|&(_, c)| !is_word(c)).map_or(s.len(), |(i, _)| i)
+    s.char_indices()
+        .find(|&(_, c)| !is_word(c))
+        .map_or(s.len(), |(i, _)| i)
 }
 
 /// `"?([^"]+)"?$` anchored at the start of `s`.
@@ -441,7 +523,11 @@ fn match_def(key: &str) -> Option<(String, String)> {
         return None;
     }
     // Backtrack \s+ from greedy (all) down to one whitespace character.
-    let ws_ends: Vec<usize> = rest[..ws1].char_indices().map(|(i, c)| i + c.len_utf8()).rev().collect();
+    let ws_ends: Vec<usize> = rest[..ws1]
+        .char_indices()
+        .map(|(i, c)| i + c.len_utf8())
+        .rev()
+        .collect();
     for end in ws_ends {
         let r = &rest[end..];
         let w = leading_word(r);
@@ -449,7 +535,11 @@ fn match_def(key: &str) -> Option<(String, String)> {
             let after = &r[w..];
             let ws2 = leading_ws(after);
             if ws2 > 0 {
-                let ends2: Vec<usize> = after[..ws2].char_indices().map(|(i, c)| i + c.len_utf8()).rev().collect();
+                let ends2: Vec<usize> = after[..ws2]
+                    .char_indices()
+                    .map(|(i, c)| i + c.len_utf8())
+                    .rev()
+                    .collect();
                 for e2 in ends2 {
                     if let Some(name) = match_quoted_name(&after[e2..]) {
                         return Some((r[..w].to_owned(), name));
@@ -544,19 +634,35 @@ pub fn parse_string(s: &str) -> String {
 
 fn num_list(s: &str) -> Vec<UsdValue> {
     let cleaned: String = s.chars().filter(|&c| c != '(' && c != ')').collect();
-    cleaned.split(',').map(|p| UsdValue::Number(js_parse_float(js_trim(p)))).collect()
+    cleaned
+        .split(',')
+        .map(|p| UsdValue::Number(js_parse_float(js_trim(p))))
+        .collect()
 }
 
 /// `_parseAttributeValue(valueType, rawValue)`; `None` raw is undefined.
 pub fn parse_attribute_value(value_type: &str, raw: Option<&str>) -> UsdValue {
-    let Some(raw) = raw else { return UsdValue::Undefined };
+    let Some(raw) = raw else {
+        return UsdValue::Undefined;
+    };
     if raw == "None" {
         return UsdValue::Undefined;
     }
     let s = js_trim(raw);
 
     if value_type.ends_with("[]") {
-        let mut cleaned: String = s.chars().map(|c| if c == '(' { '[' } else if c == ')' { ']' } else { c }).collect();
+        let mut cleaned: String = s
+            .chars()
+            .map(|c| {
+                if c == '(' {
+                    '['
+                } else if c == ')' {
+                    ']'
+                } else {
+                    c
+                }
+            })
+            .collect();
         if cleaned.ends_with(',') {
             cleaned.pop();
         }
@@ -580,7 +686,11 @@ pub fn parse_attribute_value(value_type: &str, raw: Option<&str>) -> UsdValue {
                         .map(|p| {
                             let t = js_trim(p);
                             let n = js_parse_float(t);
-                            if n.is_nan() { UsdValue::String(t.replace('"', "")) } else { UsdValue::Number(n) }
+                            if n.is_nan() {
+                                UsdValue::String(t.replace('"', ""))
+                            } else {
+                                UsdValue::Number(n)
+                            }
                         })
                         .collect(),
                 )
@@ -639,11 +749,17 @@ pub fn parse_attribute_value(value_type: &str, raw: Option<&str>) -> UsdValue {
 fn infer_skel_element_size(specs: &mut OrderedMap<Spec>) {
     let mut work: Vec<(String, f64)> = Vec::new();
     for (path, spec) in specs.iter() {
-        if spec.spec_type != SPEC_PRIM || spec.fields.get("typeName").and_then(UsdValue::as_str) != Some("Mesh") {
+        if spec.spec_type != SPEC_PRIM
+            || spec.fields.get("typeName").and_then(UsdValue::as_str) != Some("Mesh")
+        {
             continue;
         }
-        let Some(points) = specs.get(&format!("{path}.points")) else { continue };
-        let Some(def) = points.fields.get("default").filter(|v| v.truthy()) else { continue };
+        let Some(points) = specs.get(&format!("{path}.points")) else {
+            continue;
+        };
+        let Some(def) = points.fields.get("default").filter(|v| v.truthy()) else {
+            continue;
+        };
         let num_vertices = def.length().map_or(f64::NAN, |n| n as f64) / 3.0;
         if num_vertices == 0.0 {
             continue;
@@ -652,14 +768,23 @@ fn infer_skel_element_size(specs: &mut OrderedMap<Spec>) {
     }
     for (path, nv) in work {
         for suffix in [".primvars:skel:jointIndices", ".primvars:skel:jointWeights"] {
-            let Some(spec) = specs.get_mut(&format!("{path}{suffix}")) else { continue };
-            if spec.fields.get("elementSize").is_some_and(|v| !v.is_undefined()) {
+            let Some(spec) = specs.get_mut(&format!("{path}{suffix}")) else {
+                continue;
+            };
+            if spec
+                .fields
+                .get("elementSize")
+                .is_some_and(|v| !v.is_undefined())
+            {
                 continue;
             }
-            let Some(def) = spec.fields.get("default").filter(|v| v.truthy()) else { continue };
+            let Some(def) = spec.fields.get("default").filter(|v| v.truthy()) else {
+                continue;
+            };
             let len = def.length().map_or(f64::NAN, |n| n as f64);
             if len > 0.0 && len % nv == 0.0 {
-                spec.fields.insert("elementSize", UsdValue::Number(len / nv));
+                spec.fields
+                    .insert("elementSize", UsdValue::Number(len / nv));
             }
         }
     }

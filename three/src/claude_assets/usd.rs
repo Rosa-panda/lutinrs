@@ -99,8 +99,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use crate::BufferGeometryData;
 use crate::claude_assets::archive::{self, ArchiveError};
+use crate::BufferGeometryData;
 
 mod composer;
 mod usda;
@@ -357,9 +357,20 @@ pub struct UsdCamera {
 #[derive(Clone, Debug, PartialEq)]
 pub enum UsdLightKind {
     Directional,
-    Point { distance: f64, decay: f64 },
-    Spot { distance: f64, angle: f64, penumbra: f64, decay: f64 },
-    RectArea { width: f64, height: f64 },
+    Point {
+        distance: f64,
+        decay: f64,
+    },
+    Spot {
+        distance: f64,
+        angle: f64,
+        penumbra: f64,
+        decay: f64,
+    },
+    RectArea {
+        width: f64,
+        height: f64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -371,6 +382,7 @@ pub struct UsdLight {
 
 /// What an [`UsdNode`] is.
 #[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum UsdNodeKind {
     /// `Group` (composition roots and `<primPath>` wrappers).
     Group,
@@ -452,7 +464,9 @@ pub struct UsdScene {
 }
 
 fn lowercase_extension(filename: &str) -> String {
-    let Some(dot) = filename.rfind('.') else { return String::new() };
+    let Some(dot) = filename.rfind('.') else {
+        return String::new();
+    };
     if filename.rfind('/').is_some_and(|slash| slash > dot) {
         return String::new();
     }
@@ -467,10 +481,16 @@ fn is_crate_file(bytes: &[u8]) -> bool {
 /// object key order, directories included).
 fn zip_entry_names(input: &[u8]) -> Result<Vec<String>, UsdError> {
     let le16 = |at: usize| -> Result<usize, UsdError> {
-        input.get(at..at + 2).map(|s| usize::from(u16::from_le_bytes([s[0], s[1]]))).ok_or(UsdError::Truncated)
+        input
+            .get(at..at + 2)
+            .map(|s| usize::from(u16::from_le_bytes([s[0], s[1]])))
+            .ok_or(UsdError::Truncated)
     };
     let le32 = |at: usize| -> Result<usize, UsdError> {
-        input.get(at..at + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]) as usize).ok_or(UsdError::Truncated)
+        input
+            .get(at..at + 4)
+            .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]) as usize)
+            .ok_or(UsdError::Truncated)
     };
     if input.len() < 22 {
         return Err(UsdError::Truncated);
@@ -490,7 +510,9 @@ fn zip_entry_names(input: &[u8]) -> Result<Vec<String>, UsdError> {
         let nlen = le16(at + 28)?;
         let elen = le16(at + 30)?;
         let clen = le16(at + 32)?;
-        let name = input.get(at + 46..at + 46 + nlen).ok_or(UsdError::Truncated)?;
+        let name = input
+            .get(at + 46..at + 46 + nlen)
+            .ok_or(UsdError::Truncated)?;
         names.push(String::from_utf8_lossy(name).into_owned());
         at += 46 + nlen + elen + clen;
     }
@@ -564,7 +586,9 @@ impl USDLoader {
                 ));
             }
             zip.clear();
-            let base_path = first.rfind('/').map_or(String::new(), |i| first[..i].to_owned());
+            let base_path = first
+                .rfind('/')
+                .map_or(String::new(), |i| first[..i].to_owned());
             let Some(UsdAsset::Layer(root)) = assets.get(&first) else {
                 return Err(UsdError::Malformed("USDZ: failed to parse the root layer"));
             };

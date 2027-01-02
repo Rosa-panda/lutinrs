@@ -80,12 +80,21 @@ pub struct GroundedSkybox {
 
 impl GroundedSkybox {
     /// `new GroundedSkybox( map, height, radius, resolution = 128 )`.
-    pub fn new(map: Option<String>, height: f64, radius: f64, resolution: f64) -> Result<Self, GroundedSkyboxError> {
+    pub fn new(
+        map: Option<String>,
+        height: f64,
+        radius: f64,
+        resolution: f64,
+    ) -> Result<Self, GroundedSkyboxError> {
         if height <= 0.0 || radius <= 0.0 || resolution <= 0.0 {
-            return Err(GroundedSkyboxError::Invalid("height, radius, and resolution must be positive."));
+            return Err(GroundedSkyboxError::Invalid(
+                "height, radius, and resolution must be positive.",
+            ));
         }
         if !height.is_finite() || !radius.is_finite() || !resolution.is_finite() {
-            return Err(GroundedSkyboxError::Invalid("height, radius, and resolution must be finite."));
+            return Err(GroundedSkyboxError::Invalid(
+                "height, radius, and resolution must be finite.",
+            ));
         }
 
         let mut geometry = sphere_geometry(radius, 2.0 * resolution, resolution)?;
@@ -99,7 +108,11 @@ impl GroundedSkybox {
                 if y < 0.0 {
                     // Smooth out the transition from flat floor to sphere:
                     let y1 = -height * 3.0 / 2.0;
-                    let f = if y < y1 { -height / y } else { 1.0 - y * y / (3.0 * y1 * y1) };
+                    let f = if y < y1 {
+                        -height / y
+                    } else {
+                        1.0 - y * y / (3.0 * y1 * y1)
+                    };
                     v[0] = (x * f) as f32;
                     v[1] = (y * f) as f32;
                     v[2] = (z * f) as f32;
@@ -111,13 +124,20 @@ impl GroundedSkybox {
 
         Ok(Self {
             geometry,
-            material: GroundedSkyboxMaterial { map, depth_write: false },
+            material: GroundedSkyboxMaterial {
+                map,
+                depth_write: false,
+            },
             position: [0.0, 0.0, 0.0],
         })
     }
 
     /// `new GroundedSkybox( map, height, radius )` with the default resolution 128.
-    pub fn with_default_resolution(map: Option<String>, height: f64, radius: f64) -> Result<Self, GroundedSkyboxError> {
+    pub fn with_default_resolution(
+        map: Option<String>,
+        height: f64,
+        radius: f64,
+    ) -> Result<Self, GroundedSkyboxError> {
         Self::new(map, height, radius, 128.0)
     }
 }
@@ -125,7 +145,11 @@ impl GroundedSkybox {
 /// Hand-copy of r188 core `SphereGeometry( radius, widthSegments,
 /// heightSegments )` with the default full sweep (`phiStart = 0`,
 /// `phiLength = 2 PI`, `thetaStart = 0`, `thetaLength = PI`).
-fn sphere_geometry(radius: f64, width_segments: f64, height_segments: f64) -> Result<BufferGeometryData, GroundedSkyboxError> {
+fn sphere_geometry(
+    radius: f64,
+    width_segments: f64,
+    height_segments: f64,
+) -> Result<BufferGeometryData, GroundedSkyboxError> {
     let (phi_start, phi_length, theta_start, theta_length) = (0.0f64, PI * 2.0, 0.0f64, PI);
 
     let ws = width_segments.floor().max(3.0);
@@ -164,9 +188,13 @@ fn sphere_geometry(radius: f64, width_segments: f64, height_segments: f64) -> Re
         for ix in 0..=w {
             let u = ix as f64 / ws;
 
-            let x = -radius * (phi_start + u * phi_length).cos() * (theta_start + v * theta_length).sin();
+            let x = -radius
+                * (phi_start + u * phi_length).cos()
+                * (theta_start + v * theta_length).sin();
             let y = radius * (theta_start + v * theta_length).cos();
-            let z = radius * (phi_start + u * phi_length).sin() * (theta_start + v * theta_length).sin();
+            let z = radius
+                * (phi_start + u * phi_length).sin()
+                * (theta_start + v * theta_length).sin();
 
             vertices.extend([x as f32, y as f32, z as f32]);
 

@@ -34,7 +34,9 @@
 //! - `setColor` takes a crate [`Color`] (linear, like three.js `Color`
 //!   internals); the default color is `Color( 0xffffff )` = linear white.
 
-use crate::{AttributeData, AttributeError, BufferAttribute, BufferGeometryData, BufferUsage, Color};
+use crate::{
+    AttributeData, AttributeError, BufferAttribute, BufferGeometryData, BufferUsage, Color,
+};
 use std::f64::consts::PI;
 
 /// `BUFFER_SIZE = 1000000 * 3`.
@@ -77,7 +79,11 @@ impl V3 {
         self.x * v.x + self.y * v.y + self.z * v.z
     }
     fn cross(a: Self, b: Self) -> Self {
-        Self::new(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+        Self::new(
+            a.y * b.z - a.z * b.y,
+            a.z * b.x - a.x * b.z,
+            a.x * b.y - a.y * b.x,
+        )
     }
     fn length(self) -> f64 {
         (self.x * self.x + self.y * self.y + self.z * self.z).sqrt()
@@ -120,17 +126,23 @@ impl V3 {
     }
 }
 
-const IDENTITY4: [f64; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+const IDENTITY4: [f64; 16] = [
+    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+];
 
 /// `Matrix4.makeBasis( xAxis, yAxis, zAxis )`.
 fn make_basis(x: V3, y: V3, z: V3) -> [f64; 16] {
-    [x.x, x.y, x.z, 0.0, y.x, y.y, y.z, 0.0, z.x, z.y, z.z, 0.0, 0.0, 0.0, 0.0, 1.0]
+    [
+        x.x, x.y, x.z, 0.0, y.x, y.y, y.z, 0.0, z.x, z.y, z.z, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ]
 }
 
 /// `Matrix3.getNormalMatrix( m )`: `setFromMatrix4( m ).invert().transpose()`.
 fn get_normal_matrix(me: &[f64; 16]) -> [f64; 9] {
     // setFromMatrix4 (column-major upper-left 3x3)
-    let te = [me[0], me[1], me[2], me[4], me[5], me[6], me[8], me[9], me[10]];
+    let te = [
+        me[0], me[1], me[2], me[4], me[5], me[6], me[8], me[9], me[10],
+    ];
     // invert
     let (n11, n21, n31) = (te[0], te[1], te[2]);
     let (n12, n22, n32) = (te[3], te[4], te[5]);
@@ -156,7 +168,9 @@ fn get_normal_matrix(me: &[f64; 16]) -> [f64; 9] {
         ]
     };
     // transpose
-    [inv[0], inv[3], inv[6], inv[1], inv[4], inv[7], inv[2], inv[5], inv[8]]
+    [
+        inv[0], inv[3], inv[6], inv[1], inv[4], inv[7], inv[2], inv[5], inv[8],
+    ]
 }
 
 /// `getPoints( size )`: 15 points on a circle of radius `0.01 * size`.
@@ -180,7 +194,9 @@ struct Buffers<'a> {
     colors: &'a mut BufferAttribute<f32>,
 }
 fn store(attribute: &mut BufferAttribute<f32>, vertex: usize, v: [f64; 3]) {
-    let Some(offset) = vertex.checked_mul(3) else { return };
+    let Some(offset) = vertex.checked_mul(3) else {
+        return;
+    };
     let array = attribute.array_mut();
     for (k, value) in v.into_iter().enumerate() {
         if let Some(slot) = offset.checked_add(k).and_then(|i| array.get_mut(i)) {
@@ -200,7 +216,11 @@ impl Buffers<'_> {
     }
 }
 
-fn clamped_range(attribute: &mut BufferAttribute<f32>, start: usize, count: usize) -> Result<(), AttributeError> {
+fn clamped_range(
+    attribute: &mut BufferAttribute<f32>,
+    start: usize,
+    count: usize,
+) -> Result<(), AttributeError> {
     let len = attribute.array().len();
     let start = start.min(len);
     let count = count.min(len - start);
@@ -252,7 +272,9 @@ impl TubePainter {
         let mut geometry = BufferGeometryData::new();
         for name in ["position", "normal", "color"] {
             // BUFFER_SIZE is a multiple of 3 and below the crate scalar limit.
-            if let Ok(mut attribute) = BufferAttribute::new(vec![0f32; TUBE_PAINTER_BUFFER_SIZE], 3, false) {
+            if let Ok(mut attribute) =
+                BufferAttribute::new(vec![0f32; TUBE_PAINTER_BUFFER_SIZE], 3, false)
+            {
                 attribute.set_usage(BufferUsage::Dynamic);
                 let _ = geometry.set_attribute(name, attribute);
             }
@@ -261,7 +283,9 @@ impl TubePainter {
         Self {
             mesh: TubePainterMesh {
                 geometry,
-                material: TubePainterMaterial { vertex_colors: true },
+                material: TubePainterMaterial {
+                    vertex_colors: true,
+                },
                 frustum_culled: false,
             },
             vector: V3::default(),
@@ -317,7 +341,11 @@ impl TubePainter {
                 }
             }
         }
-        Some(Buffers { positions: p?, normals: n?, colors: c? })
+        Some(Buffers {
+            positions: p?,
+            normals: n?,
+            colors: c?,
+        })
     }
 
     /// `addCap( position, matrix, isEndCap, capSize )`.
@@ -333,7 +361,9 @@ impl TubePainter {
 
         let normal_matrix = get_normal_matrix(&matrix);
 
-        let Some(mut b) = Self::buffers(&mut self.mesh.geometry) else { return };
+        let Some(mut b) = Self::buffers(&mut self.mesh.geometry) else {
+            return;
+        };
 
         for lat in 0..lat_segments {
             let phi1 = (lat as f64 / lat_segments as f64) * PI * 0.5;
@@ -435,8 +465,15 @@ impl TubePainter {
     }
 
     /// `updateEndCap( position, matrix, capSize )`.
-    fn update_end_cap(&mut self, position: V3, matrix: [f64; 16], cap_size: f64) -> Result<(), AttributeError> {
-        let Some(end_cap_start_index) = self.end_cap_start_index else { return Ok(()) };
+    fn update_end_cap(
+        &mut self,
+        position: V3,
+        matrix: [f64; 16],
+        cap_size: f64,
+    ) -> Result<(), AttributeError> {
+        let Some(end_cap_start_index) = self.end_cap_start_index else {
+            return Ok(());
+        };
         let end_cap_vertex_count = self.end_cap_vertex_count;
         let color1 = self.color1;
 
@@ -449,7 +486,9 @@ impl TubePainter {
 
         let mut count = end_cap_start_index;
 
-        let Some(mut b) = Self::buffers(&mut self.mesh.geometry) else { return Ok(()) };
+        let Some(mut b) = Self::buffers(&mut self.mesh.geometry) else {
+            return Ok(());
+        };
 
         for lat in 0..lat_segments {
             let phi1 = (lat as f64 / lat_segments as f64) * PI * 0.5;
@@ -537,7 +576,15 @@ impl TubePainter {
     }
 
     /// `stroke( position1, position2, matrix1, matrix2, size1, size2 )`.
-    fn stroke(&mut self, position1: V3, position2: V3, matrix1: [f64; 16], matrix2: [f64; 16], size1: f64, size2: f64) {
+    fn stroke(
+        &mut self,
+        position1: V3,
+        position2: V3,
+        matrix1: [f64; 16],
+        matrix2: [f64; 16],
+        size1: f64,
+        size2: f64,
+    ) {
         if position1.distance_to_squared(position2) == 0.0 {
             return;
         }
@@ -551,7 +598,9 @@ impl TubePainter {
         let normal_matrix1 = get_normal_matrix(&matrix1);
         let normal_matrix2 = get_normal_matrix(&matrix2);
 
-        let Some(mut b) = Self::buffers(&mut self.mesh.geometry) else { return };
+        let Some(mut b) = Self::buffers(&mut self.mesh.geometry) else {
+            return;
+        };
 
         let il = points2.len();
         for i in 0..il {
@@ -633,7 +682,10 @@ impl TubePainter {
         if !self.is_first_segment {
             let smooth_factor = 0.3;
 
-            self.normal = self.normal.lerp(self.last_normal, smooth_factor).normalize();
+            self.normal = self
+                .normal
+                .lerp(self.last_normal, smooth_factor)
+                .normalize();
             self.side = V3::cross(direction, self.normal).normalize();
             self.normal = V3::cross(self.side, direction).normalize();
         }
@@ -688,7 +740,14 @@ impl TubePainter {
             self.end_cap_vertex_count = self.draw_count() - start;
         }
 
-        self.stroke(self.point1, self.point2, self.matrix1, self.matrix2, self.size1, self.size2);
+        self.stroke(
+            self.point1,
+            self.point2,
+            self.matrix1,
+            self.matrix2,
+            self.size1,
+            self.size2,
+        );
 
         self.update_end_cap(self.point1, self.matrix1, self.size1)?;
 
@@ -722,9 +781,14 @@ impl TubePainter {
             return Ok(());
         }
 
-        let Some(b) = Self::buffers(&mut self.mesh.geometry) else { return Ok(()) };
+        let Some(b) = Self::buffers(&mut self.mesh.geometry) else {
+            return Ok(());
+        };
         // `drawRange.count` never decreases, so `end >= start` as in JS.
-        let (s, n) = (start.saturating_mul(3), end.saturating_sub(start).saturating_mul(3));
+        let (s, n) = (
+            start.saturating_mul(3),
+            end.saturating_sub(start).saturating_mul(3),
+        );
 
         clamped_range(b.positions, s, n)?;
         b.positions.mark_needs_update()?;

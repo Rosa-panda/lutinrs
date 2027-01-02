@@ -496,7 +496,10 @@ fn round_up_digits(d: &str) -> (String, bool) {
 fn precision_digits(x: f64, p: usize) -> (String, i64) {
     let split = |s: &str| -> (String, i64) {
         let (m, e) = s.split_once('e').unwrap_or((s, "0"));
-        (m.chars().filter(|c| *c != '.').collect(), e.parse().unwrap_or(0))
+        (
+            m.chars().filter(|c| *c != '.').collect(),
+            e.parse().unwrap_or(0),
+        )
     };
     let (mut digits, mut exp) = split(&format!("{:.*e}", p - 1, x));
     let (probe, _) = split(&format!("{:.*e}", p + 2, x));
@@ -625,7 +628,8 @@ impl UsdNode {
         }
     }
     fn add_metadata(&mut self, key: &str, value: impl Into<String>) {
-        self.metadata.push((key.into(), MetaValue::Text(value.into())));
+        self.metadata
+            .push((key.into(), MetaValue::Text(value.into())));
     }
     fn add_metadata_lines(&mut self, key: &str, lines: Vec<String>) {
         self.metadata.push((key.into(), MetaValue::Lines(lines)));
@@ -634,8 +638,10 @@ impl UsdNode {
         self.properties.push((property.into(), Vec::new()));
     }
     fn add_property_meta(&mut self, property: impl Into<String>, metadata: &[&str]) {
-        self.properties
-            .push((property.into(), metadata.iter().map(|s| s.to_string()).collect()));
+        self.properties.push((
+            property.into(),
+            metadata.iter().map(|s| s.to_string()).collect(),
+        ));
     }
     fn add_child(&mut self, child: UsdNode) {
         self.children.push(child);
@@ -703,7 +709,10 @@ impl UsdNode {
         } else {
             format!("{} ", self.ty)
         };
-        format!("{pad}def {ty}\"{}\"{meta}\n{pad}{{\n{body}\n{pad}}}", self.name)
+        format!(
+            "{pad}def {ty}\"{}\"{meta}\n{pad}{{\n{body}\n{pad}}}",
+            self.name
+        )
     }
 }
 
@@ -849,7 +858,11 @@ fn any_animation(node: &UsdzNode, depth: usize) -> Result<bool, UsdzError> {
     if depth > MAX_DEPTH {
         return Err(UsdzError::Limit);
     }
-    if node.animation.as_ref().is_some_and(UsdzNodeAnimation::has_tracks) {
+    if node
+        .animation
+        .as_ref()
+        .is_some_and(UsdzNodeAnimation::has_tracks)
+    {
         return Ok(true);
     }
     for c in &node.children {
@@ -905,7 +918,9 @@ fn track_value(values: &[f32], i: usize) -> Result<f64, UsdzError> {
     values
         .get(i)
         .map(|v| f64::from(*v))
-        .ok_or(UsdzError::Malformed("keyframe track values shorter than times"))
+        .ok_or(UsdzError::Malformed(
+            "keyframe track values shorter than times",
+        ))
 }
 
 fn build_vector3_time_samples(
@@ -1048,7 +1063,12 @@ fn add_transform_properties(
     let q = object.quaternion;
 
     if let Some(track) = anim.and_then(|a| a.position.as_ref()) {
-        node.add_property(build_vector3_time_samples("xformOp:translate", "float3", track, fps)?);
+        node.add_property(build_vector3_time_samples(
+            "xformOp:translate",
+            "float3",
+            track,
+            fps,
+        )?);
     } else {
         node.add_property(format!(
             "float3 xformOp:translate = {}",
@@ -1076,9 +1096,17 @@ fn add_transform_properties(
     }
 
     if let Some(track) = anim.and_then(|a| a.scale.as_ref()) {
-        node.add_property(build_vector3_time_samples("xformOp:scale", "float3", track, fps)?);
+        node.add_property(build_vector3_time_samples(
+            "xformOp:scale",
+            "float3",
+            track,
+            fps,
+        )?);
     } else {
-        node.add_property(format!("float3 xformOp:scale = {}", vec3_precision(object.scale)));
+        node.add_property(format!(
+            "float3 xformOp:scale = {}",
+            vec3_precision(object.scale)
+        ));
     }
 
     if has_pivot {
@@ -1091,7 +1119,11 @@ fn add_transform_properties(
     Ok(())
 }
 
-fn build_xform(ctx: &mut Ctx<'_>, object: &UsdzNode, is_camera: bool) -> Result<UsdNode, UsdzError> {
+fn build_xform(
+    ctx: &mut Ctx<'_>,
+    object: &UsdzNode,
+    is_camera: bool,
+) -> Result<UsdNode, UsdzError> {
     let name = get_name(&object.name, object.id, is_camera, &mut ctx.used_names);
     // (negative determinant only triggers a console warning in JS)
     let mut node = UsdNode::new(name, if is_camera { "Camera" } else { "Xform" });
@@ -1122,7 +1154,11 @@ fn build_mesh(
             material.id
         ));
     } else {
-        node.add_child(build_mesh_node(&mesh.geometry, flat_shading, Some(materials))?);
+        node.add_child(build_mesh_node(
+            &mesh.geometry,
+            flat_shading,
+            Some(materials),
+        )?);
     }
     Ok(node)
 }
@@ -1142,7 +1178,10 @@ fn build_matrix(e: &[f32; 16]) -> String {
 
 // Mesh
 
-fn build_mesh_object(geometry: &BufferGeometryData, flat_shading: bool) -> Result<UsdNode, UsdzError> {
+fn build_mesh_object(
+    geometry: &BufferGeometryData,
+    flat_shading: bool,
+) -> Result<UsdNode, UsdzError> {
     let mut node = UsdNode::new("Geometry", "");
     node.add_child(build_mesh_node(geometry, flat_shading, None)?);
     Ok(node)
@@ -1300,7 +1339,10 @@ fn raw_component(attribute: &AttributeData, i: usize, k: usize) -> Result<f64, U
         .map_err(|_| UsdzError::Malformed("attribute component read past the end"))
 }
 
-fn build_vector3_array(attribute: Option<&AttributeData>, count: usize) -> Result<String, UsdzError> {
+fn build_vector3_array(
+    attribute: Option<&AttributeData>,
+    count: usize,
+) -> Result<String, UsdzError> {
     let mut out = String::new();
     let Some(attribute) = attribute else {
         // 'USDZExporter: Normals missing.'
@@ -1340,7 +1382,12 @@ fn build_vector2_array(attribute: &AttributeData) -> Result<String, UsdzError> {
         if i > 0 {
             out.push_str(", ");
         }
-        let _ = write!(out, "({}, {})", to_precision(x, PRECISION), js_f64(1.0 - y_num));
+        let _ = write!(
+            out,
+            "({}, {})",
+            to_precision(x, PRECISION),
+            js_f64(1.0 - y_num)
+        );
     }
     Ok(out)
 }
@@ -1457,7 +1504,10 @@ fn build_texture_nodes<'a>(
         to_fixed(rotation * (180.0 / std::f64::consts::PI), PRECISION)
     ));
     transform2d.add_property(format!("float2 inputs:scale = {}", build_vector2(repeat)));
-    transform2d.add_property(format!("float2 inputs:translation = {}", build_vector2(offset)));
+    transform2d.add_property(format!(
+        "float2 inputs:translation = {}",
+        build_vector2(offset)
+    ));
     transform2d.add_property("float2 outputs:result");
 
     let mut texture_node = UsdNode::new(format!("Texture_{}_{map_type}", texture.id), "Shader");
@@ -1471,8 +1521,15 @@ fn build_texture_nodes<'a>(
     ));
 
     if let Some(color) = color {
-        let alpha = if map_type == "diffuse" { material.opacity } else { 1.0 };
-        texture_node.add_property(format!("float4 inputs:scale = {}", build_color4(color, alpha)));
+        let alpha = if map_type == "diffuse" {
+            material.opacity
+        } else {
+            1.0
+        };
+        texture_node.add_property(format!(
+            "float4 inputs:scale = {}",
+            build_color4(color, alpha)
+        ));
     }
 
     if map_type == "normal" {
@@ -1494,8 +1551,14 @@ fn build_texture_nodes<'a>(
         "token inputs:sourceColorSpace = \"{}\"",
         if texture.srgb { "sRGB" } else { "raw" }
     ));
-    texture_node.add_property(format!("token inputs:wrapS = \"{}\"", wrapping(texture.wrap_s)));
-    texture_node.add_property(format!("token inputs:wrapT = \"{}\"", wrapping(texture.wrap_t)));
+    texture_node.add_property(format!(
+        "token inputs:wrapS = \"{}\"",
+        wrapping(texture.wrap_s)
+    ));
+    texture_node.add_property(format!(
+        "token inputs:wrapT = \"{}\"",
+        wrapping(texture.wrap_t)
+    ));
     texture_node.add_property("float outputs:r");
     texture_node.add_property("float outputs:g");
     texture_node.add_property("float outputs:b");
@@ -1517,11 +1580,18 @@ fn build_material<'a>(
     let mid = material.id;
     let mut material_node = UsdNode::new(format!("Material_{mid}"), "Material");
     let add_nodes = |material_node: &mut UsdNode,
-                         textures: &mut TextureSet<'a>,
-                         texture: &'a UsdzTexture,
-                         map_type: &str,
-                         color: Option<[f64; 3]>| {
-        for n in build_texture_nodes(material, textures, quick_look_compatible, texture, map_type, color) {
+                     textures: &mut TextureSet<'a>,
+                     texture: &'a UsdzTexture,
+                     map_type: &str,
+                     color: Option<[f64; 3]>| {
+        for n in build_texture_nodes(
+            material,
+            textures,
+            quick_look_compatible,
+            texture,
+            map_type,
+            color,
+        ) {
             material_node.add_child(n);
         }
     };
@@ -1549,7 +1619,13 @@ fn build_material<'a>(
                 js_f64(material.alpha_test)
             ));
         }
-        add_nodes(&mut material_node, textures, map, "diffuse", Some(material.color));
+        add_nodes(
+            &mut material_node,
+            textures,
+            map,
+            "diffuse",
+            Some(material.color),
+        );
     } else {
         surface.add_property(format!(
             "color3f inputs:diffuseColor = {}",
@@ -1569,7 +1645,13 @@ fn build_material<'a>(
                 "color3f inputs:emissiveColor.connect = </Materials/Material_{mid}/Texture_{}_emissive.outputs:rgb>",
                 map.id
             ));
-            add_nodes(&mut material_node, textures, map, "emissive", Some(emissive_color));
+            add_nodes(
+                &mut material_node,
+                textures,
+                map,
+                "emissive",
+                Some(emissive_color),
+            );
         } else if hex_nonzero(emissive) {
             surface.add_property(format!(
                 "color3f inputs:emissiveColor = {}",
@@ -1592,7 +1674,13 @@ fn build_material<'a>(
             map.id
         ));
         let i = material.ao_map_intensity.unwrap_or(1.0);
-        add_nodes(&mut material_node, textures, map, "occlusion", Some([i, i, i]));
+        add_nodes(
+            &mut material_node,
+            textures,
+            map,
+            "occlusion",
+            Some([i, i, i]),
+        );
     }
 
     if let Some(map) = &material.roughness_map {
@@ -1632,7 +1720,10 @@ fn build_material<'a>(
         surface.add_property("float inputs:opacityThreshold = 0.0001");
         add_nodes(&mut material_node, textures, map, "opacity", None);
     } else {
-        surface.add_property(format!("float inputs:opacity = {}", js_f64(material.opacity)));
+        surface.add_property(format!(
+            "float inputs:opacity = {}",
+            js_f64(material.opacity)
+        ));
     }
 
     if let Some(physical) = &material.physical {
@@ -1642,7 +1733,13 @@ fn build_material<'a>(
                 map.id
             ));
             let c = physical.clearcoat;
-            add_nodes(&mut material_node, textures, map, "clearcoat", Some([c, c, c]));
+            add_nodes(
+                &mut material_node,
+                textures,
+                map,
+                "clearcoat",
+                Some([c, c, c]),
+            );
         } else {
             surface.add_property(format!(
                 "float inputs:clearcoat = {}",
@@ -1699,7 +1796,11 @@ fn js_max(a: f64, b: f64) -> f64 {
     }
 }
 
-fn build_camera(ctx: &mut Ctx<'_>, object: &UsdzNode, camera: &UsdzCamera) -> Result<UsdNode, UsdzError> {
+fn build_camera(
+    ctx: &mut Ctx<'_>,
+    object: &UsdzNode,
+    camera: &UsdzCamera,
+) -> Result<UsdNode, UsdzError> {
     let mut node = build_xform(ctx, object, true)?;
     let p = |v: f64| to_precision(v, PRECISION);
     match *camera {

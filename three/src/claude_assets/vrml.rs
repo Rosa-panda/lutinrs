@@ -128,7 +128,10 @@ pub enum VrmlError {
     /// `THREE.VRMLLexer: Lexing errors detected.` at a byte offset.
     Lex { offset: usize },
     /// `THREE.VRMLLoader: Parsing errors detected.` at a byte offset.
-    Parse { offset: usize, message: &'static str },
+    Parse {
+        offset: usize,
+        message: &'static str,
+    },
     /// Content the JS would fail on at build time.
     Malformed(&'static str),
     /// Unsupported feature.
@@ -144,7 +147,9 @@ impl fmt::Display for VrmlError {
         match self {
             VrmlError::UnsupportedVersion => write!(f, "VRML: version of VRML asset not supported"),
             VrmlError::Lex { offset } => write!(f, "VRML: lexing error at byte {offset}"),
-            VrmlError::Parse { offset, message } => write!(f, "VRML: parsing error at byte {offset}: {message}"),
+            VrmlError::Parse { offset, message } => {
+                write!(f, "VRML: parsing error at byte {offset}: {message}")
+            }
             VrmlError::Malformed(m) => write!(f, "VRML: malformed content: {m}"),
             VrmlError::Unsupported(m) => write!(f, "VRML: unsupported: {m}"),
             VrmlError::Limit => write!(f, "VRML: size limit exceeded"),
@@ -323,7 +328,11 @@ pub enum VrmlTextureSource {
     /// `path + url` the JS ImageLoader would request.
     Image { url: String, resolved_url: String },
     /// `new DataTexture( data, width, height )` (PixelTexture), RGBA8.
-    Data { width: f64, height: f64, data: Vec<u8> },
+    Data {
+        width: f64,
+        height: f64,
+        data: Vec<u8>,
+    },
 }
 
 /// Mirrors the r188 `Texture` / `DataTexture` fields the loader sets.
@@ -398,7 +407,15 @@ pub struct VrmlSphereParams {
 impl VrmlSphereParams {
     /// Builds the indexed geometry with a port of r188 `SphereGeometry`.
     pub fn to_buffer_geometry(&self) -> Result<BufferGeometryData, VrmlError> {
-        let b = geom::sphere_buffers(self.radius, self.width_segments, self.height_segments, self.phi_start, self.phi_length, self.theta_start, self.theta_length)?;
+        let b = geom::sphere_buffers(
+            self.radius,
+            self.width_segments,
+            self.height_segments,
+            self.phi_start,
+            self.phi_length,
+            self.theta_start,
+            self.theta_length,
+        )?;
         builder::sphere_data(b, None)
     }
 }
@@ -416,7 +433,11 @@ pub enum VrmlPrimitiveType {
 pub enum VrmlGeometryKind {
     /// A `BufferGeometry` (non-indexed except for Background spheres).
     /// `solid` mirrors `geometry._solid` (`None` when `undefined`).
-    Buffer { data: BufferGeometryData, primitive: Option<VrmlPrimitiveType>, solid: Option<bool> },
+    Buffer {
+        data: BufferGeometryData,
+        primitive: Option<VrmlPrimitiveType>,
+        solid: Option<bool>,
+    },
     Box(VrmlBoxParams),
     Cone(VrmlConeParams),
     Cylinder(VrmlCylinderParams),
@@ -485,9 +506,18 @@ pub enum VrmlObjectKind {
     Group,
     /// Plain `Object3D` (Shape without geometry, `visible = false`).
     Object3D,
-    Mesh { geometry: Arc<VrmlGeometry>, material: VrmlMaterial },
-    Points { geometry: Arc<VrmlGeometry>, material: VrmlMaterial },
-    LineSegments { geometry: Arc<VrmlGeometry>, material: VrmlMaterial },
+    Mesh {
+        geometry: Arc<VrmlGeometry>,
+        material: VrmlMaterial,
+    },
+    Points {
+        geometry: Arc<VrmlGeometry>,
+        material: VrmlMaterial,
+    },
+    LineSegments {
+        geometry: Arc<VrmlGeometry>,
+        material: VrmlMaterial,
+    },
     Camera(VrmlCamera),
 }
 
@@ -507,7 +537,16 @@ pub struct VrmlObject {
 
 impl VrmlObject {
     fn new(kind: VrmlObjectKind) -> Self {
-        Self { name: String::new(), kind, position: [0.0; 3], quaternion: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3], visible: true, render_order: 0.0, children: Vec::new() }
+        Self {
+            name: String::new(),
+            kind,
+            position: [0.0; 3],
+            quaternion: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0; 3],
+            visible: true,
+            render_order: 0.0,
+            children: Vec::new(),
+        }
     }
 }
 
@@ -615,9 +654,21 @@ impl VRMLLoader {
     /// texture URLs when no resource path is set.
     pub fn parse(&self, text: &str, path: &str) -> Result<VrmlScene, VrmlError> {
         let tree = self.parse_tree(text)?;
-        let base = if self.resource_path.is_empty() { path } else { self.resource_path.as_str() };
-        let (children, world_info, unsupported_nodes, warnings) = builder::build_scene(&tree, base)?;
+        let base = if self.resource_path.is_empty() {
+            path
+        } else {
+            self.resource_path.as_str()
+        };
+        let (children, world_info, unsupported_nodes, warnings) =
+            builder::build_scene(&tree, base)?;
         let aux_records = builder::aux_records(&tree);
-        Ok(VrmlScene { children, world_info, tree, aux_records, unsupported_nodes, warnings })
+        Ok(VrmlScene {
+            children,
+            world_info,
+            tree,
+            aux_records,
+            unsupported_nodes,
+            warnings,
+        })
     }
 }

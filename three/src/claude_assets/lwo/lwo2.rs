@@ -5,12 +5,13 @@ use super::LwoError;
 
 /// Chunks that LWO2Parser skips entirely (`reader.skip( length )`).
 const SKIPPED: &[&str] = &[
-    "ICON", "VMPA", "BBOX", "NORM", "PRE ", "POST", "KEY ", "SPAN", "TIME", "CLRS", "CLRA", "FILT", "DITH", "CONT",
-    "BRIT", "SATR", "HUE ", "GAMM", "NEGA", "IFLT", "PFLT", "PROJ", "AXIS", "AAST", "PIXB", "AUVO", "STCK", "PROC",
-    "VALU", "FUNC", "PNAM", "INAM", "GRST", "GREN", "GRPT", "FKEY", "IKEY", "CSYS", "OPAQ", "CMAP", "NLOC", "NZOM",
-    "NVER", "NSRV", "NVSK", "NCRD", "WRPW", "WRPH", "NMOD", "NSEL", "NPRW", "NPLA", "NODS", "VERS", "ENUM", "TAG ",
-    "OPAC", "CGMD", "CGTY", "CGST", "CGEN", "CGTS", "CGTE", "OSMP", "OMDE", "OUTR", "FLAG", "TRNL", "GLOW", "GVAL",
-    "SHRP", "RFOP", "RSAN", "TROP", "RBLR", "TBLR", "CLRH", "CLRF", "ADTR", "LINE", "ALPH", "VCOL", "ENAB",
+    "ICON", "VMPA", "BBOX", "NORM", "PRE ", "POST", "KEY ", "SPAN", "TIME", "CLRS", "CLRA", "FILT",
+    "DITH", "CONT", "BRIT", "SATR", "HUE ", "GAMM", "NEGA", "IFLT", "PFLT", "PROJ", "AXIS", "AAST",
+    "PIXB", "AUVO", "STCK", "PROC", "VALU", "FUNC", "PNAM", "INAM", "GRST", "GREN", "GRPT", "FKEY",
+    "IKEY", "CSYS", "OPAQ", "CMAP", "NLOC", "NZOM", "NVER", "NSRV", "NVSK", "NCRD", "WRPW", "WRPH",
+    "NMOD", "NSEL", "NPRW", "NPLA", "NODS", "VERS", "ENUM", "TAG ", "OPAC", "CGMD", "CGTY", "CGST",
+    "CGEN", "CGTS", "CGTE", "OSMP", "OMDE", "OUTR", "FLAG", "TRNL", "GLOW", "GVAL", "SHRP", "RFOP",
+    "RSAN", "TROP", "RBLR", "TBLR", "CLRH", "CLRF", "ADTR", "LINE", "ALPH", "VCOL", "ENAB",
 ];
 
 /// `LWO2Parser.parseBlock`.
@@ -39,7 +40,9 @@ pub(super) fn parse_block(iff: &mut IffParser<'_>) -> Result<(), LwoError> {
             "TMAP" => iff.reader.skip(length),
             "BLOK" => {}
             _ => {
-                if !iff.parse_common_chunk(id, length)? { iff.parse_unknown_chunk(id, length)?; }
+                if !iff.parse_common_chunk(id, length)? {
+                    iff.parse_unknown_chunk(id, length)?;
+                }
             }
         }
     }

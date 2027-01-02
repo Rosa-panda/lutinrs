@@ -70,7 +70,10 @@
 //!   call, and a recursion depth of 1024 cut levels (only reachable with an
 //!   RNG that returns values of 1 or more); exceeding them returns
 //!   [`ConvexObjectBreakerError::Limit`].
-use crate::{AttributeError, BufferAttribute, BufferGeometryData, ConvexError, ConvexGeometry, Matrix4, Plane, Quaternion, Vector3};
+use crate::{
+    AttributeError, BufferAttribute, BufferGeometryData, ConvexError, ConvexGeometry, Matrix4,
+    Plane, Quaternion, Vector3,
+};
 use std::collections::HashSet;
 use std::fmt;
 
@@ -193,7 +196,11 @@ fn dot(a: V, b: V) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 fn cross(a: V, b: V) -> V {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 /// `Vector3.normalize`: `divideScalar(length() || 1)`.
 fn normalize(a: V) -> V {
@@ -218,7 +225,11 @@ fn apply_axis_angle(p: V, axis: V, angle: f64) -> V {
     let tx = 2.0 * (qy * vz - qz * vy);
     let ty = 2.0 * (qz * vx - qx * vz);
     let tz = 2.0 * (qx * vy - qy * vx);
-    [vx + qw * tx + qy * tz - qz * ty, vy + qw * ty + qz * tx - qx * tz, vz + qw * tz + qx * ty - qy * tx]
+    [
+        vx + qw * tx + qy * tz - qz * ty,
+        vy + qw * ty + qz * tx - qx * tz,
+        vz + qw * tz + qx * ty - qy * tx,
+    ]
 }
 /// `Matrix4.compose(position, quaternion, scale)`.
 fn compose(p: Vector3, q: Quaternion, s: Vector3) -> [f64; 16] {
@@ -258,7 +269,10 @@ struct Plane64 {
 }
 impl Plane64 {
     fn from(p: Plane) -> Self {
-        Self { normal: v(p.normal), constant: p.constant as f64 }
+        Self {
+            normal: v(p.normal),
+            constant: p.constant as f64,
+        }
     }
     fn to_plane(self) -> Plane {
         Plane::new(to_v3(self.normal), self.constant as f32)
@@ -266,7 +280,10 @@ impl Plane64 {
     /// `Plane.setFromCoplanarPoints(a, b, c)`.
     fn from_coplanar_points(a: V, b: V, c: V) -> Self {
         let normal = normalize(cross(sub(c, b), sub(a, b)));
-        Self { normal, constant: -dot(a, normal) }
+        Self {
+            normal,
+            constant: -dot(a, normal),
+        }
     }
     fn distance_to_point(self, p: V) -> f64 {
         dot(self.normal, p) + self.constant
@@ -295,11 +312,19 @@ impl Plane64 {
 
 fn free_vector(v: V, e: &[f64; 16]) -> V {
     let [x, y, z] = v;
-    [e[0] * x + e[4] * y + e[8] * z, e[1] * x + e[5] * y + e[9] * z, e[2] * x + e[6] * y + e[10] * z]
+    [
+        e[0] * x + e[4] * y + e[8] * z,
+        e[1] * x + e[5] * y + e[9] * z,
+        e[2] * x + e[6] * y + e[10] * z,
+    ]
 }
 fn free_vector_inverse(v: V, e: &[f64; 16]) -> V {
     let [x, y, z] = v;
-    [e[0] * x + e[1] * y + e[2] * z, e[4] * x + e[5] * y + e[6] * z, e[8] * x + e[9] * y + e[10] * z]
+    [
+        e[0] * x + e[1] * y + e[2] * z,
+        e[4] * x + e[5] * y + e[6] * z,
+        e[8] * x + e[9] * y + e[10] * z,
+    ]
 }
 fn tied_vector_inverse(v: V, e: &[f64; 16]) -> V {
     let [x, y, z] = v;
@@ -312,11 +337,17 @@ fn tied_vector_inverse(v: V, e: &[f64; 16]) -> V {
 fn plane_to_local(plane: Plane64, e: &[f64; 16]) -> Plane64 {
     let reference = tied_vector_inverse(plane.coplanar_point(), e);
     let normal = free_vector_inverse(plane.normal, e);
-    Plane64 { normal, constant: -dot(reference, normal) }
+    Plane64 {
+        normal,
+        constant: -dot(reference, normal),
+    }
 }
 
 fn flat(a: &crate::AttributeData) -> Result<Vec<f64>, AttributeError> {
-    let n = a.count().checked_mul(a.item_size()).ok_or(AttributeError::Limit)?;
+    let n = a
+        .count()
+        .checked_mul(a.item_size())
+        .ok_or(AttributeError::Limit)?;
     let mut out = Vec::with_capacity(n);
     for i in 0..a.count() {
         for c in 0..a.item_size() {
@@ -346,8 +377,14 @@ fn convex_geometry(points: &[V]) -> Result<Option<BufferGeometryData>, ConvexObj
     let mut normals = Vec::with_capacity(g.indices.len() * 3);
     for &i in &g.indices {
         let i = i as usize;
-        let p = g.positions.get(i).ok_or(ConvexObjectBreakerError::Internal("hull index"))?;
-        let n = g.normals.get(i).ok_or(ConvexObjectBreakerError::Internal("hull normal"))?;
+        let p = g
+            .positions
+            .get(i)
+            .ok_or(ConvexObjectBreakerError::Internal("hull index"))?;
+        let n = g
+            .normals
+            .get(i)
+            .ok_or(ConvexObjectBreakerError::Internal("hull normal"))?;
         positions.extend(p.to_array());
         normals.extend(n.to_array());
     }
@@ -364,12 +401,22 @@ impl ConvexObjectBreaker {
     }
     /// `new ConvexObjectBreaker(minSizeForBreak, smallDelta)`.
     pub fn with_params(min_size_for_break: f64, small_delta: f64) -> Self {
-        Self { min_size_for_break, small_delta }
+        Self {
+            min_size_for_break,
+            small_delta,
+        }
     }
 
     /// `prepareBreakableObject(object, mass, velocity, angularVelocity, breakable)`.
     #[doc(alias = "prepareBreakableObject")]
-    pub fn prepare_breakable_object(&self, object: &mut BreakableObject, mass: f64, velocity: Vector3, angular_velocity: Vector3, breakable: bool) {
+    pub fn prepare_breakable_object(
+        &self,
+        object: &mut BreakableObject,
+        mass: f64,
+        velocity: Vector3,
+        angular_velocity: Vector3,
+        breakable: bool,
+    ) {
         object.mass = mass;
         object.velocity = velocity;
         object.angular_velocity = angular_velocity;
@@ -412,18 +459,32 @@ impl ConvexObjectBreaker {
     /// `cutByPlane(object, plane, output)`: returns the number of pieces and
     /// writes them to `output.object1` / `output.object2`.
     #[doc(alias = "cutByPlane")]
-    pub fn cut_by_plane(&self, object: &BreakableObject, plane: Plane, output: &mut CutByPlaneOutput) -> Result<usize, ConvexObjectBreakerError> {
+    pub fn cut_by_plane(
+        &self,
+        object: &BreakableObject,
+        plane: Plane,
+        output: &mut CutByPlaneOutput,
+    ) -> Result<usize, ConvexObjectBreakerError> {
         self.cut_by_plane64(object, Plane64::from(plane), output)
     }
 
-    fn cut_by_plane64(&self, object: &BreakableObject, plane: Plane64, output: &mut CutByPlaneOutput) -> Result<usize, ConvexObjectBreakerError> {
+    fn cut_by_plane64(
+        &self,
+        object: &BreakableObject,
+        plane: Plane64,
+        output: &mut CutByPlaneOutput,
+    ) -> Result<usize, ConvexObjectBreakerError> {
         let geometry = &object.geometry;
         geometry.validate()?;
-        let position = geometry.get_attribute("position").ok_or(ConvexObjectBreakerError::Malformed("missing position"))?;
+        let position = geometry
+            .get_attribute("position")
+            .ok_or(ConvexObjectBreakerError::Malformed("missing position"))?;
         if position.item_size() != 3 {
             return Err(ConvexObjectBreakerError::Malformed("position item size"));
         }
-        let normal_attr = geometry.get_attribute("normal").ok_or(ConvexObjectBreakerError::Malformed("missing normal"))?;
+        let normal_attr = geometry
+            .get_attribute("normal")
+            .ok_or(ConvexObjectBreakerError::Malformed("missing normal"))?;
         let coords = flat(position)?;
         let normals = flat(normal_attr)?;
         let num_points = coords.len() / 3;
@@ -431,13 +492,17 @@ impl ConvexObjectBreaker {
         let num_faces = match indices {
             Some(ix) => {
                 if ix.len() % 3 != 0 {
-                    return Err(ConvexObjectBreakerError::Malformed("index count not a multiple of 3"));
+                    return Err(ConvexObjectBreakerError::Malformed(
+                        "index count not a multiple of 3",
+                    ));
                 }
                 ix.len() / 3
             }
             None => {
                 if num_points % 3 != 0 {
-                    return Err(ConvexObjectBreakerError::Malformed("vertex count not a multiple of 3"));
+                    return Err(ConvexObjectBreakerError::Malformed(
+                        "vertex count not a multiple of 3",
+                    ));
                 }
                 num_points / 3
             }
@@ -548,7 +613,9 @@ impl ConvexObjectBreaker {
                 };
                 if (mark0 == 1 && mark1 == 2) || (mark0 == 2 && mark1 == 1) {
                     let Some(intersection) = local_plane.intersect_line(p0, p1) else {
-                        return Err(ConvexObjectBreakerError::Internal("segment does not intersect plane"));
+                        return Err(ConvexObjectBreakerError::Internal(
+                            "segment does not intersect plane",
+                        ));
                     };
                     points1.push(intersection);
                     points2.push(intersection);
@@ -581,7 +648,10 @@ impl ConvexObjectBreaker {
         let (cm2, radius2) = centre(&mut points2);
 
         let mut num_objects = 0;
-        let mut make = |points: &[V], cm: V, radius: f64| -> Result<Option<BreakableObject>, ConvexObjectBreakerError> {
+        let mut make = |points: &[V],
+                        cm: V,
+                        radius: f64|
+         -> Result<Option<BreakableObject>, ConvexObjectBreakerError> {
             if points.len() <= 4 {
                 return Ok(None);
             }
@@ -591,7 +661,13 @@ impl ConvexObjectBreaker {
             let mut piece = BreakableObject::new(geometry, object.material);
             piece.position = to_v3(cm);
             piece.quaternion = object.quaternion;
-            self.prepare_breakable_object(&mut piece, new_mass, object.velocity, object.angular_velocity, 2.0 * radius > self.min_size_for_break);
+            self.prepare_breakable_object(
+                &mut piece,
+                new_mass,
+                object.velocity,
+                object.angular_velocity,
+                2.0 * radius > self.min_size_for_break,
+            );
             num_objects += 1;
             Ok(Some(piece))
         };
@@ -641,7 +717,13 @@ struct Radial<'a, 'r> {
     random: &'r mut dyn FnMut() -> f64,
 }
 impl Radial<'_, '_> {
-    fn subdivide(&mut self, sub_object: BreakableObject, start_angle: f64, end_angle: f64, num_iterations: u64) -> Result<(), ConvexObjectBreakerError> {
+    fn subdivide(
+        &mut self,
+        sub_object: BreakableObject,
+        start_angle: f64,
+        end_angle: f64,
+        num_iterations: u64,
+    ) -> Result<(), ConvexObjectBreakerError> {
         if (self.random)() < num_iterations as f64 * 0.05 || num_iterations > self.max_total {
             if self.debris.len() >= MAX_DEBRIS {
                 return Err(ConvexObjectBreakerError::Limit);
@@ -659,7 +741,10 @@ impl Radial<'_, '_> {
         } else if num_iterations <= self.max_radial {
             angle = (end_angle - start_angle) * (0.2 + 0.6 * (self.random)()) + start_angle;
             // Rotate tempPlane2 at impact point around normal axis and the angle
-            let v2 = add(apply_axis_angle(sub(self.object_position, self.poi), self.normal, angle), self.poi);
+            let v2 = add(
+                apply_axis_angle(sub(self.object_position, self.poi), self.normal, angle),
+                self.poi,
+            );
             Plane64::from_coplanar_points(self.poi, self.temp_vector3, v2)
         } else {
             angle = ((0.5 * (num_iterations & 1) as f64) + 0.2 * (2.0 - (self.random)())) * pi;

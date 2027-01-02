@@ -189,11 +189,17 @@ pub struct JsMap<V> {
 }
 impl<V> Default for JsMap<V> {
     fn default() -> Self {
-        Self { entries: Vec::new(), index: HashMap::new() }
+        Self {
+            entries: Vec::new(),
+            index: HashMap::new(),
+        }
     }
 }
 fn array_index(key: &str) -> Option<u32> {
-    if key.is_empty() || (key.len() > 1 && key.starts_with('0')) || !key.bytes().all(|b| b.is_ascii_digit()) {
+    if key.is_empty()
+        || (key.len() > 1 && key.starts_with('0'))
+        || !key.bytes().all(|b| b.is_ascii_digit())
+    {
         return None;
     }
     key.parse::<u32>().ok().filter(|&n| n != u32::MAX)
@@ -231,16 +237,28 @@ impl<V> JsMap<V> {
         self.entries.is_empty()
     }
     fn order(&self) -> Vec<usize> {
-        let mut numeric: Vec<(u32, usize)> =
-            self.entries.iter().enumerate().filter_map(|(i, (k, _))| array_index(k).map(|n| (n, i))).collect();
+        let mut numeric: Vec<(u32, usize)> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (k, _))| array_index(k).map(|n| (n, i)))
+            .collect();
         numeric.sort_unstable();
         let mut out: Vec<usize> = numeric.into_iter().map(|(_, i)| i).collect();
-        out.extend(self.entries.iter().enumerate().filter(|(_, (k, _))| array_index(k).is_none()).map(|(i, _)| i));
+        out.extend(
+            self.entries
+                .iter()
+                .enumerate()
+                .filter(|(_, (k, _))| array_index(k).is_none())
+                .map(|(i, _)| i),
+        );
         out
     }
     /// `for (const key in obj)` order.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &V)> {
-        self.order().into_iter().map(move |i| (self.entries[i].0.as_str(), &self.entries[i].1))
+        self.order()
+            .into_iter()
+            .map(move |i| (self.entries[i].0.as_str(), &self.entries[i].1))
     }
     /// `Object.keys(obj)`.
     pub fn keys(&self) -> Vec<String> {
@@ -402,7 +420,10 @@ pub struct ColladaEffectTechnique {
 pub enum ColladaEffectParameterValue {
     Parameter(ColladaEffectParameter),
     /// `transparent: { opaque, data }`.
-    Transparent { opaque: String, data: ColladaEffectParameter },
+    Transparent {
+        opaque: String,
+        data: ColladaEffectParameter,
+    },
 }
 /// `parseEffectParameter` result.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -771,12 +792,39 @@ pub enum ColladaObjectKind {
     Scene,
     Group,
     Bone,
-    Mesh { geometry: usize, materials: Vec<usize> },
-    SkinnedMesh { geometry: usize, materials: Vec<usize>, skeleton: Option<usize>, bind_matrix: ColladaMatrix, bind_matrix_inverse: ColladaMatrix },
-    LineSegments { geometry: usize, materials: Vec<usize> },
-    Line { geometry: usize, materials: Vec<usize> },
-    PerspectiveCamera { fov: f64, aspect: f64, near: f64, far: f64 },
-    OrthographicCamera { left: f64, right: f64, top: f64, bottom: f64, near: f64, far: f64 },
+    Mesh {
+        geometry: usize,
+        materials: Vec<usize>,
+    },
+    SkinnedMesh {
+        geometry: usize,
+        materials: Vec<usize>,
+        skeleton: Option<usize>,
+        bind_matrix: ColladaMatrix,
+        bind_matrix_inverse: ColladaMatrix,
+    },
+    LineSegments {
+        geometry: usize,
+        materials: Vec<usize>,
+    },
+    Line {
+        geometry: usize,
+        materials: Vec<usize>,
+    },
+    PerspectiveCamera {
+        fov: f64,
+        aspect: f64,
+        near: f64,
+        far: f64,
+    },
+    OrthographicCamera {
+        left: f64,
+        right: f64,
+        top: f64,
+        bottom: f64,
+        near: f64,
+        far: f64,
+    },
     Light(ColladaLight),
 }
 /// An `Object3D` in the arena. `materials` with one entry is a single
@@ -852,12 +900,20 @@ pub struct ColladaResult {
 impl ColladaResult {
     /// `kinematics.getJointValue( jointIndex )`.
     pub fn get_joint_value(&self, joint_index: &str) -> Option<f64> {
-        self.kinematics.as_ref()?.joint_map.get(joint_index).map(|j| j.position)
+        self.kinematics
+            .as_ref()?
+            .joint_map
+            .get(joint_index)
+            .map(|j| j.position)
     }
     /// `kinematics.setJointValue( jointIndex, value )`.
     pub fn set_joint_value(&mut self, joint_index: &str, value: f64) -> ColladaJointSet {
-        let Some(k) = self.kinematics.as_mut() else { return ColladaJointSet::Missing };
-        let Some(binding) = k.joint_map.get_mut(joint_index) else { return ColladaJointSet::Missing };
+        let Some(k) = self.kinematics.as_mut() else {
+            return ColladaJointSet::Missing;
+        };
+        let Some(binding) = k.joint_map.get_mut(joint_index) else {
+            return ColladaJointSet::Missing;
+        };
         let joint = &binding.joint;
         if value > joint.limits_max || value < joint.limits_min {
             return ColladaJointSet::OutsideLimits;
@@ -868,19 +924,43 @@ impl ColladaResult {
         let axis = joint.axis;
         let mut matrix = m4::IDENTITY;
         for t in &binding.transforms {
-            if t.sid.as_deref().is_some_and(|s| !s.is_empty() && s.contains(joint_index)) {
+            if t.sid
+                .as_deref()
+                .is_some_and(|s| !s.is_empty() && s.contains(joint_index))
+            {
                 match joint.type_.as_str() {
-                    "revolute" => matrix = m4::multiply(&matrix, &m4::make_rotation_axis(axis, m4::deg_to_rad(value))),
-                    "prismatic" => matrix = m4::multiply(&matrix, &m4::make_translation(axis[0] * value, axis[1] * value, axis[2] * value)),
+                    "revolute" => {
+                        matrix = m4::multiply(
+                            &matrix,
+                            &m4::make_rotation_axis(axis, m4::deg_to_rad(value)),
+                        )
+                    }
+                    "prismatic" => {
+                        matrix = m4::multiply(
+                            &matrix,
+                            &m4::make_translation(
+                                axis[0] * value,
+                                axis[1] * value,
+                                axis[2] * value,
+                            ),
+                        )
+                    }
                     _ => {}
                 }
             } else {
                 match (t.type_.as_str(), &t.obj) {
-                    ("matrix", ColladaTransformObject::Matrix(m)) => matrix = m4::multiply(&matrix, m),
-                    ("translate", ColladaTransformObject::Vector(v)) => matrix = m4::multiply(&matrix, &m4::make_translation(v[0], v[1], v[2])),
+                    ("matrix", ColladaTransformObject::Matrix(m)) => {
+                        matrix = m4::multiply(&matrix, m)
+                    }
+                    ("translate", ColladaTransformObject::Vector(v)) => {
+                        matrix = m4::multiply(&matrix, &m4::make_translation(v[0], v[1], v[2]))
+                    }
                     ("scale", ColladaTransformObject::Vector(v)) => matrix = m4::scale(&matrix, *v),
                     ("rotate", ColladaTransformObject::Vector(v)) => {
-                        matrix = m4::multiply(&matrix, &m4::make_rotation_axis(*v, t.angle.unwrap_or(f64::NAN)))
+                        matrix = m4::multiply(
+                            &matrix,
+                            &m4::make_rotation_axis(*v, t.angle.unwrap_or(f64::NAN)),
+                        )
                     }
                     _ => {}
                 }
@@ -931,7 +1011,11 @@ impl ColladaLoader {
             });
         }
         let parsed = parser::parse(text)?;
-        let base = if self.resource_path.is_empty() { path } else { self.resource_path.as_str() };
+        let base = if self.resource_path.is_empty() {
+            path
+        } else {
+            self.resource_path.as_str()
+        };
         let mut out = composer::compose(parsed.library, &parsed.collada, base)?;
         let asset = parsed.asset;
         if let Some(scene) = out.objects.get_mut(out.scene) {
@@ -956,7 +1040,14 @@ impl ColladaLoader {
 pub(crate) fn js_space(c: char) -> bool {
     matches!(
         c,
-        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}'
+        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
     )
 }
 /// `text.trim().split( /\s+/ )` (`[""]` for whitespace-only text).
@@ -996,7 +1087,11 @@ pub(crate) fn js_parse_float(s: &str) -> f64 {
 pub(crate) fn js_parse_int(s: &str) -> f64 {
     let t = s.trim_start_matches(js_space);
     let body = t.strip_prefix(['-', '+']).unwrap_or(t);
-    let radix = if body.starts_with("0x") || body.starts_with("0X") { 16 } else { 10 };
+    let radix = if body.starts_with("0x") || body.starts_with("0X") {
+        16
+    } else {
+        10
+    };
     crate::claude_assets::amf::js_parse_int(t, radix)
 }
 /// `parseInt` of an attribute that may be `null` (`parseInt( null )` is NaN).

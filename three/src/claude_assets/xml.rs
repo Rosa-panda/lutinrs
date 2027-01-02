@@ -37,7 +37,10 @@ pub enum XmlNode {
 impl XmlElement {
     /// `getAttribute`.
     pub fn attr(&self, name: &str) -> Option<&str> {
-        self.attributes.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+        self.attributes
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
     }
     /// Element children (`children`).
     pub fn elements(&self) -> impl Iterator<Item = &XmlElement> {
@@ -48,11 +51,16 @@ impl XmlElement {
     }
     /// Direct children with the given tag name (local name match allowed
     /// when `name` has no prefix).
-    pub fn children_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a XmlElement> + 'a {
-        self.elements().filter(move |e| e.name == name || local_name(&e.name) == name)
+    pub fn children_named<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> impl Iterator<Item = &'a XmlElement> + 'a {
+        self.elements()
+            .filter(move |e| e.name == name || local_name(&e.name) == name)
     }
     pub fn child(&self, name: &str) -> Option<&XmlElement> {
-        self.elements().find(|e| e.name == name || local_name(&e.name) == name)
+        self.elements()
+            .find(|e| e.name == name || local_name(&e.name) == name)
     }
     /// `textContent`.
     pub fn text(&self) -> String {
@@ -100,10 +108,14 @@ fn unescape(s: &str, at: usize) -> Result<String, XmlError> {
             "amp" => '&',
             "quot" => '"',
             "apos" => '\'',
-            _ if ent.starts_with("#x") || ent.starts_with("#X") => {
-                char::from_u32(u32::from_str_radix(&ent[2..], 16).map_err(|_| XmlError::Malformed(at))?).ok_or(XmlError::Malformed(at))?
+            _ if ent.starts_with("#x") || ent.starts_with("#X") => char::from_u32(
+                u32::from_str_radix(&ent[2..], 16).map_err(|_| XmlError::Malformed(at))?,
+            )
+            .ok_or(XmlError::Malformed(at))?,
+            _ if ent.starts_with('#') => {
+                char::from_u32(ent[1..].parse().map_err(|_| XmlError::Malformed(at))?)
+                    .ok_or(XmlError::Malformed(at))?
             }
-            _ if ent.starts_with('#') => char::from_u32(ent[1..].parse().map_err(|_| XmlError::Malformed(at))?).ok_or(XmlError::Malformed(at))?,
             _ => return Err(XmlError::Unsupported("named entity")),
         };
         out.push(ch);
@@ -174,7 +186,10 @@ pub fn parse(text: &str) -> Result<XmlElement, XmlError> {
             if start == at {
                 return Err(XmlError::Malformed(at));
             }
-            let mut el = XmlElement { name: text[start..at].to_owned(), ..Default::default() };
+            let mut el = XmlElement {
+                name: text[start..at].to_owned(),
+                ..Default::default()
+            };
             let self_closing;
             loop {
                 while at < b.len() && b[at].is_ascii_whitespace() {
@@ -194,7 +209,8 @@ pub fn parse(text: &str) -> Result<XmlElement, XmlError> {
                     break;
                 }
                 let ks = at;
-                while at < b.len() && b[at] != b'=' && !b[at].is_ascii_whitespace() && b[at] != b'>' {
+                while at < b.len() && b[at] != b'=' && !b[at].is_ascii_whitespace() && b[at] != b'>'
+                {
                     at += 1;
                 }
                 let key = text[ks..at].to_owned();
@@ -214,7 +230,10 @@ pub fn parse(text: &str) -> Result<XmlElement, XmlError> {
                 }
                 at += 1;
                 let vs = at;
-                let n = b[at..].iter().position(|&c| c == q).ok_or(XmlError::Malformed(at))?;
+                let n = b[at..]
+                    .iter()
+                    .position(|&c| c == q)
+                    .ok_or(XmlError::Malformed(at))?;
                 at += n + 1;
                 el.attributes.push((key, unescape(&text[vs..vs + n], vs)?));
                 if el.attributes.len() > 4096 {

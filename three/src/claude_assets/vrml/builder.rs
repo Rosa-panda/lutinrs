@@ -11,16 +11,18 @@
 //! that `nodeMap` can reach (i.e. the node a DEF name maps to).
 
 use super::geom::{
-    at, attribute_from_face_data, attribute_from_indexed, attribute_from_line_data, check_len, compute_normal_attribute, convert_colors_to_linear,
-    expand_line_data, expand_line_index, f32_array, flatten_data, normalize, paint_faces, sphere_buffers, srgb_to_linear, to_non_indexed,
-    triangulate_face_data, triangulate_face_index, SphereBuffers,
+    at, attribute_from_face_data, attribute_from_indexed, attribute_from_line_data, check_len,
+    compute_normal_attribute, convert_colors_to_linear, expand_line_data, expand_line_index,
+    f32_array, flatten_data, normalize, paint_faces, sphere_buffers, srgb_to_linear,
+    to_non_indexed, triangulate_face_data, triangulate_face_index, SphereBuffers,
 };
 use super::js::{self, Jv};
 use super::{
-    VrmlAuxRecord, VrmlBoxParams, VrmlCamera, VrmlCameraKind, VrmlConeParams, VrmlCylinderParams, VrmlError, VrmlFieldType, VrmlFilter, VrmlGeometry,
-    VrmlGeometryKind, VrmlLight, VrmlLightKind, VrmlMaterial, VrmlMaterialKind, VrmlNode, VrmlObject, VrmlObjectKind, VrmlPrimitiveType, VrmlSide,
-    VrmlSphereParams, VrmlTexture, VrmlTextureSource, VrmlTree, VrmlValue, VrmlViewpoint, VrmlWorldInfo, VrmlWrapping, MAX_DEPTH, MAX_OUTPUT_SCALARS,
-    MAX_PIXEL_BYTES,
+    VrmlAuxRecord, VrmlBoxParams, VrmlCamera, VrmlCameraKind, VrmlConeParams, VrmlCylinderParams,
+    VrmlError, VrmlFieldType, VrmlFilter, VrmlGeometry, VrmlGeometryKind, VrmlLight, VrmlLightKind,
+    VrmlMaterial, VrmlMaterialKind, VrmlNode, VrmlObject, VrmlObjectKind, VrmlPrimitiveType,
+    VrmlSide, VrmlSphereParams, VrmlTexture, VrmlTextureSource, VrmlTree, VrmlValue, VrmlViewpoint,
+    VrmlWorldInfo, VrmlWrapping, MAX_DEPTH, MAX_OUTPUT_SCALARS, MAX_PIXEL_BYTES,
 };
 use crate::{BufferAttribute, BufferGeometryData, ShapeUtils, Vector2};
 use std::collections::HashMap;
@@ -29,9 +31,34 @@ use std::sync::Arc;
 
 /// Nodes in the JS `// node not supported yet` case list.
 const UNSUPPORTED: [&str; 29] = [
-    "Billboard", "Inline", "LOD", "Switch", "AudioClip", "DirectionalLight", "PointLight", "Script", "Sound", "SpotLight", "CylinderSensor", "PlaneSensor",
-    "ProximitySensor", "SphereSensor", "TimeSensor", "TouchSensor", "VisibilitySensor", "Text", "FontStyle", "MovieTexture", "ColorInterpolator",
-    "CoordinateInterpolator", "NormalInterpolator", "OrientationInterpolator", "PositionInterpolator", "ScalarInterpolator", "Fog", "NavigationInfo",
+    "Billboard",
+    "Inline",
+    "LOD",
+    "Switch",
+    "AudioClip",
+    "DirectionalLight",
+    "PointLight",
+    "Script",
+    "Sound",
+    "SpotLight",
+    "CylinderSensor",
+    "PlaneSensor",
+    "ProximitySensor",
+    "SphereSensor",
+    "TimeSensor",
+    "TouchSensor",
+    "VisibilitySensor",
+    "Text",
+    "FontStyle",
+    "MovieTexture",
+    "ColorInterpolator",
+    "CoordinateInterpolator",
+    "NormalInterpolator",
+    "OrientationInterpolator",
+    "PositionInterpolator",
+    "ScalarInterpolator",
+    "Fog",
+    "NavigationInfo",
     "Viewpoint",
 ];
 
@@ -101,7 +128,11 @@ fn nonempty(v: Option<&[VrmlValue]>) -> Option<&[VrmlValue]> {
     v.filter(|s| !s.is_empty())
 }
 fn srgb3(v: &[VrmlValue]) -> [f32; 3] {
-    [srgb_to_linear(n(v, 0)) as f32, srgb_to_linear(n(v, 1)) as f32, srgb_to_linear(n(v, 2)) as f32]
+    [
+        srgb_to_linear(n(v, 0)) as f32,
+        srgb_to_linear(n(v, 1)) as f32,
+        srgb_to_linear(n(v, 2)) as f32,
+    ]
 }
 fn solid_of(v: &Jv) -> Option<bool> {
     if *v == Jv::Undef {
@@ -123,7 +154,11 @@ fn apply_quaternion(v: [f64; 3], q: [f64; 4]) -> [f64; 3] {
     let tx = 2.0 * (qy * vz - qz * vy);
     let ty = 2.0 * (qz * vx - qx * vz);
     let tz = 2.0 * (qx * vy - qy * vx);
-    [vx + qw * tx + qy * tz - qz * ty, vy + qw * ty + qz * tx - qx * tz, vz + qw * tz + qx * ty - qy * tx]
+    [
+        vx + qw * tx + qy * tz - qz * ty,
+        vy + qw * ty + qz * tx - qx * tz,
+        vz + qw * tz + qx * ty - qy * tx,
+    ]
 }
 /// `array[ index ]` of a raw values array with a JS number index.
 fn val_at(v: &[VrmlValue], index: f64) -> Option<&VrmlValue> {
@@ -136,14 +171,26 @@ fn val_at(v: &[VrmlValue], index: f64) -> Option<&VrmlValue> {
 fn to_f64s(v: &[VrmlValue]) -> Vec<f64> {
     v.iter().map(|x| js::to_number(Some(x))).collect()
 }
-fn set_attr(g: &mut BufferGeometryData, name: &str, mut v: Vec<f32>, size: usize) -> Result<(), VrmlError> {
+fn set_attr(
+    g: &mut BufferGeometryData,
+    name: &str,
+    mut v: Vec<f32>,
+    size: usize,
+) -> Result<(), VrmlError> {
     let whole = v.len() - v.len() % size;
     v.truncate(whole);
     g.set_attribute(name, BufferAttribute::new(v, size, false)?)?;
     Ok(())
 }
 fn mesh_geometry(data: BufferGeometryData, solid: &Jv) -> VrmlGeometry {
-    VrmlGeometry { name: String::new(), kind: VrmlGeometryKind::Buffer { data, primitive: Some(VrmlPrimitiveType::Mesh), solid: solid_of(solid) } }
+    VrmlGeometry {
+        name: String::new(),
+        kind: VrmlGeometryKind::Buffer {
+            data,
+            primitive: Some(VrmlPrimitiveType::Mesh),
+            solid: solid_of(solid),
+        },
+    }
 }
 fn texture_record(source: VrmlTextureSource) -> VrmlTexture {
     VrmlTexture {
@@ -192,10 +239,16 @@ fn substring(s: &str, a: usize, b: usize) -> String {
     s.chars().skip(a).take(b.saturating_sub(a)).collect()
 }
 /// `parseHexColor( hex, textureType, color )`
-fn parse_hex_color(hex: Option<&VrmlValue>, texture_type: Option<u8>, color: &mut [f64; 4]) -> Result<(), VrmlError> {
+fn parse_hex_color(
+    hex: Option<&VrmlValue>,
+    texture_type: Option<u8>,
+    color: &mut [f64; 4],
+) -> Result<(), VrmlError> {
     let hex_str = || match hex {
         Some(VrmlValue::String(s) | VrmlValue::Hex(s)) => Ok(s.as_str()),
-        _ => Err(VrmlError::Malformed("PixelTexture pixel value is not a hex string")),
+        _ => Err(VrmlError::Malformed(
+            "PixelTexture pixel value is not a hex string",
+        )),
     };
     let part = |s: &str, a: usize, b: usize| js::parse_int(&format!("0x{}", substring(s, a, b)));
     match texture_type {
@@ -222,7 +275,10 @@ fn parse_hex_color(hex: Option<&VrmlValue>, texture_type: Option<u8>, color: &mu
 }
 
 /// Builds an indexed `SphereGeometry` data record, optionally with colors.
-pub(super) fn sphere_data(b: SphereBuffers, colors: Option<Vec<f32>>) -> Result<BufferGeometryData, VrmlError> {
+pub(super) fn sphere_data(
+    b: SphereBuffers,
+    colors: Option<Vec<f32>>,
+) -> Result<BufferGeometryData, VrmlError> {
     let mut g = BufferGeometryData::new();
     g.set_index(Some(b.indices))?;
     set_attr(&mut g, "position", b.positions, 3)?;
@@ -236,7 +292,8 @@ pub(super) fn sphere_data(b: SphereBuffers, colors: Option<Vec<f32>>) -> Result<
 
 impl<'t> Builder<'t> {
     fn warn_field(&mut self, name: &str) {
-        self.warnings.push(format!("THREE.VRMLLoader: Unknown field: {name}"));
+        self.warnings
+            .push(format!("THREE.VRMLLoader: Unknown field: {name}"));
     }
 
     /// `buildNodeMap( node )`
@@ -257,7 +314,10 @@ impl<'t> Builder<'t> {
     }
 
     fn retained(&self, id: usize) -> bool {
-        self.tree.nodes[id].def.as_deref().is_some_and(|d| self.node_map.get(d) == Some(&id))
+        self.tree.nodes[id]
+            .def
+            .as_deref()
+            .is_some_and(|d| self.node_map.get(d) == Some(&id))
     }
 
     /// `getNode( node )` for a node object. The second value says whether the
@@ -301,7 +361,10 @@ impl<'t> Builder<'t> {
 
     /// `resolveUSE( identifier )`
     fn resolve_use(&mut self, name: &str) -> Result<Option<Built>, VrmlError> {
-        let id = *self.node_map.get(name).ok_or(VrmlError::Malformed("USE of an unknown DEF name"))?;
+        let id = *self
+            .node_map
+            .get(name)
+            .ok_or(VrmlError::Malformed("USE of an unknown DEF name"))?;
         let (built, _) = self.get_id(id)?;
         Ok(built.map(|b| match b {
             // Texture.clone() does not copy the ad-hoc `__type` property.
@@ -338,7 +401,9 @@ impl<'t> Builder<'t> {
         match b {
             None => Ok(None),
             Some(Built::Values(id)) => Ok(Some(to_f64s(&self.tree.nodes[id].fields[0].values))),
-            Some(_) => Err(VrmlError::Malformed("expected a Color/Coordinate/Normal/TextureCoordinate node")),
+            Some(_) => Err(VrmlError::Malformed(
+                "expected a Color/Coordinate/Normal/TextureCoordinate node",
+            )),
         }
     }
 
@@ -348,7 +413,9 @@ impl<'t> Builder<'t> {
         let node = &tree.nodes[id];
         let name = node.name.as_str();
         Ok(match name {
-            "Anchor" | "Group" | "Transform" | "Collision" => Some(Built::Object(self.grouping(node)?)),
+            "Anchor" | "Group" | "Transform" | "Collision" => {
+                Some(Built::Object(self.grouping(node)?))
+            }
             "Background" => Some(Built::Object(self.background(node)?)),
             "Shape" => Some(Built::Object(self.shape(node)?)),
             "Appearance" => Some(Built::Material(self.appearance(node)?)),
@@ -368,13 +435,19 @@ impl<'t> Builder<'t> {
             "Color" | "Coordinate" | "Normal" | "TextureCoordinate" => {
                 // `node.fields[ 0 ].values` throws in JS without fields.
                 if node.fields.is_empty() {
-                    return Err(VrmlError::Malformed("geometric property node without fields"));
+                    return Err(VrmlError::Malformed(
+                        "geometric property node without fields",
+                    ));
                 }
                 Some(Built::Values(id))
             }
             "WorldInfo" => Some(Built::WorldInfo(self.world_info(node))),
-            "OrthographicCamera" => Some(Built::Object(self.camera(node, VrmlCameraKind::Orthographic))),
-            "PerspectiveCamera" => Some(Built::Object(self.camera(node, VrmlCameraKind::Perspective))),
+            "OrthographicCamera" => Some(Built::Object(
+                self.camera(node, VrmlCameraKind::Orthographic),
+            )),
+            "PerspectiveCamera" => Some(Built::Object(
+                self.camera(node, VrmlCameraKind::Perspective),
+            )),
             _ if UNSUPPORTED.contains(&name) => {
                 if !self.unsupported.iter().any(|u| u == name) {
                     self.unsupported.push(name.to_string());
@@ -382,7 +455,8 @@ impl<'t> Builder<'t> {
                 None
             }
             _ => {
-                self.warnings.push(format!("THREE.VRMLLoader: Unknown node: {name}"));
+                self.warnings
+                    .push(format!("THREE.VRMLLoader: Unknown node: {name}"));
                 None
             }
         })
@@ -394,7 +468,8 @@ impl<'t> Builder<'t> {
         for f in &node.fields {
             let v = f.values.as_slice();
             match f.name.as_str() {
-                "bboxCenter" | "bboxSize" | "center" | "description" | "collide" | "parameter" | "scaleOrientation" | "proxy" | "url" => {}
+                "bboxCenter" | "bboxSize" | "center" | "description" | "collide" | "parameter"
+                | "scaleOrientation" | "proxy" | "url" => {}
                 "children" => {
                     // parseFieldChildren
                     for c in v {
@@ -443,7 +518,14 @@ impl<'t> Builder<'t> {
             m
         };
         let sky_mesh = |data: BufferGeometryData, material: VrmlMaterial| {
-            let geometry = Arc::new(VrmlGeometry { name: String::new(), kind: VrmlGeometryKind::Buffer { data, primitive: None, solid: None } });
+            let geometry = Arc::new(VrmlGeometry {
+                name: String::new(),
+                kind: VrmlGeometryKind::Buffer {
+                    data,
+                    primitive: None,
+                    solid: None,
+                },
+            });
             VrmlObject::new(VrmlObjectKind::Mesh { geometry, material })
         };
         if let Some(sky) = sky_color {
@@ -457,21 +539,31 @@ impl<'t> Builder<'t> {
                 material.color = srgb3(sky);
                 None
             };
-            group.children.push(sky_mesh(sphere_data(sphere, colors)?, material));
+            group
+                .children
+                .push(sky_mesh(sphere_data(sphere, colors)?, material));
         }
         if let Some(ground) = ground_color {
             if !ground.is_empty() {
                 let sphere = sphere_buffers(radius, 32.0, 16.0, 0.0, 2.0 * PI, 0.5 * PI, 1.5 * PI)?;
                 let mut material = background_material();
                 let colors = if ground.len() > 3 {
-                    let c = paint_faces(&sphere, radius, ground_angle, &to_color_array(ground), false)?;
+                    let c = paint_faces(
+                        &sphere,
+                        radius,
+                        ground_angle,
+                        &to_color_array(ground),
+                        false,
+                    )?;
                     material.vertex_colors = true;
                     Some(c)
                 } else {
                     material.color = srgb3(ground);
                     None
                 };
-                group.children.push(sky_mesh(sphere_data(sphere, colors)?, material));
+                group
+                    .children
+                    .push(sky_mesh(sphere_data(sphere, colors)?, material));
             }
         }
         group.render_order = f64::NEG_INFINITY;
@@ -499,7 +591,11 @@ impl<'t> Builder<'t> {
                                 material = None;
                                 material_shared = None;
                             }
-                            Some(_) => return Err(VrmlError::Malformed("Shape.appearance does not resolve to an Appearance")),
+                            Some(_) => {
+                                return Err(VrmlError::Malformed(
+                                    "Shape.appearance does not resolve to an Appearance",
+                                ))
+                            }
                         }
                     }
                 }
@@ -508,7 +604,11 @@ impl<'t> Builder<'t> {
                         match self.get_value(v.first())?.0 {
                             Some(Built::Geometry(g)) => geometry = Some(g),
                             None => geometry = None,
-                            Some(_) => return Err(VrmlError::Malformed("Shape.geometry does not resolve to a geometry")),
+                            Some(_) => {
+                                return Err(VrmlError::Malformed(
+                                    "Shape.geometry does not resolve to a geometry",
+                                ))
+                            }
                         }
                     }
                 }
@@ -522,10 +622,15 @@ impl<'t> Builder<'t> {
             object.visible = false;
             return Ok(object);
         };
-        let material = material.ok_or(VrmlError::Malformed("Shape.appearance resolves to nothing"))?;
+        let material =
+            material.ok_or(VrmlError::Malformed("Shape.appearance resolves to nothing"))?;
         let kind = match geometry.primitive() {
             Some(p @ (VrmlPrimitiveType::Points | VrmlPrimitiveType::Line)) => {
-                let kind = if p == VrmlPrimitiveType::Points { VrmlMaterialKind::Points } else { VrmlMaterialKind::LineBasic };
+                let kind = if p == VrmlPrimitiveType::Points {
+                    VrmlMaterialKind::Points
+                } else {
+                    VrmlMaterialKind::LineBasic
+                };
                 let mut m = VrmlMaterial::base(kind, [1.0; 3]);
                 m.name = "default".into();
                 m.opacity = material.opacity;
@@ -537,15 +642,25 @@ impl<'t> Builder<'t> {
                     m.color = material.emissive;
                 }
                 if p == VrmlPrimitiveType::Points {
-                    VrmlObjectKind::Points { geometry, material: m }
+                    VrmlObjectKind::Points {
+                        geometry,
+                        material: m,
+                    }
                 } else {
-                    VrmlObjectKind::LineSegments { geometry, material: m }
+                    VrmlObjectKind::LineSegments {
+                        geometry,
+                        material: m,
+                    }
                 }
             }
             _ => {
                 let mut material = material;
                 if let Some(solid) = geometry.solid() {
-                    material.side = if solid { VrmlSide::Front } else { VrmlSide::Double };
+                    material.side = if solid {
+                        VrmlSide::Front
+                    } else {
+                        VrmlSide::Double
+                    };
                 }
                 if geometry.has_color() {
                     material.vertex_colors = true;
@@ -578,7 +693,9 @@ impl<'t> Builder<'t> {
                                 }
                                 if let Some(c) = md.emissive {
                                     if !phong {
-                                        return Err(VrmlError::Malformed("emissiveColor applied to an unlit material"));
+                                        return Err(VrmlError::Malformed(
+                                            "emissiveColor applied to an unlit material",
+                                        ));
                                     }
                                     material.emissive = c;
                                 }
@@ -587,7 +704,9 @@ impl<'t> Builder<'t> {
                                 }
                                 if let Some(c) = md.specular {
                                     if !phong {
-                                        return Err(VrmlError::Malformed("specularColor applied to an unlit material"));
+                                        return Err(VrmlError::Malformed(
+                                            "specularColor applied to an unlit material",
+                                        ));
                                     }
                                     material.specular = c;
                                 }
@@ -598,7 +717,11 @@ impl<'t> Builder<'t> {
                                     material.transparent = true;
                                 }
                             }
-                            None => return Err(VrmlError::Malformed("Appearance.material resolves to nothing")),
+                            None => {
+                                return Err(VrmlError::Malformed(
+                                    "Appearance.material resolves to nothing",
+                                ))
+                            }
                             // property reads on another kind of build are all undefined
                             Some(_) => {}
                         }
@@ -618,7 +741,11 @@ impl<'t> Builder<'t> {
                             }
                             // MovieTexture not supported yet
                             None => {}
-                            Some(_) => return Err(VrmlError::Malformed("Appearance.texture does not resolve to a texture")),
+                            Some(_) => {
+                                return Err(VrmlError::Malformed(
+                                    "Appearance.texture does not resolve to a texture",
+                                ))
+                            }
                         }
                     }
                 }
@@ -658,12 +785,17 @@ impl<'t> Builder<'t> {
                 }
             }
             if transform_invalid {
-                return Err(VrmlError::Malformed("Appearance.textureTransform does not resolve to a TextureTransform"));
+                return Err(VrmlError::Malformed(
+                    "Appearance.textureTransform does not resolve to a TextureTransform",
+                ));
             }
             if let Some(map) = material.map.as_mut() {
                 map.texture_type = None;
                 if let Some(t) = &transform {
-                    map.center = [-(t.center[0] + t.translation[0]), -(t.center[1] + t.translation[1])];
+                    map.center = [
+                        -(t.center[0] + t.translation[0]),
+                        -(t.center[1] + t.translation[1]),
+                    ];
                     map.rotation = -t.rotation;
                     map.repeat = t.scale;
                     map.offset = t.translation;
@@ -679,7 +811,13 @@ impl<'t> Builder<'t> {
 
     /// `buildMaterialNode( node )`
     fn material(&mut self, node: &'t VrmlNode) -> MaterialData {
-        let mut md = MaterialData { diffuse: None, emissive: None, specular: None, shininess: Jv::Undef, transparency: Jv::Undef };
+        let mut md = MaterialData {
+            diffuse: None,
+            emissive: None,
+            specular: None,
+            shininess: Jv::Undef,
+            transparency: Jv::Undef,
+        };
         for f in &node.fields {
             let v = f.values.as_slice();
             match f.name.as_str() {
@@ -734,7 +872,11 @@ impl<'t> Builder<'t> {
                             }
                         }
                     }
-                    let mut t = texture_record(VrmlTextureSource::Data { width, height, data });
+                    let mut t = texture_record(VrmlTextureSource::Data {
+                        width,
+                        height,
+                        data,
+                    });
                     t.srgb = true;
                     t.flip_y = false;
                     t.generate_mipmaps = false;
@@ -776,7 +918,10 @@ impl<'t> Builder<'t> {
                     if url.truthy() {
                         let url = js::to_js_string(&url);
                         let resolved_url = format!("{}{}", self.base, url);
-                        texture = Some(texture_record(VrmlTextureSource::Image { url, resolved_url }));
+                        texture = Some(texture_record(VrmlTextureSource::Image {
+                            url,
+                            resolved_url,
+                        }));
                     }
                 }
                 "repeatS" => {
@@ -802,7 +947,12 @@ impl<'t> Builder<'t> {
 
     /// `buildTextureTransformNode( node )`
     fn texture_transform(&mut self, node: &'t VrmlNode) -> TransformData {
-        let mut t = TransformData { center: [0.0; 2], rotation: 0.0, scale: [1.0; 2], translation: [0.0; 2] };
+        let mut t = TransformData {
+            center: [0.0; 2],
+            rotation: 0.0,
+            scale: [1.0; 2],
+            translation: [0.0; 2],
+        };
         for f in &node.fields {
             let v = f.values.as_slice();
             match f.name.as_str() {
@@ -832,10 +982,24 @@ impl<'t> Builder<'t> {
     /// `buildCamera( node, type )` (no window: aspect = 1).
     fn camera(&mut self, node: &'t VrmlNode, kind: VrmlCameraKind) -> VrmlObject {
         let mut camera = match kind {
-            VrmlCameraKind::Perspective => VrmlCamera { kind, fov: Some(50.0), aspect: Some(1.0), near: 0.1, far: 2000.0, frustum: None, focal_distance: None },
-            VrmlCameraKind::Orthographic => {
-                VrmlCamera { kind, fov: None, aspect: None, near: 0.1, far: 2000.0, frustum: Some([-1.0, 1.0, 1.0, -1.0]), focal_distance: None }
-            }
+            VrmlCameraKind::Perspective => VrmlCamera {
+                kind,
+                fov: Some(50.0),
+                aspect: Some(1.0),
+                near: 0.1,
+                far: 2000.0,
+                frustum: None,
+                focal_distance: None,
+            },
+            VrmlCameraKind::Orthographic => VrmlCamera {
+                kind,
+                fov: None,
+                aspect: None,
+                near: 0.1,
+                far: 2000.0,
+                frustum: Some([-1.0, 1.0, 1.0, -1.0]),
+                focal_distance: None,
+            },
         };
         let aspect = 1.0;
         let mut position = [0.0; 3];
@@ -913,9 +1077,17 @@ impl<'t> Builder<'t> {
             }
         }
         let Some(coord_index) = coord_index else {
-            self.warnings.push("THREE.VRMLLoader: Missing coordIndex.".into());
+            self.warnings
+                .push("THREE.VRMLLoader: Missing coordIndex.".into());
             // handle VRML files with incomplete geometry definition
-            return Ok(VrmlGeometry { name: String::new(), kind: VrmlGeometryKind::Buffer { data: BufferGeometryData::new(), primitive: None, solid: None } });
+            return Ok(VrmlGeometry {
+                name: String::new(),
+                kind: VrmlGeometryKind::Buffer {
+                    data: BufferGeometryData::new(),
+                    primitive: None,
+                    solid: None,
+                },
+            });
         };
         let ccw_t = ccw.truthy();
         let tri = triangulate_face_index(coord_index, ccw_t)?;
@@ -987,7 +1159,8 @@ impl<'t> Builder<'t> {
     /// `buildIndexedLineSetNode( node )`
     fn indexed_line_set(&mut self, node: &'t VrmlNode) -> Result<VrmlGeometry, VrmlError> {
         let (mut color, mut coord) = (None, None);
-        let (mut color_index, mut coord_index): (Option<&[VrmlValue]>, Option<&[VrmlValue]>) = (None, None);
+        let (mut color_index, mut coord_index): (Option<&[VrmlValue]>, Option<&[VrmlValue]>) =
+            (None, None);
         let mut color_per_vertex = Jv::Bool(true);
         for f in &node.fields {
             let v = f.values.as_slice();
@@ -1009,7 +1182,8 @@ impl<'t> Builder<'t> {
             }
         }
         // `expandLineIndex( undefined )` throws in JS.
-        let coord_index = coord_index.ok_or(VrmlError::Malformed("IndexedLineSet without coordIndex"))?;
+        let coord_index =
+            coord_index.ok_or(VrmlError::Malformed("IndexedLineSet without coordIndex"))?;
         let expanded = expand_line_index(coord_index)?;
         let mut color_attribute = None;
         if let Some(color) = &color {
@@ -1037,7 +1211,14 @@ impl<'t> Builder<'t> {
         if let Some(c) = color_attribute {
             set_attr(&mut g, "color", c, 3)?;
         }
-        Ok(VrmlGeometry { name: String::new(), kind: VrmlGeometryKind::Buffer { data: g, primitive: Some(VrmlPrimitiveType::Line), solid: None } })
+        Ok(VrmlGeometry {
+            name: String::new(),
+            kind: VrmlGeometryKind::Buffer {
+                data: g,
+                primitive: Some(VrmlPrimitiveType::Line),
+                solid: None,
+            },
+        })
     }
 
     /// `buildPointSetNode( node )`
@@ -1070,7 +1251,14 @@ impl<'t> Builder<'t> {
             convert_colors_to_linear(&mut c);
             set_attr(&mut g, "color", c, 3)?;
         }
-        Ok(VrmlGeometry { name: String::new(), kind: VrmlGeometryKind::Buffer { data: g, primitive: Some(VrmlPrimitiveType::Points), solid: None } })
+        Ok(VrmlGeometry {
+            name: String::new(),
+            kind: VrmlGeometryKind::Buffer {
+                data: g,
+                primitive: Some(VrmlPrimitiveType::Points),
+                solid: None,
+            },
+        })
     }
 
     /// `buildBoxNode( node )`
@@ -1088,8 +1276,15 @@ impl<'t> Builder<'t> {
             }
         }
         // BoxGeometry( width = 1, height = 1, depth = 1 )
-        let params = VrmlBoxParams { width: x.num_or(1.0), height: y.num_or(1.0), depth: z.num_or(1.0) };
-        VrmlGeometry { name: String::new(), kind: VrmlGeometryKind::Box(params) }
+        let params = VrmlBoxParams {
+            width: x.num_or(1.0),
+            height: y.num_or(1.0),
+            depth: z.num_or(1.0),
+        };
+        VrmlGeometry {
+            name: String::new(),
+            kind: VrmlGeometryKind::Box(params),
+        }
     }
 
     /// `buildConeNode( node )`
@@ -1116,7 +1311,10 @@ impl<'t> Builder<'t> {
             theta_length: 2.0 * PI,
             rotate_y: PI / 2.0,
         };
-        VrmlGeometry { name: String::new(), kind: VrmlGeometryKind::Cone(params) }
+        VrmlGeometry {
+            name: String::new(),
+            kind: VrmlGeometryKind::Cone(params),
+        }
     }
 
     /// `buildCylinderNode( node )`
@@ -1143,7 +1341,10 @@ impl<'t> Builder<'t> {
             theta_length: 2.0 * PI,
             rotate_y: PI / 2.0,
         };
-        VrmlGeometry { name: String::new(), kind: VrmlGeometryKind::Cylinder(params) }
+        VrmlGeometry {
+            name: String::new(),
+            kind: VrmlGeometryKind::Cylinder(params),
+        }
     }
 
     /// `buildSphereNode( node )`
@@ -1166,16 +1367,25 @@ impl<'t> Builder<'t> {
             theta_start: 0.0,
             theta_length: PI,
         };
-        VrmlGeometry { name: String::new(), kind: VrmlGeometryKind::Sphere(params) }
+        VrmlGeometry {
+            name: String::new(),
+            kind: VrmlGeometryKind::Sphere(params),
+        }
     }
 
     /// `buildElevationGridNode( node )`
     fn elevation_grid(&mut self, node: &'t VrmlNode) -> Result<VrmlGeometry, VrmlError> {
         let (mut color, mut normal, mut tex_coord) = (None, None, None);
         let mut height: Option<&[VrmlValue]> = None;
-        let (mut color_per_vertex, mut normal_per_vertex, mut solid, mut ccw) = (Jv::Bool(true), Jv::Bool(true), Jv::Bool(true), Jv::Bool(true));
+        let (mut color_per_vertex, mut normal_per_vertex, mut solid, mut ccw) = (
+            Jv::Bool(true),
+            Jv::Bool(true),
+            Jv::Bool(true),
+            Jv::Bool(true),
+        );
         let mut crease_angle = Jv::Num(0.0);
-        let (mut x_dimension, mut z_dimension, mut x_spacing, mut z_spacing) = (Jv::Num(2.0), Jv::Num(2.0), Jv::Num(1.0), Jv::Num(1.0));
+        let (mut x_dimension, mut z_dimension, mut x_spacing, mut z_spacing) =
+            (Jv::Num(2.0), Jv::Num(2.0), Jv::Num(1.0), Jv::Num(1.0));
         for f in &node.fields {
             let v = f.values.as_slice();
             match f.name.as_str() {
@@ -1207,7 +1417,12 @@ impl<'t> Builder<'t> {
                 other => self.warn_field(other),
             }
         }
-        let (xd, zd, xs, zs) = (x_dimension.num(), z_dimension.num(), x_spacing.num(), z_spacing.num());
+        let (xd, zd, xs, zs) = (
+            x_dimension.num(),
+            z_dimension.num(),
+            x_spacing.num(),
+            z_spacing.num(),
+        );
         let (nx, nz) = (js::loop_count(xd), js::loop_count(zd));
         if nx * nz * 3.0 > MAX_OUTPUT_SCALARS as f64 {
             return Err(VrmlError::Limit);
@@ -1222,15 +1437,27 @@ impl<'t> Builder<'t> {
                 // compute a row major index
                 let index = (i as f64) * xd + j as f64;
                 let h = height.ok_or(VrmlError::Malformed("ElevationGrid without height"))?;
-                vertices.extend([xs * j as f64, js::to_number(val_at(h, index)), zs * i as f64]);
+                vertices.extend([
+                    xs * j as f64,
+                    js::to_number(val_at(h, index)),
+                    zs * i as f64,
+                ]);
                 if let Some(color) = &color {
                     if color_per_vertex.is_true() {
-                        colors.extend([at(color, index * 3.0), at(color, index * 3.0 + 1.0), at(color, index * 3.0 + 2.0)]);
+                        colors.extend([
+                            at(color, index * 3.0),
+                            at(color, index * 3.0 + 1.0),
+                            at(color, index * 3.0 + 2.0),
+                        ]);
                     }
                 }
                 if let Some(normal) = &normal {
                     if normal_per_vertex.is_true() {
-                        normals.extend([at(normal, index * 3.0), at(normal, index * 3.0 + 1.0), at(normal, index * 3.0 + 2.0)]);
+                        normals.extend([
+                            at(normal, index * 3.0),
+                            at(normal, index * 3.0 + 1.0),
+                            at(normal, index * 3.0 + 2.0),
+                        ]);
                     }
                 }
                 if let Some(t) = &tex_coord {
@@ -1268,7 +1495,11 @@ impl<'t> Builder<'t> {
                 for i in 0..qx {
                     for j in 0..qz {
                         let index = i as f64 + j as f64 * (xd - 1.0);
-                        let rgb = [at(color, index * 3.0), at(color, index * 3.0 + 1.0), at(color, index * 3.0 + 2.0)];
+                        let rgb = [
+                            at(color, index * 3.0),
+                            at(color, index * 3.0 + 1.0),
+                            at(color, index * 3.0 + 2.0),
+                        ];
                         // one color per quad
                         for _ in 0..6 {
                             colors.extend(rgb);
@@ -1287,7 +1518,11 @@ impl<'t> Builder<'t> {
                 for i in 0..qx {
                     for j in 0..qz {
                         let index = i as f64 + j as f64 * (xd - 1.0);
-                        let xyz = [at(normal, index * 3.0), at(normal, index * 3.0 + 1.0), at(normal, index * 3.0 + 2.0)];
+                        let xyz = [
+                            at(normal, index * 3.0),
+                            at(normal, index * 3.0 + 1.0),
+                            at(normal, index * 3.0 + 2.0),
+                        ];
                         // one normal per quad
                         for _ in 0..6 {
                             normals.extend(xyz);
@@ -1325,15 +1560,31 @@ impl<'t> Builder<'t> {
             VrmlValue::Number(1.0),
             VrmlValue::Number(1.0),
         ];
-        static SPINE: [VrmlValue; 6] =
-            [VrmlValue::Number(0.0), VrmlValue::Number(0.0), VrmlValue::Number(0.0), VrmlValue::Number(0.0), VrmlValue::Number(1.0), VrmlValue::Number(0.0)];
+        static SPINE: [VrmlValue; 6] = [
+            VrmlValue::Number(0.0),
+            VrmlValue::Number(0.0),
+            VrmlValue::Number(0.0),
+            VrmlValue::Number(0.0),
+            VrmlValue::Number(1.0),
+            VrmlValue::Number(0.0),
+        ];
         static SCALE: [VrmlValue; 2] = [VrmlValue::Number(1.0), VrmlValue::Number(1.0)];
-        static ORIENTATION: [VrmlValue; 4] = [VrmlValue::Number(0.0), VrmlValue::Number(0.0), VrmlValue::Number(1.0), VrmlValue::Number(0.0)];
+        static ORIENTATION: [VrmlValue; 4] = [
+            VrmlValue::Number(0.0),
+            VrmlValue::Number(0.0),
+            VrmlValue::Number(1.0),
+            VrmlValue::Number(0.0),
+        ];
         let mut cross_section: &[VrmlValue] = &CROSS_SECTION;
         let mut spine: &[VrmlValue] = &SPINE;
         let mut scale: &[VrmlValue] = &SCALE;
         let mut orientation: &[VrmlValue] = &ORIENTATION;
-        let (mut begin_cap, mut ccw, mut end_cap, mut solid) = (Jv::Bool(true), Jv::Bool(true), Jv::Bool(true), Jv::Bool(true));
+        let (mut begin_cap, mut ccw, mut end_cap, mut solid) = (
+            Jv::Bool(true),
+            Jv::Bool(true),
+            Jv::Bool(true),
+            Jv::Bool(true),
+        );
         let mut crease_angle = Jv::Num(0.0);
         for f in &node.fields {
             let v = f.values.as_slice();
@@ -1353,9 +1604,19 @@ impl<'t> Builder<'t> {
             }
         }
         let cl = cross_section.len();
-        let cross_section_closed = js::strict_eq(cross_section.first(), cl.checked_sub(2).and_then(|i| cross_section.get(i)))
-            && js::strict_eq(cross_section.get(1), cl.checked_sub(1).and_then(|i| cross_section.get(i)));
-        let (cs, sp, sc, or) = (to_f64s(cross_section), to_f64s(spine), to_f64s(scale), to_f64s(orientation));
+        let cross_section_closed = js::strict_eq(
+            cross_section.first(),
+            cl.checked_sub(2).and_then(|i| cross_section.get(i)),
+        ) && js::strict_eq(
+            cross_section.get(1),
+            cl.checked_sub(1).and_then(|i| cross_section.get(i)),
+        );
+        let (cs, sp, sc, or) = (
+            to_f64s(cross_section),
+            to_f64s(spine),
+            to_f64s(scale),
+            to_f64s(orientation),
+        );
 
         // vertices
         let rings = spine.len().div_ceil(3);
@@ -1370,7 +1631,11 @@ impl<'t> Builder<'t> {
             let spine_vector = [at(&sp, fi), at(&sp, fi + 1.0), at(&sp, fi + 2.0)];
             // a single scale or orientation value is applied at all spine points
             let s = if scale.len() == 2 { 0.0 } else { j as f64 };
-            let r = if orientation.len() == 4 { 0.0 } else { o as f64 };
+            let r = if orientation.len() == 4 {
+                0.0
+            } else {
+                o as f64
+            };
             let scaling = [at(&sc, s), 1.0, at(&sc, s + 1.0)];
             let axis = [at(&or, r), at(&or, r + 1.0), at(&or, r + 2.0)];
             let angle = at(&or, r + 3.0);
@@ -1378,9 +1643,17 @@ impl<'t> Builder<'t> {
             let mut k = 0usize;
             while k < cl {
                 let fk = k as f64;
-                let vertex = [at(&cs, fk) * scaling[0], 0.0 * scaling[1], at(&cs, fk + 1.0) * scaling[2]];
+                let vertex = [
+                    at(&cs, fk) * scaling[0],
+                    0.0 * scaling[1],
+                    at(&cs, fk + 1.0) * scaling[2],
+                ];
                 let vertex = apply_quaternion(vertex, q);
-                vertices.extend([vertex[0] + spine_vector[0], vertex[1] + spine_vector[1], vertex[2] + spine_vector[2]]);
+                vertices.extend([
+                    vertex[0] + spine_vector[0],
+                    vertex[1] + spine_vector[1],
+                    vertex[2] + spine_vector[2],
+                ]);
                 k += 2;
             }
             i += 3;
@@ -1391,7 +1664,10 @@ impl<'t> Builder<'t> {
         // indices
         let spine_count = spine.len() as f64 / 3.0;
         let cross_section_count = cl as f64 / 2.0;
-        let (li, lj) = (js::loop_count(spine_count - 1.0), js::loop_count(cross_section_count - 1.0));
+        let (li, lj) = (
+            js::loop_count(spine_count - 1.0),
+            js::loop_count(cross_section_count - 1.0),
+        );
         if li * lj * 6.0 * 3.0 > MAX_OUTPUT_SCALARS as f64 {
             return Err(VrmlError::Limit);
         }
@@ -1420,7 +1696,10 @@ impl<'t> Builder<'t> {
             let mut contour = Vec::with_capacity(per_ring);
             let mut i = 0usize;
             while i < cl {
-                contour.push(Vector2::new(at(&cs, i as f64) as f32, at(&cs, i as f64 + 1.0) as f32));
+                contour.push(Vector2::new(
+                    at(&cs, i as f64) as f32,
+                    at(&cs, i as f64 + 1.0) as f32,
+                ));
                 i += 2;
             }
             let faces = match ShapeUtils::triangulate_shape(&contour, &[]) {
@@ -1430,7 +1709,12 @@ impl<'t> Builder<'t> {
                     Vec::new()
                 }
             };
-            check_len(indices.len().saturating_add(faces.len().saturating_mul(6)).saturating_mul(3))?;
+            check_len(
+                indices
+                    .len()
+                    .saturating_add(faces.len().saturating_mul(6))
+                    .saturating_mul(3),
+            )?;
             if begin_cap.is_true() {
                 for face in &faces {
                     let [f0, f1, f2] = face.map(f64::from);
@@ -1468,7 +1752,18 @@ impl<'t> Builder<'t> {
 /// `parseTree( tree )`: returns `(scene.children, scene.userData.worldInfo,
 /// unsupported node names, warnings)`.
 #[allow(clippy::type_complexity)]
-pub(super) fn build_scene(tree: &VrmlTree, base: &str) -> Result<(Vec<VrmlObject>, Option<VrmlWorldInfo>, Vec<String>, Vec<String>), VrmlError> {
+pub(super) fn build_scene(
+    tree: &VrmlTree,
+    base: &str,
+) -> Result<
+    (
+        Vec<VrmlObject>,
+        Option<VrmlWorldInfo>,
+        Vec<String>,
+        Vec<String>,
+    ),
+    VrmlError,
+> {
     let mut b = Builder {
         tree,
         node_map: HashMap::new(),
@@ -1489,7 +1784,9 @@ pub(super) fn build_scene(tree: &VrmlTree, base: &str) -> Result<(Vec<VrmlObject
         let (built, _) = b.get_id(root)?;
         match built {
             Some(Built::Object(o)) => children.push(o),
-            Some(Built::WorldInfo(w)) if tree.nodes[root].name == "WorldInfo" => world_info = Some(w),
+            Some(Built::WorldInfo(w)) if tree.nodes[root].name == "WorldInfo" => {
+                world_info = Some(w)
+            }
             _ => {}
         }
     }

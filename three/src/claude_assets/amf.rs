@@ -112,7 +112,13 @@ pub struct AmfMaterial {
 }
 impl AmfMaterial {
     fn phong(name: &str, color: Color) -> Self {
-        Self { name: name.to_owned(), color, flat_shading: true, transparent: false, opacity: 1.0 }
+        Self {
+            name: name.to_owned(),
+            color,
+            flat_shading: true,
+            transparent: false,
+            opacity: 1.0,
+        }
     }
 }
 
@@ -185,7 +191,12 @@ struct Rgba {
     b: f32,
     a: f32,
 }
-const WHITE: Rgba = Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+const WHITE: Rgba = Rgba {
+    r: 1.0,
+    g: 1.0,
+    b: 1.0,
+    a: 1.0,
+};
 
 struct Volume {
     name: String,
@@ -250,7 +261,11 @@ impl AMFLoader {
         };
 
         for (id, part) in &amf_objects {
-            let mut new_object = AmfObjectGroup { name: part.name.clone(), id: id.clone(), children: Vec::new() };
+            let mut new_object = AmfObjectGroup {
+                name: part.name.clone(),
+                id: id.clone(),
+                children: Vec::new(),
+            };
             for mesh in &part.meshes {
                 let mut obj_default_material = default_material.clone();
                 let vertices = to_f32_attribute(&mesh.vertices, amf_scale, false)?;
@@ -260,14 +275,21 @@ impl AMFLoader {
                     Some(to_f32_attribute(&mesh.normals, 1.0, true)?)
                 };
                 if let Some(color) = mesh.color {
-                    obj_default_material.color = Color::from_rgb(color.r, color.g, color.b, ColorSpace::Srgb);
+                    obj_default_material.color =
+                        Color::from_rgb(color.r, color.g, color.b, ColorSpace::Srgb);
                     if color.a != 1.0 {
                         obj_default_material.transparent = true;
                         obj_default_material.opacity = color.a;
                     }
                 }
                 let vertex_colors = if mesh.colors.iter().any(Option::is_some) {
-                    Some(mesh.colors.iter().map(|c| c.unwrap_or(WHITE)).map(|c| [c.r, c.g, c.b, c.a]).collect())
+                    Some(
+                        mesh.colors
+                            .iter()
+                            .map(|c| c.unwrap_or(WHITE))
+                            .map(|c| [c.r, c.g, c.b, c.a])
+                            .collect(),
+                    )
                 } else {
                     None
                 };
@@ -277,9 +299,13 @@ impl AMFLoader {
                     // `geometry.scale(s, s, s)` is folded into the cloned
                     // attributes: positions are multiplied by the scale and
                     // normals are re-normalized by `applyNormalMatrix`.
-                    geometry.set_attribute("position", BufferAttribute::new(vertices.clone(), 3, false)?)?;
+                    geometry.set_attribute(
+                        "position",
+                        BufferAttribute::new(vertices.clone(), 3, false)?,
+                    )?;
                     if let Some(n) = &normals {
-                        geometry.set_attribute("normal", BufferAttribute::new(n.clone(), 3, false)?)?;
+                        geometry
+                            .set_attribute("normal", BufferAttribute::new(n.clone(), 3, false)?)?;
                     }
                     let material = volume
                         .material_id
@@ -333,7 +359,9 @@ fn load_document(data: &[u8]) -> Result<XmlElement, AmfError> {
 }
 
 fn load_document_scale(root: &XmlElement) -> f32 {
-    let unit = root.attr("unit").map_or_else(|| "millimeter".to_owned(), str::to_lowercase);
+    let unit = root
+        .attr("unit")
+        .map_or_else(|| "millimeter".to_owned(), str::to_lowercase);
     match unit.as_str() {
         "millimeter" => 1.0,
         "inch" => 25.4,
@@ -346,7 +374,10 @@ fn load_document_scale(root: &XmlElement) -> f32 {
 
 fn load_materials(node: &XmlElement) -> Result<(String, AmfMaterial), AmfError> {
     let mut mat_name = "AMF Material".to_owned();
-    let mat_id = node.attr("id").ok_or(AmfError::Malformed("material without id"))?.to_owned();
+    let mat_id = node
+        .attr("id")
+        .ok_or(AmfError::Malformed("material without id"))?
+        .to_owned();
     let mut color = WHITE;
     for el in node.elements() {
         if el.name == "metadata" && el.attr("type").is_some() {
@@ -357,7 +388,10 @@ fn load_materials(node: &XmlElement) -> Result<(String, AmfMaterial), AmfError> 
             color = load_color(el);
         }
     }
-    let mut material = AmfMaterial::phong(&mat_name, Color::from_rgb(color.r, color.g, color.b, ColorSpace::Srgb));
+    let mut material = AmfMaterial::phong(
+        &mat_name,
+        Color::from_rgb(color.r, color.g, color.b, ColorSpace::Srgb),
+    );
     if color.a != 1.0 {
         material.transparent = true;
         material.opacity = color.a;
@@ -394,20 +428,32 @@ fn first_descendant<'a>(node: &'a XmlElement, name: &str) -> Option<&'a XmlEleme
 
 /// `node.getElementsByTagName(name)[0].textContent`; the JS throws when absent.
 fn tag_text(node: &XmlElement, name: &str, what: &'static str) -> Result<String, AmfError> {
-    first_descendant(node, name).map(XmlElement::text).ok_or(AmfError::Malformed(what))
+    first_descendant(node, name)
+        .map(XmlElement::text)
+        .ok_or(AmfError::Malformed(what))
 }
 
 fn load_mesh_volume(node: &XmlElement) -> Result<Volume, AmfError> {
-    let mut volume = Volume { name: String::new(), triangles: Vec::new(), material_id: node.attr("materialid").map(str::to_owned) };
+    let mut volume = Volume {
+        name: String::new(),
+        triangles: Vec::new(),
+        material_id: node.attr("materialid").map(str::to_owned),
+    };
     for el in node.elements() {
         if el.name == "metadata" {
             if el.attr("type") == Some("name") {
                 volume.name = el.text();
             }
         } else if el.name == "triangle" {
-            volume.triangles.push(tag_text(el, "v1", "triangle without v1")?);
-            volume.triangles.push(tag_text(el, "v2", "triangle without v2")?);
-            volume.triangles.push(tag_text(el, "v3", "triangle without v3")?);
+            volume
+                .triangles
+                .push(tag_text(el, "v1", "triangle without v1")?);
+            volume
+                .triangles
+                .push(tag_text(el, "v2", "triangle without v2")?);
+            volume
+                .triangles
+                .push(tag_text(el, "v3", "triangle without v3")?);
         }
     }
     Ok(volume)
@@ -420,7 +466,11 @@ struct Vertices {
 }
 
 fn load_mesh_vertices(node: &XmlElement) -> Result<Vertices, AmfError> {
-    let mut out = Vertices { vertices: Vec::new(), normals: Vec::new(), colors: Vec::new() };
+    let mut out = Vertices {
+        vertices: Vec::new(),
+        normals: Vec::new(),
+        colors: Vec::new(),
+    };
     for vertex in node.elements() {
         if vertex.name != "vertex" {
             continue;
@@ -428,9 +478,12 @@ fn load_mesh_vertices(node: &XmlElement) -> Result<Vertices, AmfError> {
         let mut color = None;
         for v in vertex.elements() {
             if v.name == "coordinates" {
-                out.vertices.push(tag_text(v, "x", "coordinates without x")?);
-                out.vertices.push(tag_text(v, "y", "coordinates without y")?);
-                out.vertices.push(tag_text(v, "z", "coordinates without z")?);
+                out.vertices
+                    .push(tag_text(v, "x", "coordinates without x")?);
+                out.vertices
+                    .push(tag_text(v, "y", "coordinates without y")?);
+                out.vertices
+                    .push(tag_text(v, "z", "coordinates without z")?);
             } else if v.name == "normal" {
                 out.normals.push(tag_text(v, "nx", "normal without nx")?);
                 out.normals.push(tag_text(v, "ny", "normal without ny")?);
@@ -446,8 +499,14 @@ fn load_mesh_vertices(node: &XmlElement) -> Result<Vertices, AmfError> {
 }
 
 fn load_object(node: &XmlElement) -> Result<(String, ObjectData), AmfError> {
-    let obj_id = node.attr("id").ok_or(AmfError::Malformed("object without id"))?.to_owned();
-    let mut loaded = ObjectData { name: "amfobject".to_owned(), meshes: Vec::new() };
+    let obj_id = node
+        .attr("id")
+        .ok_or(AmfError::Malformed("object without id"))?
+        .to_owned();
+    let mut loaded = ObjectData {
+        name: "amfobject".to_owned(),
+        meshes: Vec::new(),
+    };
     let mut curr_color = None;
     for el in node.elements() {
         if el.name == "metadata" {
@@ -457,7 +516,13 @@ fn load_object(node: &XmlElement) -> Result<(String, ObjectData), AmfError> {
         } else if el.name == "color" {
             curr_color = Some(load_color(el));
         } else if el.name == "mesh" {
-            let mut mesh = MeshData { vertices: Vec::new(), normals: Vec::new(), colors: Vec::new(), volumes: Vec::new(), color: curr_color };
+            let mut mesh = MeshData {
+                vertices: Vec::new(),
+                normals: Vec::new(),
+                colors: Vec::new(),
+                volumes: Vec::new(),
+                color: curr_color,
+            };
             for m in el.elements() {
                 if m.name == "vertices" {
                     let v = load_mesh_vertices(m)?;
@@ -475,9 +540,15 @@ fn load_object(node: &XmlElement) -> Result<(String, ObjectData), AmfError> {
 }
 
 fn load_constellation(node: &XmlElement) -> AmfConstellation {
-    let mut out = AmfConstellation { id: node.attr("id").map(str::to_owned), instances: Vec::new() };
+    let mut out = AmfConstellation {
+        id: node.attr("id").map(str::to_owned),
+        instances: Vec::new(),
+    };
     for inst in node.elements().filter(|e| e.name == "instance") {
-        let mut instance = AmfInstance { object_id: inst.attr("objectid").map(str::to_owned), ..Default::default() };
+        let mut instance = AmfInstance {
+            object_id: inst.attr("objectid").map(str::to_owned),
+            ..Default::default()
+        };
         for c in inst.elements() {
             let v = js_parse_float(&c.text());
             match c.name.as_str() {
@@ -503,7 +574,9 @@ fn to_f32_attribute(values: &[String], scale: f32, normalize: bool) -> Result<Ve
     if !out.len().is_multiple_of(3) {
         // Float32BufferAttribute tolerates a partial item; the crate
         // attribute does not.
-        return Err(AmfError::Malformed("vertex component count not a multiple of 3"));
+        return Err(AmfError::Malformed(
+            "vertex component count not a multiple of 3",
+        ));
     }
     if normalize {
         for n in out.as_chunks_mut::<3>().0 {
@@ -591,7 +664,11 @@ fn parse_decimal(s: &str) -> f64 {
         Some(b'+') => (false, &s[1..]),
         _ => (false, s),
     };
-    let v = if body == "Infinity" { f64::INFINITY } else { body.parse::<f64>().unwrap_or(f64::NAN) };
+    let v = if body == "Infinity" {
+        f64::INFINITY
+    } else {
+        body.parse::<f64>().unwrap_or(f64::NAN)
+    };
     if neg {
         -v
     } else {
@@ -621,7 +698,9 @@ pub(crate) fn js_to_number(s: &str) -> f64 {
             if rest.is_empty() || !rest.chars().all(|c| c.is_digit(radix)) {
                 return f64::NAN;
             }
-            return rest.chars().fold(0.0, |acc, c| acc * f64::from(radix) + f64::from(c.to_digit(radix).unwrap_or(0)));
+            return rest.chars().fold(0.0, |acc, c| {
+                acc * f64::from(radix) + f64::from(c.to_digit(radix).unwrap_or(0))
+            });
         }
     }
     if decimal_prefix_len(s) != s.len() {
@@ -677,7 +756,11 @@ pub(crate) fn js_int_to_string(n: f64) -> String {
     if n.is_nan() {
         "NaN".to_owned()
     } else if n.is_infinite() {
-        if n > 0.0 { "Infinity".to_owned() } else { "-Infinity".to_owned() }
+        if n > 0.0 {
+            "Infinity".to_owned()
+        } else {
+            "-Infinity".to_owned()
+        }
     } else if n == 0.0 {
         "0".to_owned()
     } else if n.abs() < 1e21 {

@@ -186,9 +186,23 @@ fn parse_v2(header: &[u32; 13]) -> Result<PvrDatas, PvrError> {
     let format_flags = flags & TYPE_MASK;
     let has_alpha = bitmask_alpha > 0;
     let (bpp, format) = if format_flags == PVRTC_4 {
-        (4, if has_alpha { PvrFormat::RgbaPvrtc4bppV1 } else { PvrFormat::RgbPvrtc4bppV1 })
+        (
+            4,
+            if has_alpha {
+                PvrFormat::RgbaPvrtc4bppV1
+            } else {
+                PvrFormat::RgbPvrtc4bppV1
+            },
+        )
     } else if format_flags == PVRTC_2 {
-        (2, if has_alpha { PvrFormat::RgbaPvrtc2bppV1 } else { PvrFormat::RgbPvrtc2bppV1 })
+        (
+            2,
+            if has_alpha {
+                PvrFormat::RgbaPvrtc2bppV1
+            } else {
+                PvrFormat::RgbPvrtc2bppV1
+            },
+        )
     } else {
         return Err(PvrError::Unsupported("unknown PVR v2 format"));
     };
@@ -212,10 +226,17 @@ fn js_mip_extent(extent: u32, level: u64) -> u32 {
 }
 
 fn extract(buffer: &[u8], datas: &PvrDatas) -> Result<PvrTextureData, PvrError> {
-    let (block_width, block_height) = if datas.bpp == 2 { (8.0f64, 4.0f64) } else { (4.0, 4.0) };
+    let (block_width, block_height) = if datas.bpp == 2 {
+        (8.0f64, 4.0f64)
+    } else {
+        (4.0, 4.0)
+    };
     let block_size = (block_width * block_height) * f64::from(datas.bpp) / 8.0;
     let num_surfs = u64::from(datas.num_surfaces);
-    let count = datas.num_mipmaps.checked_mul(num_surfs).ok_or(PvrError::Limit)?;
+    let count = datas
+        .num_mipmaps
+        .checked_mul(num_surfs)
+        .ok_or(PvrError::Limit)?;
     // Every mip is at least 2x2 blocks of `block_size` bytes, all read
     // sequentially, so the entry count is bounded by the remaining bytes.
     let min_size = (4.0 * block_size) as u64;
@@ -251,8 +272,14 @@ fn extract(buffer: &[u8], datas: &PvrDatas) -> Result<PvrTextureData, PvrError> 
                 let (start, end) = (start as usize, end as usize);
                 let slot = usize::try_from(surf_index * datas.num_mipmaps + mip_level)
                     .map_err(|_| PvrError::Limit)?;
-                let entry = mipmaps.get_mut(slot).ok_or(PvrError::Malformed("mip index"))?;
-                *entry = PvrMip { data: buffer[start..end].to_vec(), width: s_width, height: s_height };
+                let entry = mipmaps
+                    .get_mut(slot)
+                    .ok_or(PvrError::Malformed("mip index"))?;
+                *entry = PvrMip {
+                    data: buffer[start..end].to_vec(),
+                    width: s_width,
+                    height: s_height,
+                };
                 data_offset += data_size;
             }
         }

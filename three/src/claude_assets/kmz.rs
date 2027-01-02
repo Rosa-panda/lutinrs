@@ -77,7 +77,10 @@ pub struct KmzResult {
 impl KmzResult {
     /// `findFile( url )`: the first entry whose name ends with `url`.
     pub fn find_file(&self, url: &str) -> Option<&[u8]> {
-        self.resources.iter().find(|(path, _)| path.ends_with(url)).map(|(_, data)| data.as_slice())
+        self.resources
+            .iter()
+            .find(|(path, _)| path.ends_with(url))
+            .map(|(_, data)| data.as_slice())
     }
 }
 
@@ -114,12 +117,24 @@ impl KMZLoader {
         }
         if !found {
             // console.error( 'KMZLoader: Couldn\'t find .dae file.' )
-            return Ok(KmzResult { collada: None, model_path: None, resources: zip });
+            return Ok(KmzResult {
+                collada: None,
+                model_path: None,
+                resources: zip,
+            });
         }
         // `new TextDecoder().decode( zip[ path ] )`; `undefined` decodes to "".
-        let text = model_path.as_ref().and_then(|p| zip.get(p)).map(|b| archive::decode_text(b)).unwrap_or_default();
+        let text = model_path
+            .as_ref()
+            .and_then(|p| zip.get(p))
+            .map(|b| archive::decode_text(b))
+            .unwrap_or_default();
         let collada = ColladaLoader::new().parse(&text, "")?;
-        Ok(KmzResult { collada: Some(collada), model_path, resources: zip })
+        Ok(KmzResult {
+            collada: Some(collada),
+            model_path,
+            resources: zip,
+        })
     }
 }
 

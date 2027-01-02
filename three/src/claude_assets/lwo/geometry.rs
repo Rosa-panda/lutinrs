@@ -15,14 +15,24 @@ const MAX_DEPTH: usize = 1024;
 
 /// Which object `parseMesh` creates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LwoMeshKind { Mesh, Points, LineSegments }
+pub enum LwoMeshKind {
+    Mesh,
+    Points,
+    LineSegments,
+}
 
 /// `PointsMaterial( { color: mat.color, size: 0.1, map: mat.map } )`.
 #[derive(Clone, Debug, PartialEq)]
-pub struct LwoPointsMaterial { pub color: [f64; 3], pub size: f64, pub map: Option<LwoTexture> }
+pub struct LwoPointsMaterial {
+    pub color: [f64; 3],
+    pub size: f64,
+    pub map: Option<LwoTexture>,
+}
 /// `LineBasicMaterial( { color: mat.color } )`.
 #[derive(Clone, Debug, PartialEq)]
-pub struct LwoLineMaterial { pub color: [f64; 3] }
+pub struct LwoLineMaterial {
+    pub color: [f64; 3],
+}
 
 /// One entry of the material array built by `getMaterials`.
 #[derive(Clone, Debug, PartialEq)]
@@ -35,7 +45,10 @@ pub enum LwoMaterialSlot {
 /// `mesh.material`: a single material when exactly one entry is truthy,
 /// otherwise the array (which may hold `undefined` entries as `None`).
 #[derive(Clone, Debug, PartialEq)]
-pub enum LwoMeshMaterial { Single(LwoMaterialSlot), Array(Vec<Option<LwoMaterialSlot>>) }
+pub enum LwoMeshMaterial {
+    Single(LwoMaterialSlot),
+    Array(Vec<Option<LwoMaterialSlot>>),
+}
 
 /// A `Mesh` / `Points` / `LineSegments` produced for one LWO layer.
 #[derive(Clone, Debug, PartialEq)]
@@ -57,23 +70,39 @@ pub struct LwoMesh {
 struct Budget(usize);
 impl Budget {
     fn take(&mut self, n: usize) -> Result<(), LwoError> {
-        self.0 = self.0.checked_add(n).filter(|&t| t <= MAX_OUTPUT_SCALARS).ok_or(LwoError::Limit)?;
+        self.0 = self
+            .0
+            .checked_add(n)
+            .filter(|&t| t <= MAX_OUTPUT_SCALARS)
+            .ok_or(LwoError::Limit)?;
         Ok(())
     }
 }
 
 /// `LWOTreeParser.parse( modelName )`.
-pub(super) fn parse_tree(tree: &IffTree, base_path: &str, model_name: &str) -> Result<LwoResult, LwoError> {
+pub(super) fn parse_tree(
+    tree: &IffTree,
+    base_path: &str,
+    model_name: &str,
+) -> Result<LwoResult, LwoError> {
     let materials = MaterialParser::new(tree, base_path).parse()?;
     let meshes = parse_layers(tree, &materials, model_name)?;
     Ok(LwoResult { materials, meshes })
 }
 
-struct Node { mesh: LwoMesh, children: Vec<usize>, depth: usize }
+struct Node {
+    mesh: LwoMesh,
+    children: Vec<usize>,
+    depth: usize,
+}
 
 /// `parseLayers`: builds every layer mesh and the parent/child hierarchy
 /// (`meshes[ layer.parent ].add( mesh )`).
-fn parse_layers(tree: &IffTree, materials: &[LwoMaterial], model_name: &str) -> Result<Vec<LwoMesh>, LwoError> {
+fn parse_layers(
+    tree: &IffTree,
+    materials: &[LwoMaterial],
+    model_name: &str,
+) -> Result<Vec<LwoMesh>, LwoError> {
     let root = IffValue::Object(ROOT);
     let layers = match tree.get_prop(Some(&root), "layers")? {
         Some(IffValue::ObjectArray(l)) => l.clone(),
@@ -86,21 +115,33 @@ fn parse_layers(tree: &IffTree, materials: &[LwoMaterial], model_name: &str) -> 
     for layer_id in layers {
         let layer = IffValue::Object(layer_id);
         let geo = tree.get_prop(Some(&layer), "geometry")?;
-        let (geometry, mat_names) = GeometryParser { tree, budget: &mut budget }.parse(geo, &layer)?;
+        let (geometry, mat_names) = GeometryParser {
+            tree,
+            budget: &mut budget,
+        }
+        .parse(geo, &layer)?;
         let mesh = parse_mesh(tree, materials, model_name, geometry, mat_names, &layer)?;
         let idx = nodes.len();
         let number = tree.get_prop(Some(&layer), "number")?;
         let parent = tree.get_prop(Some(&layer), "parent")?;
-        nodes.push(Node { mesh, children: Vec::new(), depth: 0 });
+        nodes.push(Node {
+            mesh,
+            children: Vec::new(),
+            depth: 0,
+        });
         by_number.insert(number_key(number)?, idx);
         if matches!(parent, Some(IffValue::Number(n)) if *n == -1.0) {
             finals.push(idx);
         } else {
-            let p = *by_number.get(&number_key(parent)?).ok_or(LwoError::Malformed("layer parent is not a previous layer"))?;
+            let p = *by_number
+                .get(&number_key(parent)?)
+                .ok_or(LwoError::Malformed("layer parent is not a previous layer"))?;
             // Object3D.add( this ) only logs an error.
             if p != idx {
                 let depth = nodes[p].depth + 1;
-                if depth > MAX_DEPTH { return Err(LwoError::Limit); }
+                if depth > MAX_DEPTH {
+                    return Err(LwoError::Limit);
+                }
                 nodes[idx].depth = depth;
                 nodes[p].children.push(idx);
             }
@@ -115,8 +156,14 @@ fn parse_layers(tree: &IffTree, materials: &[LwoMaterial], model_name: &str) -> 
     }
     for i in (0..built.len()).rev() {
         let mut children = Vec::with_capacity(child_lists[i].len());
-        for &c in &child_lists[i] { if let Some(m) = built[c].take() { children.push(m); } }
-        if let Some(m) = built[i].as_mut() { m.children = children; }
+        for &c in &child_lists[i] {
+            if let Some(m) = built[c].take() {
+                children.push(m);
+            }
+        }
+        if let Some(m) = built[i].as_mut() {
+            m.children = children;
+        }
     }
     Ok(finals.into_iter().filter_map(|i| built[i].take()).collect())
 }
@@ -131,7 +178,11 @@ fn number_key(v: Option<&IffValue>) -> Result<u64, LwoError> {
 
 /// JS `String( number )` for the layer numbers (u16 integers).
 fn js_number_string(n: f64) -> String {
-    if n.fract() == 0.0 && n.abs() < 1e21 { format!("{}", n as i64) } else { format!("{n}") }
+    if n.fract() == 0.0 && n.abs() < 1e21 {
+        format!("{}", n as i64)
+    } else {
+        format!("{n}")
+    }
 }
 
 /// `parseMesh` + `getMaterials` + `getMaterialByName`.
@@ -152,16 +203,26 @@ fn parse_mesh(
     };
     let mut slots: Vec<Option<LwoMaterialSlot>> = mat_names
         .iter()
-        .map(|name| name.as_ref().and_then(|n| materials.iter().position(|m| &m.name == n)).map(LwoMaterialSlot::Surface))
+        .map(|name| {
+            name.as_ref()
+                .and_then(|n| materials.iter().position(|m| &m.name == n))
+                .map(LwoMaterialSlot::Surface)
+        })
         .collect();
     if kind != LwoMeshKind::Mesh {
         for slot in &mut slots {
             let Some(LwoMaterialSlot::Surface(i)) = *slot else {
-                return Err(LwoError::Malformed("points/lines layer references an unknown surface"));
+                return Err(LwoError::Malformed(
+                    "points/lines layer references an unknown surface",
+                ));
             };
             let mat = &materials[i];
             *slot = Some(if kind == LwoMeshKind::Points {
-                LwoMaterialSlot::Points(LwoPointsMaterial { color: mat.color, size: 0.1, map: mat.map.clone() })
+                LwoMaterialSlot::Points(LwoPointsMaterial {
+                    color: mat.color,
+                    size: 0.1,
+                    map: mat.map.clone(),
+                })
             } else {
                 LwoMaterialSlot::Line(LwoLineMaterial { color: mat.color })
             });
@@ -169,7 +230,13 @@ fn parse_mesh(
     }
     let truthy_count = slots.iter().filter(|s| s.is_some()).count();
     let material = if truthy_count == 1 {
-        LwoMeshMaterial::Single(slots.into_iter().flatten().next().ok_or(LwoError::Malformed("material slot"))?)
+        LwoMeshMaterial::Single(
+            slots
+                .into_iter()
+                .flatten()
+                .next()
+                .ok_or(LwoError::Malformed("material slot"))?,
+        )
     } else {
         LwoMeshMaterial::Array(slots)
     };
@@ -179,17 +246,32 @@ fn parse_mesh(
             _ => return Err(LwoError::Malformed("layer name is not a string")),
         },
         _ => {
-            let number = match tree.get_prop(Some(layer), "number")? { Some(IffValue::Number(n)) => *n, _ => f64::NAN };
+            let number = match tree.get_prop(Some(layer), "number")? {
+                Some(IffValue::Number(n)) => *n,
+                _ => f64::NAN,
+            };
             format!("{model_name}_layer_{}", js_number_string(number))
         }
     };
     let pivot = match tree.get_prop(Some(layer), "pivot")? {
         Some(IffValue::F32Array(p)) if p.len() >= 3 => {
-            if p[0] != 0.0 || p[1] != 0.0 || p[2] != 0.0 { Some([f64::from(p[0]), f64::from(p[1]), f64::from(p[2])]) } else { None }
+            if p[0] != 0.0 || p[1] != 0.0 || p[2] != 0.0 {
+                Some([f64::from(p[0]), f64::from(p[1]), f64::from(p[2])])
+            } else {
+                None
+            }
         }
         _ => return Err(LwoError::Malformed("layer pivot")),
     };
-    Ok(LwoMesh { kind, name, geometry, mat_names, material, pivot, children: Vec::new() })
+    Ok(LwoMesh {
+        kind,
+        name,
+        geometry,
+        mat_names,
+        material,
+        pivot,
+        children: Vec::new(),
+    })
 }
 
 struct GeometryParser<'t, 'b> {
@@ -197,14 +279,20 @@ struct GeometryParser<'t, 'b> {
     budget: &'b mut Budget,
 }
 
-fn index_array<'t>(v: Option<&'t IffValue>, what: &'static str) -> Result<Option<&'t [u32]>, LwoError> {
+fn index_array<'t>(
+    v: Option<&'t IffValue>,
+    what: &'static str,
+) -> Result<Option<&'t [u32]>, LwoError> {
     match v {
         None | Some(IffValue::Undefined) => Ok(None),
         Some(IffValue::IndexArray(a)) => Ok(Some(a)),
         _ => Err(LwoError::Malformed(what)),
     }
 }
-fn f32_array<'t>(v: Option<&'t IffValue>, what: &'static str) -> Result<Option<&'t [f32]>, LwoError> {
+fn f32_array<'t>(
+    v: Option<&'t IffValue>,
+    what: &'static str,
+) -> Result<Option<&'t [f32]>, LwoError> {
     match v {
         None | Some(IffValue::Undefined) => Ok(None),
         Some(IffValue::F32Array(a)) => Ok(Some(a)),
@@ -217,20 +305,29 @@ fn attr(array: Vec<f32>, item_size: usize) -> Result<BufferAttribute<f32>, LwoEr
 
 impl GeometryParser<'_, '_> {
     /// `GeometryParser.parse( geoData, layer )`.
-    fn parse(&mut self, geo: Option<&IffValue>, layer: &IffValue) -> Result<(BufferGeometryData, Vec<Option<String>>), LwoError> {
+    fn parse(
+        &mut self,
+        geo: Option<&IffValue>,
+        layer: &IffValue,
+    ) -> Result<(BufferGeometryData, Vec<Option<String>>), LwoError> {
         let tree = self.tree;
         // new Float32BufferAttribute( geoData.points, 3 ): undefined -> empty.
-        let positions: Vec<f32> = f32_array(tree.get_prop(geo, "points")?, "geometry points")?.map_or_else(Vec::new, <[f32]>::to_vec);
+        let positions: Vec<f32> = f32_array(tree.get_prop(geo, "points")?, "geometry points")?
+            .map_or_else(Vec::new, <[f32]>::to_vec);
         self.budget.take(positions.len())?;
-        let dims = index_array(tree.get_prop(geo, "polygonDimensions")?, "polygonDimensions")?
-            .ok_or(LwoError::Malformed("polygonDimensions is undefined"))?;
+        let dims = index_array(
+            tree.get_prop(geo, "polygonDimensions")?,
+            "polygonDimensions",
+        )?
+        .ok_or(LwoError::Malformed("polygonDimensions is undefined"))?;
         let vertex_indices = index_array(tree.get_prop(geo, "vertexIndices")?, "vertexIndices")?;
         let indices = self.split_indices(vertex_indices, dims)?;
 
         let mut geometry = BufferGeometryData::new();
         let vertex_count = positions.len() / 3;
         let ty = tree.get_prop(geo, "type")?;
-        let material_indices = index_array(tree.get_prop(geo, "materialIndices")?, "materialIndices")?;
+        let material_indices =
+            index_array(tree.get_prop(geo, "materialIndices")?, "materialIndices")?;
         let mat_names = self.parse_groups(&mut geometry, ty, dims, material_indices)?;
 
         let normals = compute_vertex_normals(&positions, &indices);
@@ -238,10 +335,18 @@ impl GeometryParser<'_, '_> {
         let uvs = self.parse_uvs(layer, vertex_count)?;
         let morphs = self.parse_morph_targets(layer, &positions)?;
 
-        geometry.set_attribute("position", attr(positions, 3)?).map_err(LwoError::Attribute)?;
-        geometry.set_index(Some(indices)).map_err(LwoError::Attribute)?;
-        geometry.set_attribute("normal", attr(normals, 3)?).map_err(LwoError::Attribute)?;
-        geometry.set_attribute("uv", attr(uvs, 2)?).map_err(LwoError::Attribute)?;
+        geometry
+            .set_attribute("position", attr(positions, 3)?)
+            .map_err(LwoError::Attribute)?;
+        geometry
+            .set_index(Some(indices))
+            .map_err(LwoError::Attribute)?;
+        geometry
+            .set_attribute("normal", attr(normals, 3)?)
+            .map_err(LwoError::Attribute)?;
+        geometry
+            .set_attribute("uv", attr(uvs, 2)?)
+            .map_err(LwoError::Attribute)?;
         if !morphs.is_empty() {
             let mut list = Vec::with_capacity(morphs.len());
             for (name, points) in morphs {
@@ -249,7 +354,9 @@ impl GeometryParser<'_, '_> {
                 a.name = name;
                 list.push(AttributeData::from(a));
             }
-            geometry.morph_attributes.insert("position".to_owned(), list);
+            geometry
+                .morph_attributes
+                .insert("position".to_owned(), list);
         }
         geometry.morph_targets_relative = false;
         Ok((geometry, mat_names))
@@ -258,7 +365,11 @@ impl GeometryParser<'_, '_> {
     /// `splitIndices`: triangles/lines/points as is, quads as two triangles,
     /// larger polygons as a fan. Missing entries become 0 (Uint16/32 array
     /// conversion of `undefined`).
-    fn split_indices(&mut self, indices: Option<&[u32]>, dims: &[u32]) -> Result<Vec<u32>, LwoError> {
+    fn split_indices(
+        &mut self,
+        indices: Option<&[u32]>,
+        dims: &[u32],
+    ) -> Result<Vec<u32>, LwoError> {
         let mut out = Vec::new();
         let at = |i: usize| -> Result<u32, LwoError> {
             let list = indices.ok_or(LwoError::Malformed("vertexIndices is undefined"))?;
@@ -270,12 +381,23 @@ impl GeometryParser<'_, '_> {
             let added = if d < 4 { d } else { 3 * (d - 2) };
             self.budget.take(added)?;
             if d < 4 {
-                for k in 0..d { out.push(at(i + k)?); }
+                for k in 0..d {
+                    out.push(at(i + k)?);
+                }
             } else if d == 4 {
-                out.extend([at(i)?, at(i + 1)?, at(i + 2)?, at(i)?, at(i + 2)?, at(i + 3)?]);
+                out.extend([
+                    at(i)?,
+                    at(i + 1)?,
+                    at(i + 2)?,
+                    at(i)?,
+                    at(i + 2)?,
+                    at(i + 3)?,
+                ]);
             } else {
                 // JS warns: polygons with greater than 4 sides are not supported.
-                for k in 1..d - 1 { out.extend([at(i)?, at(i + k)?, at(i + k + 1)?]); }
+                for k in 1..d - 1 {
+                    out.extend([at(i)?, at(i + k)?, at(i + k + 1)?]);
+                }
             }
             i += d;
         }
@@ -309,7 +431,12 @@ impl GeometryParser<'_, '_> {
         let remapped = self.split_material_indices(dims, material_indices)?;
         let mut mat_names: Vec<Option<String>> = Vec::new();
         let set_name = |names: &mut Vec<Option<String>>, i: usize, v: Option<String>| {
-            if i < names.len() { names[i] = v; } else { names.resize(i, None); names.push(v); }
+            if i < names.len() {
+                names[i] = v;
+            } else {
+                names.resize(i, None);
+                names.push(v);
+            }
         };
         let mut index_num = 0usize;
         let mut index_pairs: HashMap<String, usize> = HashMap::new();
@@ -321,8 +448,12 @@ impl GeometryParser<'_, '_> {
         let mut groups = 0usize;
         for (pair, i) in (0..remapped.len()).step_by(2).enumerate() {
             material_index = remapped.get(i + 1).copied().flatten();
-            if pair == 0 { set_name(&mut mat_names, index_num, tag(material_index)?); }
-            if prev.is_none() { prev = material_index; }
+            if pair == 0 {
+                set_name(&mut mat_names, index_num, tag(material_index)?);
+            }
+            if prev.is_none() {
+                prev = material_index;
+            }
             let prev_mi = prev;
             if material_index != prev_mi {
                 let prev_tag = tag(prev_mi)?;
@@ -335,7 +466,9 @@ impl GeometryParser<'_, '_> {
                         index_num - 1
                     }
                 };
-                geometry.add_group(prev_start, current_count, current_index).map_err(LwoError::Attribute)?;
+                geometry
+                    .add_group(prev_start, current_count, current_index)
+                    .map_err(LwoError::Attribute)?;
                 groups += 1;
                 prev_start += current_count;
                 prev = material_index;
@@ -353,22 +486,36 @@ impl GeometryParser<'_, '_> {
                     index_num
                 }
             };
-            geometry.add_group(prev_start, current_count, current_index).map_err(LwoError::Attribute)?;
+            geometry
+                .add_group(prev_start, current_count, current_index)
+                .map_err(LwoError::Attribute)?;
         }
         Ok(mat_names)
     }
 
     /// `splitMaterialIndices`: one (polygon, material) pair per output
     /// triangle; pairs past the PTAG data are `undefined`.
-    fn split_material_indices(&mut self, dims: &[u32], indices: Option<&[u32]>) -> Result<Vec<Option<u32>>, LwoError> {
+    fn split_material_indices(
+        &mut self,
+        dims: &[u32],
+        indices: Option<&[u32]>,
+    ) -> Result<Vec<Option<u32>>, LwoError> {
         let mut out = Vec::new();
         for (i, &dim) in dims.iter().enumerate() {
             let list = indices.ok_or(LwoError::Malformed("PTAG SURF missing for polygons"))?;
             let a = list.get(i * 2).copied();
             let b = list.get(i * 2 + 1).copied();
-            let repeat = if dim <= 3 { 1 } else if dim == 4 { 2 } else { dim as usize - 2 };
+            let repeat = if dim <= 3 {
+                1
+            } else if dim == 4 {
+                2
+            } else {
+                dim as usize - 2
+            };
             self.budget.take(repeat * 2)?;
-            for _ in 0..repeat { out.extend([a, b]); }
+            for _ in 0..repeat {
+                out.extend([a, b]);
+            }
         }
         Ok(out)
     }
@@ -382,11 +529,14 @@ impl GeometryParser<'_, '_> {
         let mut remapped = vec![0f32; vertex_count * 2];
         self.budget.take(remapped.len())?;
         if let Some(IffValue::Object(id)) = tree.get_prop(Some(layer), "uvs")? {
-            let maps = tree.object(*id).ok_or(LwoError::Malformed("dangling object"))?;
+            let maps = tree
+                .object(*id)
+                .ok_or(LwoError::Malformed("dangling object"))?;
             for (_, entry) in maps.iter_js() {
                 let uvs = f32_array(tree.get_prop(Some(entry), "uvs")?, "uvs")?;
-                let uv_indices = index_array(tree.get_prop(Some(entry), "uvIndices")?, "uvIndices")?
-                    .ok_or(LwoError::Malformed("uvIndices is undefined"))?;
+                let uv_indices =
+                    index_array(tree.get_prop(Some(entry), "uvIndices")?, "uvIndices")?
+                        .ok_or(LwoError::Malformed("uvIndices is undefined"))?;
                 for (j, &i) in uv_indices.iter().enumerate() {
                     let uvs = uvs.ok_or(LwoError::Malformed("uvs is undefined"))?;
                     let base = i as usize * 2;
@@ -403,25 +553,40 @@ impl GeometryParser<'_, '_> {
     }
 
     /// `parseMorphTargets`: one absolute morph position attribute per map.
-    fn parse_morph_targets(&mut self, layer: &IffValue, positions: &[f32]) -> Result<Vec<(String, Vec<f32>)>, LwoError> {
+    fn parse_morph_targets(
+        &mut self,
+        layer: &IffValue,
+        positions: &[f32],
+    ) -> Result<Vec<(String, Vec<f32>)>, LwoError> {
         let tree = self.tree;
         let mut out = Vec::new();
-        let Some(IffValue::Object(id)) = tree.get_prop(Some(layer), "morphTargets")? else { return Ok(out) };
-        let targets = tree.object(*id).ok_or(LwoError::Malformed("dangling object"))?;
+        let Some(IffValue::Object(id)) = tree.get_prop(Some(layer), "morphTargets")? else {
+            return Ok(out);
+        };
+        let targets = tree
+            .object(*id)
+            .ok_or(LwoError::Malformed("dangling object"))?;
         for (name, entry) in targets.iter_js() {
             self.budget.take(positions.len())?;
             let mut remapped = positions.to_vec();
             let points = f32_array(tree.get_prop(Some(entry), "points")?, "morph points")?;
             let indices = index_array(tree.get_prop(Some(entry), "indices")?, "morph indices")?
                 .ok_or(LwoError::Malformed("morph indices is undefined"))?;
-            let relative = strict_eq(tree.get_prop(Some(entry), "type")?, Some(&IffValue::String("relative".into())));
+            let relative = strict_eq(
+                tree.get_prop(Some(entry), "type")?,
+                Some(&IffValue::String("relative".into())),
+            );
             for (j, &i) in indices.iter().enumerate() {
                 let points = points.ok_or(LwoError::Malformed("morph points is undefined"))?;
                 for c in 0..3 {
                     let v = points.get(j * 3 + c).copied().unwrap_or(f32::NAN);
                     // Typed-array writes outside the array are ignored.
                     if let Some(slot) = remapped.get_mut(i as usize * 3 + c) {
-                        if relative { *slot += v; } else { *slot = v; }
+                        if relative {
+                            *slot += v;
+                        } else {
+                            *slot = v;
+                        }
                     }
                 }
             }
@@ -440,7 +605,9 @@ fn compute_vertex_normals(positions: &[f32], index: &[u32]) -> Vec<f32> {
     let mut normals = vec![0f32; positions.len()];
     let read = |a: &[f32], v: Option<u32>| -> [f64; 3] {
         match v.map(|v| v as usize * 3) {
-            Some(b) if b + 2 < a.len() => [f64::from(a[b]), f64::from(a[b + 1]), f64::from(a[b + 2])],
+            Some(b) if b + 2 < a.len() => {
+                [f64::from(a[b]), f64::from(a[b + 1]), f64::from(a[b + 2])]
+            }
             _ => [f64::NAN; 3],
         }
     };
@@ -454,14 +621,20 @@ fn compute_vertex_normals(positions: &[f32], index: &[u32]) -> Vec<f32> {
         let pc = read(positions, vc);
         let cb = [pc[0] - pb[0], pc[1] - pb[1], pc[2] - pb[2]];
         let ab = [pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]];
-        let n = [cb[1] * ab[2] - cb[2] * ab[1], cb[2] * ab[0] - cb[0] * ab[2], cb[0] * ab[1] - cb[1] * ab[0]];
+        let n = [
+            cb[1] * ab[2] - cb[2] * ab[1],
+            cb[2] * ab[0] - cb[0] * ab[2],
+            cb[0] * ab[1] - cb[1] * ab[0],
+        ];
         let na = read(&normals, va);
         let nb = read(&normals, vb);
         let nc = read(&normals, vc);
         for (v, old) in [(va, na), (vb, nb), (vc, nc)] {
             if let Some(b) = v.map(|v| v as usize * 3) {
                 if b + 2 < normals.len() {
-                    for c in 0..3 { normals[b + c] = (old[c] + n[c]) as f32; }
+                    for c in 0..3 {
+                        normals[b + c] = (old[c] + n[c]) as f32;
+                    }
                 }
             }
         }
@@ -472,7 +645,9 @@ fn compute_vertex_normals(positions: &[f32], index: &[u32]) -> Vec<f32> {
         let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
         let len = if len == 0.0 || len.is_nan() { 1.0 } else { len };
         let s = 1.0 / len;
-        for c in 0..3 { chunk[c] = (v[c] * s) as f32; }
+        for c in 0..3 {
+            chunk[c] = (v[c] * s) as f32;
+        }
     }
     normals
 }

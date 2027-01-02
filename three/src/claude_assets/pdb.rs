@@ -85,36 +85,126 @@ pub struct PdbResult {
 
 /// The JS `CPK` table, in source order.
 pub const CPK: &[(&str, [u8; 3])] = &[
-    ("h", [255, 255, 255]), ("d", [255, 255, 192]), ("he", [217, 255, 255]), ("li", [204, 128, 255]),
-    ("be", [194, 255, 0]), ("b", [255, 181, 181]), ("c", [144, 144, 144]), ("n", [48, 80, 248]),
-    ("o", [255, 13, 13]), ("f", [144, 224, 80]), ("ne", [179, 227, 245]), ("na", [171, 92, 242]),
-    ("mg", [138, 255, 0]), ("al", [191, 166, 166]), ("si", [240, 200, 160]), ("p", [255, 128, 0]),
-    ("s", [255, 255, 48]), ("cl", [31, 240, 31]), ("ar", [128, 209, 227]), ("k", [143, 64, 212]),
-    ("ca", [61, 255, 0]), ("sc", [230, 230, 230]), ("ti", [191, 194, 199]), ("v", [166, 166, 171]),
-    ("cr", [138, 153, 199]), ("mn", [156, 122, 199]), ("fe", [224, 102, 51]), ("co", [240, 144, 160]),
-    ("ni", [80, 208, 80]), ("cu", [200, 128, 51]), ("zn", [125, 128, 176]), ("ga", [194, 143, 143]),
-    ("ge", [102, 143, 143]), ("as", [189, 128, 227]), ("se", [255, 161, 0]), ("br", [166, 41, 41]),
-    ("kr", [92, 184, 209]), ("rb", [112, 46, 176]), ("sr", [0, 255, 0]), ("y", [148, 255, 255]),
-    ("zr", [148, 224, 224]), ("nb", [115, 194, 201]), ("mo", [84, 181, 181]), ("tc", [59, 158, 158]),
-    ("ru", [36, 143, 143]), ("rh", [10, 125, 140]), ("pd", [0, 105, 133]), ("ag", [192, 192, 192]),
-    ("cd", [255, 217, 143]), ("in", [166, 117, 115]), ("sn", [102, 128, 128]), ("sb", [158, 99, 181]),
-    ("te", [212, 122, 0]), ("i", [148, 0, 148]), ("xe", [66, 158, 176]), ("cs", [87, 23, 143]),
-    ("ba", [0, 201, 0]), ("la", [112, 212, 255]), ("ce", [255, 255, 199]), ("pr", [217, 255, 199]),
-    ("nd", [199, 255, 199]), ("pm", [163, 255, 199]), ("sm", [143, 255, 199]), ("eu", [97, 255, 199]),
-    ("gd", [69, 255, 199]), ("tb", [48, 255, 199]), ("dy", [31, 255, 199]), ("ho", [0, 255, 156]),
-    ("er", [0, 230, 117]), ("tm", [0, 212, 82]), ("yb", [0, 191, 56]), ("lu", [0, 171, 36]),
-    ("hf", [77, 194, 255]), ("ta", [77, 166, 255]), ("w", [33, 148, 214]), ("re", [38, 125, 171]),
-    ("os", [38, 102, 150]), ("ir", [23, 84, 135]), ("pt", [208, 208, 224]), ("au", [255, 209, 35]),
-    ("hg", [184, 184, 208]), ("tl", [166, 84, 77]), ("pb", [87, 89, 97]), ("bi", [158, 79, 181]),
-    ("po", [171, 92, 0]), ("at", [117, 79, 69]), ("rn", [66, 130, 150]), ("fr", [66, 0, 102]),
-    ("ra", [0, 125, 0]), ("ac", [112, 171, 250]), ("th", [0, 186, 255]), ("pa", [0, 161, 255]),
-    ("u", [0, 143, 255]), ("np", [0, 128, 255]), ("pu", [0, 107, 255]), ("am", [84, 92, 242]),
-    ("cm", [120, 92, 227]), ("bk", [138, 79, 227]), ("cf", [161, 54, 212]), ("es", [179, 31, 212]),
-    ("fm", [179, 31, 186]), ("md", [179, 13, 166]), ("no", [189, 13, 135]), ("lr", [199, 0, 102]),
-    ("rf", [204, 0, 89]), ("db", [209, 0, 79]), ("sg", [217, 0, 69]), ("bh", [224, 0, 56]),
-    ("hs", [230, 0, 46]), ("mt", [235, 0, 38]), ("ds", [235, 0, 38]), ("rg", [235, 0, 38]),
-    ("cn", [235, 0, 38]), ("uut", [235, 0, 38]), ("uuq", [235, 0, 38]), ("uup", [235, 0, 38]),
-    ("uuh", [235, 0, 38]), ("uus", [235, 0, 38]), ("uuo", [235, 0, 38]), ("x", [255, 20, 147]),
+    ("h", [255, 255, 255]),
+    ("d", [255, 255, 192]),
+    ("he", [217, 255, 255]),
+    ("li", [204, 128, 255]),
+    ("be", [194, 255, 0]),
+    ("b", [255, 181, 181]),
+    ("c", [144, 144, 144]),
+    ("n", [48, 80, 248]),
+    ("o", [255, 13, 13]),
+    ("f", [144, 224, 80]),
+    ("ne", [179, 227, 245]),
+    ("na", [171, 92, 242]),
+    ("mg", [138, 255, 0]),
+    ("al", [191, 166, 166]),
+    ("si", [240, 200, 160]),
+    ("p", [255, 128, 0]),
+    ("s", [255, 255, 48]),
+    ("cl", [31, 240, 31]),
+    ("ar", [128, 209, 227]),
+    ("k", [143, 64, 212]),
+    ("ca", [61, 255, 0]),
+    ("sc", [230, 230, 230]),
+    ("ti", [191, 194, 199]),
+    ("v", [166, 166, 171]),
+    ("cr", [138, 153, 199]),
+    ("mn", [156, 122, 199]),
+    ("fe", [224, 102, 51]),
+    ("co", [240, 144, 160]),
+    ("ni", [80, 208, 80]),
+    ("cu", [200, 128, 51]),
+    ("zn", [125, 128, 176]),
+    ("ga", [194, 143, 143]),
+    ("ge", [102, 143, 143]),
+    ("as", [189, 128, 227]),
+    ("se", [255, 161, 0]),
+    ("br", [166, 41, 41]),
+    ("kr", [92, 184, 209]),
+    ("rb", [112, 46, 176]),
+    ("sr", [0, 255, 0]),
+    ("y", [148, 255, 255]),
+    ("zr", [148, 224, 224]),
+    ("nb", [115, 194, 201]),
+    ("mo", [84, 181, 181]),
+    ("tc", [59, 158, 158]),
+    ("ru", [36, 143, 143]),
+    ("rh", [10, 125, 140]),
+    ("pd", [0, 105, 133]),
+    ("ag", [192, 192, 192]),
+    ("cd", [255, 217, 143]),
+    ("in", [166, 117, 115]),
+    ("sn", [102, 128, 128]),
+    ("sb", [158, 99, 181]),
+    ("te", [212, 122, 0]),
+    ("i", [148, 0, 148]),
+    ("xe", [66, 158, 176]),
+    ("cs", [87, 23, 143]),
+    ("ba", [0, 201, 0]),
+    ("la", [112, 212, 255]),
+    ("ce", [255, 255, 199]),
+    ("pr", [217, 255, 199]),
+    ("nd", [199, 255, 199]),
+    ("pm", [163, 255, 199]),
+    ("sm", [143, 255, 199]),
+    ("eu", [97, 255, 199]),
+    ("gd", [69, 255, 199]),
+    ("tb", [48, 255, 199]),
+    ("dy", [31, 255, 199]),
+    ("ho", [0, 255, 156]),
+    ("er", [0, 230, 117]),
+    ("tm", [0, 212, 82]),
+    ("yb", [0, 191, 56]),
+    ("lu", [0, 171, 36]),
+    ("hf", [77, 194, 255]),
+    ("ta", [77, 166, 255]),
+    ("w", [33, 148, 214]),
+    ("re", [38, 125, 171]),
+    ("os", [38, 102, 150]),
+    ("ir", [23, 84, 135]),
+    ("pt", [208, 208, 224]),
+    ("au", [255, 209, 35]),
+    ("hg", [184, 184, 208]),
+    ("tl", [166, 84, 77]),
+    ("pb", [87, 89, 97]),
+    ("bi", [158, 79, 181]),
+    ("po", [171, 92, 0]),
+    ("at", [117, 79, 69]),
+    ("rn", [66, 130, 150]),
+    ("fr", [66, 0, 102]),
+    ("ra", [0, 125, 0]),
+    ("ac", [112, 171, 250]),
+    ("th", [0, 186, 255]),
+    ("pa", [0, 161, 255]),
+    ("u", [0, 143, 255]),
+    ("np", [0, 128, 255]),
+    ("pu", [0, 107, 255]),
+    ("am", [84, 92, 242]),
+    ("cm", [120, 92, 227]),
+    ("bk", [138, 79, 227]),
+    ("cf", [161, 54, 212]),
+    ("es", [179, 31, 212]),
+    ("fm", [179, 31, 186]),
+    ("md", [179, 13, 166]),
+    ("no", [189, 13, 135]),
+    ("lr", [199, 0, 102]),
+    ("rf", [204, 0, 89]),
+    ("db", [209, 0, 79]),
+    ("sg", [217, 0, 69]),
+    ("bh", [224, 0, 56]),
+    ("hs", [230, 0, 46]),
+    ("mt", [235, 0, 38]),
+    ("ds", [235, 0, 38]),
+    ("rg", [235, 0, 38]),
+    ("cn", [235, 0, 38]),
+    ("uut", [235, 0, 38]),
+    ("uuq", [235, 0, 38]),
+    ("uup", [235, 0, 38]),
+    ("uuh", [235, 0, 38]),
+    ("uus", [235, 0, 38]),
+    ("uuo", [235, 0, 38]),
+    ("x", [255, 20, 147]),
 ];
 
 /// JS `CPK[e]` lookup.
@@ -129,7 +219,13 @@ pub(crate) fn is_js_whitespace(c: char) -> bool {
     matches!(
         c,
         '\u{9}' | '\u{a}' | '\u{b}' | '\u{c}' | '\u{d}' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
     )
 }
 
@@ -149,7 +245,11 @@ pub(crate) fn js_parse_float(s: &str) -> f64 {
         i += 1;
     }
     if s[i..].starts_with("Infinity") {
-        return if negative { f64::NEG_INFINITY } else { f64::INFINITY };
+        return if negative {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        };
     }
     let int_start = i;
     while i < b.len() && b[i].is_ascii_digit() {
@@ -195,13 +295,19 @@ pub(crate) fn js_parse_int(s: &str) -> Option<i64> {
         Some(b'+') => (false, &s[1..]),
         _ => (false, s),
     };
-    let (radix, rest) = if rest.starts_with("0x") || rest.starts_with("0X") { (16u32, &rest[2..]) } else { (10u32, rest) };
+    let (radix, rest) = if rest.starts_with("0x") || rest.starts_with("0X") {
+        (16u32, &rest[2..])
+    } else {
+        (10u32, rest)
+    };
     let mut value: i64 = 0;
     let mut any = false;
     for c in rest.chars() {
         let Some(d) = c.to_digit(radix) else { break };
         any = true;
-        value = value.saturating_mul(i64::from(radix)).saturating_add(i64::from(d));
+        value = value
+            .saturating_mul(i64::from(radix))
+            .saturating_add(i64::from(d));
     }
     if !any {
         return None;
@@ -219,7 +325,10 @@ fn slice16(units: &[u16], start: usize, end: usize) -> String {
 fn capitalize(text: &str) -> String {
     let mut chars = text.chars();
     match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars.as_str().to_lowercase().chars()).collect(),
+        Some(first) => first
+            .to_uppercase()
+            .chain(chars.as_str().to_lowercase().chars())
+            .collect(),
         None => String::new(),
     }
 }
@@ -282,7 +391,10 @@ impl PDBLoader {
                     if let Some(eatom) = eatom.filter(|&v| v != 0) {
                         let h = hash(satom, Some(eatom));
                         if bhash.insert(h) {
-                            bonds.push((satom.map(|s| s.saturating_sub(1)), Some(eatom.saturating_sub(1))));
+                            bonds.push((
+                                satom.map(|s| s.saturating_sub(1)),
+                                Some(eatom.saturating_sub(1)),
+                            ));
                         }
                         // else: duplicate (the JS leaves bond order untouched)
                     }
@@ -306,25 +418,44 @@ impl PDBLoader {
             colors_atoms.extend(linear.to_array());
         }
         for (start, end) in &bonds {
-            let start_atom = atom_map.get(start).ok_or(PdbError::Malformed("bond start atom not found"))?;
-            let end_atom = atom_map.get(end).ok_or(PdbError::Malformed("bond end atom not found"))?;
+            let start_atom = atom_map
+                .get(start)
+                .ok_or(PdbError::Malformed("bond start atom not found"))?;
+            let end_atom = atom_map
+                .get(end)
+                .ok_or(PdbError::Malformed("bond end atom not found"))?;
             vertices_bonds.extend(atoms[*start_atom].0.map(|v| v as f32));
             vertices_bonds.extend(atoms[*end_atom].0.map(|v| v as f32));
         }
 
-        let attr = |values: Vec<f32>| BufferAttribute::new(values, 3, false).map_err(|_| PdbError::Limit);
+        let attr =
+            |values: Vec<f32>| BufferAttribute::new(values, 3, false).map_err(|_| PdbError::Limit);
         let mut geometry_atoms = BufferGeometryData::new();
-        geometry_atoms.set_attribute("position", attr(vertices_atoms)?).map_err(|_| PdbError::Limit)?;
-        geometry_atoms.set_attribute("color", attr(colors_atoms)?).map_err(|_| PdbError::Limit)?;
+        geometry_atoms
+            .set_attribute("position", attr(vertices_atoms)?)
+            .map_err(|_| PdbError::Limit)?;
+        geometry_atoms
+            .set_attribute("color", attr(colors_atoms)?)
+            .map_err(|_| PdbError::Limit)?;
         let mut geometry_bonds = BufferGeometryData::new();
-        geometry_bonds.set_attribute("position", attr(vertices_bonds)?).map_err(|_| PdbError::Limit)?;
+        geometry_bonds
+            .set_attribute("position", attr(vertices_bonds)?)
+            .map_err(|_| PdbError::Limit)?;
 
         let json = PdbJson {
             atoms: atoms
                 .into_iter()
-                .map(|(position, color, element)| PdbAtom { position, color: color.unwrap_or_default(), element })
+                .map(|(position, color, element)| PdbAtom {
+                    position,
+                    color: color.unwrap_or_default(),
+                    element,
+                })
                 .collect(),
         };
-        Ok(PdbResult { geometry_atoms, geometry_bonds, json })
+        Ok(PdbResult {
+            geometry_atoms,
+            geometry_bonds,
+            json,
+        })
     }
 }

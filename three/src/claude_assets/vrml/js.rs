@@ -79,8 +79,14 @@ pub(super) fn to_number(v: Option<&VrmlValue>) -> f64 {
 fn is_js_space(c: char) -> bool {
     matches!(
         c,
-        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}'
-            | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}'
+        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
     )
 }
 
@@ -90,12 +96,21 @@ pub(super) fn string_to_number(s: &str) -> f64 {
     if t.is_empty() {
         return 0.0;
     }
-    for (prefix, radix) in [("0x", 16), ("0X", 16), ("0o", 8), ("0O", 8), ("0b", 2), ("0B", 2)] {
+    for (prefix, radix) in [
+        ("0x", 16),
+        ("0X", 16),
+        ("0o", 8),
+        ("0O", 8),
+        ("0b", 2),
+        ("0B", 2),
+    ] {
         if let Some(d) = t.strip_prefix(prefix) {
             if d.is_empty() || !d.chars().all(|c| c.is_digit(radix)) {
                 return f64::NAN;
             }
-            return d.chars().fold(0.0, |acc, c| acc * radix as f64 + c.to_digit(radix).map_or(0.0, f64::from));
+            return d.chars().fold(0.0, |acc, c| {
+                acc * radix as f64 + c.to_digit(radix).map_or(0.0, f64::from)
+            });
         }
     }
     match t {
@@ -103,7 +118,10 @@ pub(super) fn string_to_number(s: &str) -> f64 {
         "-Infinity" => return f64::NEG_INFINITY,
         _ => {}
     }
-    if !t.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-')) {
+    if !t
+        .bytes()
+        .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-'))
+    {
         return f64::NAN;
     }
     t.parse::<f64>().unwrap_or(f64::NAN)
@@ -117,12 +135,18 @@ pub(super) fn parse_int(s: &str) -> f64 {
         Some(b'+') => (false, &t[1..]),
         _ => (false, t),
     };
-    let (radix, t) = if let Some(r) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) { (16, r) } else { (10, t) };
+    let (radix, t) = if let Some(r) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        (16, r)
+    } else {
+        (10, t)
+    };
     let digits: Vec<u32> = t.chars().map_while(|c| c.to_digit(radix)).collect();
     if digits.is_empty() {
         return f64::NAN;
     }
-    let v = digits.iter().fold(0.0, |acc, &d| acc * radix as f64 + d as f64);
+    let v = digits
+        .iter()
+        .fold(0.0, |acc, &d| acc * radix as f64 + d as f64);
     if neg {
         -v
     } else {
@@ -146,7 +170,11 @@ fn number_to_string(n: f64) -> String {
     if n.is_nan() {
         "NaN".into()
     } else if n.is_infinite() {
-        if n > 0.0 { "Infinity".into() } else { "-Infinity".into() }
+        if n > 0.0 {
+            "Infinity".into()
+        } else {
+            "-Infinity".into()
+        }
     } else if n == n.trunc() && n.abs() < 1e21 {
         format!("{}", n as i128)
     } else {
@@ -161,7 +189,10 @@ pub(super) fn strict_eq(a: Option<&VrmlValue>, b: Option<&VrmlValue>) -> bool {
         (Some(VrmlValue::Null), Some(VrmlValue::Null)) => true,
         (Some(VrmlValue::Bool(x)), Some(VrmlValue::Bool(y))) => x == y,
         (Some(VrmlValue::Number(x)), Some(VrmlValue::Number(y))) => x == y,
-        (Some(VrmlValue::String(x) | VrmlValue::Hex(x)), Some(VrmlValue::String(y) | VrmlValue::Hex(y))) => x == y,
+        (
+            Some(VrmlValue::String(x) | VrmlValue::Hex(x)),
+            Some(VrmlValue::String(y) | VrmlValue::Hex(y)),
+        ) => x == y,
         _ => false,
     }
 }

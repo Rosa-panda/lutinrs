@@ -34,7 +34,12 @@ struct Bits<'a> {
 }
 impl<'a> Bits<'a> {
     fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, pos: 0, bit: 0, nbits: 0 }
+        Self {
+            bytes,
+            pos: 0,
+            bit: 0,
+            nbits: 0,
+        }
     }
     fn need(&mut self, n: u32) -> Result<(), ArchiveError> {
         while self.nbits < n {
@@ -119,10 +124,21 @@ impl Huffman {
     }
 }
 
-const LEN_BASE: [u16; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
-const LEN_EXTRA: [u8; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
-const DIST_BASE: [u16; 30] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
-const DIST_EXTRA: [u8; 30] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+const LEN_BASE: [u16; 29] = [
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
+    163, 195, 227, 258,
+];
+const LEN_EXTRA: [u8; 29] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+];
+const DIST_BASE: [u16; 30] = [
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
+    2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+];
+const DIST_EXTRA: [u8; 30] = [
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13,
+    13,
+];
 
 fn fixed() -> Result<(Huffman, Huffman), ArchiveError> {
     let mut l = [0u8; 288];
@@ -134,7 +150,9 @@ fn fixed() -> Result<(Huffman, Huffman), ArchiveError> {
 }
 
 fn dynamic(bits: &mut Bits<'_>) -> Result<(Huffman, Huffman), ArchiveError> {
-    const ORDER: [usize; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+    const ORDER: [usize; 19] = [
+        16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+    ];
     let hlit = bits.read(5)? as usize + 257;
     let hdist = bits.read(5)? as usize + 1;
     let hclen = bits.read(4)? as usize + 4;
@@ -152,7 +170,9 @@ fn dynamic(bits: &mut Bits<'_>) -> Result<(Huffman, Huffman), ArchiveError> {
         match sym {
             0..=15 => lens.push(sym as u8),
             16 => {
-                let prev = *lens.last().ok_or(ArchiveError::Malformed("repeat without length"))?;
+                let prev = *lens
+                    .last()
+                    .ok_or(ArchiveError::Malformed("repeat without length"))?;
                 let n = bits.read(2)? as usize + 3;
                 lens.extend(std::iter::repeat_n(prev, n));
             }
@@ -193,12 +213,23 @@ pub fn inflate_raw(input: &[u8], limit: usize) -> Result<(Vec<u8>, usize), Archi
                     return Err(ArchiveError::Limit);
                 }
                 let start = bits.byte_pos();
-                let chunk = input.get(start..start + len).ok_or(ArchiveError::Truncated)?;
+                let chunk = input
+                    .get(start..start + len)
+                    .ok_or(ArchiveError::Truncated)?;
                 out.extend_from_slice(chunk);
-                bits = Bits { bytes: input, pos: start + len, bit: 0, nbits: 0 };
+                bits = Bits {
+                    bytes: input,
+                    pos: start + len,
+                    bit: 0,
+                    nbits: 0,
+                };
             }
             t @ (1 | 2) => {
-                let (lit, dist) = if t == 1 { fixed()? } else { dynamic(&mut bits)? };
+                let (lit, dist) = if t == 1 {
+                    fixed()?
+                } else {
+                    dynamic(&mut bits)?
+                };
                 loop {
                     let sym = lit.decode(&mut bits)? as usize;
                     if sym < 256 {
@@ -213,12 +244,14 @@ pub fn inflate_raw(input: &[u8], limit: usize) -> Result<(Vec<u8>, usize), Archi
                         if i >= 29 {
                             return Err(ArchiveError::Malformed("length symbol"));
                         }
-                        let len = LEN_BASE[i] as usize + bits.read(u32::from(LEN_EXTRA[i]))? as usize;
+                        let len =
+                            LEN_BASE[i] as usize + bits.read(u32::from(LEN_EXTRA[i]))? as usize;
                         let d = dist.decode(&mut bits)? as usize;
                         if d >= 30 {
                             return Err(ArchiveError::Malformed("distance symbol"));
                         }
-                        let distance = DIST_BASE[d] as usize + bits.read(u32::from(DIST_EXTRA[d]))? as usize;
+                        let distance =
+                            DIST_BASE[d] as usize + bits.read(u32::from(DIST_EXTRA[d]))? as usize;
                         if distance > out.len() {
                             return Err(ArchiveError::Malformed("distance too far back"));
                         }
@@ -261,7 +294,11 @@ fn crc_table() -> [u32; 256] {
     for (i, v) in t.iter_mut().enumerate() {
         let mut c = i as u32;
         for _ in 0..8 {
-            c = if c & 1 != 0 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 };
+            c = if c & 1 != 0 {
+                0xedb8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
         }
         *v = c;
     }
@@ -311,7 +348,12 @@ pub fn gunzip(input: &[u8], limit: usize) -> Result<Vec<u8>, ArchiveError> {
     }
     for bit in [8u8, 16] {
         if flags & bit != 0 {
-            let n = input.get(at..).ok_or(ArchiveError::Truncated)?.iter().position(|&b| b == 0).ok_or(ArchiveError::Truncated)?;
+            let n = input
+                .get(at..)
+                .ok_or(ArchiveError::Truncated)?
+                .iter()
+                .position(|&b| b == 0)
+                .ok_or(ArchiveError::Truncated)?;
             at += n + 1;
         }
     }
@@ -376,7 +418,9 @@ pub fn unzip(input: &[u8], limit: usize) -> Result<ZipEntries, ArchiveError> {
         let elen = usize::from(le16(input, at + 30)?);
         let clen = usize::from(le16(input, at + 32)?);
         let local = le32(input, at + 42)? as usize;
-        let name_bytes = input.get(at + 46..at + 46 + nlen).ok_or(ArchiveError::Truncated)?;
+        let name_bytes = input
+            .get(at + 46..at + 46 + nlen)
+            .ok_or(ArchiveError::Truncated)?;
         let name = String::from_utf8_lossy(name_bytes).into_owned();
         at += 46 + nlen + elen + clen;
         if flags & 1 != 0 {
@@ -394,7 +438,9 @@ pub fn unzip(input: &[u8], limit: usize) -> Result<ZipEntries, ArchiveError> {
         let lnlen = usize::from(le16(input, local + 26)?);
         let lelen = usize::from(le16(input, local + 28)?);
         let data_at = local + 30 + lnlen + lelen;
-        let data = input.get(data_at..data_at + csize).ok_or(ArchiveError::Truncated)?;
+        let data = input
+            .get(data_at..data_at + csize)
+            .ok_or(ArchiveError::Truncated)?;
         total = total.checked_add(usize_).ok_or(ArchiveError::Limit)?;
         if total > limit {
             return Err(ArchiveError::Limit);

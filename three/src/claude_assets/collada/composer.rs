@@ -5,11 +5,14 @@ use std::collections::{HashMap, HashSet};
 use super::m4;
 use super::parser::{first_child, parse_kinematics_transform};
 use super::{
-    js_get, key_null, key_undef, parse_id, srgb_to_linear, truthy, ColladaColorSpace, ColladaEffectParameter, ColladaEffectParameterValue,
-    ColladaEffectProfile, ColladaEffectTexture, ColladaError, ColladaGeometry, ColladaGeometryData, ColladaJointBinding, ColladaKinematics,
-    ColladaLibrary, ColladaLight, ColladaLightKind, ColladaMaterial, ColladaMaterialData, ColladaMaterialKind, ColladaMatrix, ColladaNodeData,
-    ColladaObject, ColladaObjectKind, ColladaPrimitive, ColladaResult, ColladaSide, ColladaSkeleton, ColladaSkinData, ColladaSkinJoint,
-    ColladaSource, ColladaSourceArray, ColladaTexture, ColladaTextureLoaderKind, ColladaTransform, ColladaWrapping, JsMap,
+    js_get, key_null, key_undef, parse_id, srgb_to_linear, truthy, ColladaColorSpace,
+    ColladaEffectParameter, ColladaEffectParameterValue, ColladaEffectProfile,
+    ColladaEffectTexture, ColladaError, ColladaGeometry, ColladaGeometryData, ColladaJointBinding,
+    ColladaKinematics, ColladaLibrary, ColladaLight, ColladaLightKind, ColladaMaterial,
+    ColladaMaterialData, ColladaMaterialKind, ColladaMatrix, ColladaNodeData, ColladaObject,
+    ColladaObjectKind, ColladaPrimitive, ColladaResult, ColladaSide, ColladaSkeleton,
+    ColladaSkinData, ColladaSkinJoint, ColladaSource, ColladaSourceArray, ColladaTexture,
+    ColladaTextureLoaderKind, ColladaTransform, ColladaWrapping, JsMap,
 };
 use crate::claude_assets::xml::XmlElement;
 use crate::{AttributeData, BufferAttribute, BufferGeometryData, ShapeUtils, Vector2};
@@ -22,7 +25,14 @@ const MAX_SCALARS: usize = 1 << 26;
 /// 2^53: above this `index ++` no longer advances in JS.
 const MAX_SAFE: f64 = 9_007_199_254_740_992.0;
 const BONE_LIMIT: usize = 4;
-const PIVOT_SIDS: [&str; 6] = ["rotatePivot", "rotatePivotInverse", "rotatePivotTranslation", "scalePivot", "scalePivotInverse", "scalePivotTranslation"];
+const PIVOT_SIDS: [&str; 6] = [
+    "rotatePivot",
+    "rotatePivotInverse",
+    "rotatePivotTranslation",
+    "scalePivot",
+    "scalePivotInverse",
+    "scalePivotTranslation",
+];
 
 /// A fresh `Object3D` of the given class.
 pub(super) fn new_object(name: Option<String>, kind: ColladaObjectKind) -> ColladaObject {
@@ -234,7 +244,10 @@ impl Composer<'_> {
         obj.scale = s;
     }
     fn light_object(&mut self, light: ColladaLight) -> R<usize> {
-        let up = matches!(light.kind, ColladaLightKind::Directional | ColladaLightKind::Spot);
+        let up = matches!(
+            light.kind,
+            ColladaLightKind::Directional | ColladaLightKind::Spot
+        );
         let mut o = new_object(Some(String::new()), ColladaObjectKind::Light(light));
         if up {
             // `this.position.copy( Object3D.DEFAULT_UP ); this.updateMatrix();`
@@ -249,11 +262,17 @@ impl Composer<'_> {
 
     fn build_controller(&mut self, key: &str) -> R<ControllerBuild> {
         let data = self.lib.controllers.get(key).cloned().unwrap_or_default();
-        let mut build = ControllerBuild { id: data.id.clone(), skin: None };
+        let mut build = ControllerBuild {
+            id: data.id.clone(),
+            skin: None,
+        };
         if let Some(skin) = &data.skin {
             let (skin_build, indices, weights) = build_skin(skin, &mut self.budget)?;
-            let geometry =
-                self.lib.geometries.get_mut(&key_undef(build.id.as_deref())).ok_or(ColladaError::Malformed("controller geometry not found"))?;
+            let geometry = self
+                .lib
+                .geometries
+                .get_mut(&key_undef(build.id.as_deref()))
+                .ok_or(ColladaError::Malformed("controller geometry not found"))?;
             // we enhance the 'sources' property of the corresponding geometry with our skin data
             geometry.sources.insert("skinIndices", indices);
             geometry.sources.insert("skinWeights", weights);
@@ -266,10 +285,16 @@ impl Composer<'_> {
     // lookups
 
     fn get_material(&self, id: &str) -> R<usize> {
-        self.material_builds.get(id).copied().ok_or(ColladaError::Malformed("material not found"))
+        self.material_builds
+            .get(id)
+            .copied()
+            .ok_or(ColladaError::Malformed("material not found"))
     }
     fn get_geometry(&self, id: &str) -> R<Vec<(String, usize)>> {
-        self.geometry_builds.get(id).cloned().ok_or(ColladaError::Malformed("geometry not found"))
+        self.geometry_builds
+            .get(id)
+            .cloned()
+            .ok_or(ColladaError::Malformed("geometry not found"))
     }
     fn fallback_material(&mut self) -> R<usize> {
         if let Some(f) = self.fallback {
@@ -290,7 +315,12 @@ impl Composer<'_> {
         if let Some(&o) = self.node_builds.get(id) {
             return Ok(o);
         }
-        let data = self.lib.nodes.get(id).cloned().ok_or(ColladaError::Malformed("node not found"))?;
+        let data = self
+            .lib
+            .nodes
+            .get(id)
+            .cloned()
+            .ok_or(ColladaError::Malformed("node not found"))?;
         if self.depth >= MAX_DEPTH {
             return Err(ColladaError::Limit);
         }
@@ -318,14 +348,24 @@ impl Composer<'_> {
             }
         }
         for instance in &data.instance_controllers {
-            let controller = self.controller_builds.get(&instance.id).cloned().ok_or(ColladaError::Malformed("controller not found"))?;
+            let controller = self
+                .controller_builds
+                .get(&instance.id)
+                .cloned()
+                .ok_or(ColladaError::Malformed("controller not found"))?;
             let geometries = self.get_geometry(&key_undef(controller.id.as_deref()))?;
             let new_objects = self.build_objects(&geometries, &instance.materials)?;
             if let Some(skin) = &controller.skin {
                 let skeleton = self.build_skeleton(&instance.skeletons, &skin.joints)?;
                 for &o in &new_objects {
                     let bound = match &mut self.objects[o].kind {
-                        ColladaObjectKind::SkinnedMesh { geometry, skeleton: sk, bind_matrix, bind_matrix_inverse, .. } => {
+                        ColladaObjectKind::SkinnedMesh {
+                            geometry,
+                            skeleton: sk,
+                            bind_matrix,
+                            bind_matrix_inverse,
+                            ..
+                        } => {
                             *sk = Some(skeleton);
                             *bind_matrix = skin.bind_matrix;
                             *bind_matrix_inverse = m4::invert(&skin.bind_matrix);
@@ -358,13 +398,24 @@ impl Composer<'_> {
         let object = if data.nodes.is_empty() && objects.len() == 1 {
             objects[0]
         } else {
-            let o = self.push_object(new_object(Some(String::new()), if is_joint { ColladaObjectKind::Bone } else { ColladaObjectKind::Group }))?;
+            let o = self.push_object(new_object(
+                Some(String::new()),
+                if is_joint {
+                    ColladaObjectKind::Bone
+                } else {
+                    ColladaObjectKind::Group
+                },
+            ))?;
             for &c in &objects {
                 self.add(o, c);
             }
             o
         };
-        self.objects[object].name = if is_joint { data.sid.clone() } else { Some(data.name.clone()) };
+        self.objects[object].name = if is_joint {
+            data.sid.clone()
+        } else {
+            Some(data.name.clone())
+        };
         if !is_joint && PIVOT_SIDS.iter().any(|s| data.transforms.contains_key(s)) {
             return self.wrap_with_transform_hierarchy(object, data);
         }
@@ -372,13 +423,25 @@ impl Composer<'_> {
         Ok(object)
     }
 
-    fn wrap_with_transform_hierarchy(&mut self, content: usize, data: &ColladaNodeData) -> R<usize> {
-        let root = self.push_object(new_object(Some(data.name.clone()), ColladaObjectKind::Group))?;
+    fn wrap_with_transform_hierarchy(
+        &mut self,
+        content: usize,
+        data: &ColladaNodeData,
+    ) -> R<usize> {
+        let root = self.push_object(new_object(
+            Some(data.name.clone()),
+            ColladaObjectKind::Group,
+        ))?;
         let mut current = root;
         for sid in &data.transform_order {
-            let mut node = new_object(Some(format!("{}_{}", data.name, sid)), ColladaObjectKind::Group);
+            let mut node = new_object(
+                Some(format!("{}_{}", data.name, sid)),
+                ColladaObjectKind::Group,
+            );
             match data.transform_data.get(sid) {
-                Some(super::ColladaTransformData::Translate { x, y, z }) => node.position = [*x, *y, *z],
+                Some(super::ColladaTransformData::Translate { x, y, z }) => {
+                    node.position = [*x, *y, *z]
+                }
                 Some(super::ColladaTransformData::Rotate { axis, angle }) => {
                     node.quaternion = m4::quaternion_from_axis_angle(*axis, m4::deg_to_rad(*angle));
                     node.rotation = m4::euler_from_quaternion(node.quaternion);
@@ -403,7 +466,11 @@ impl Composer<'_> {
         Ok(root)
     }
 
-    fn build_objects(&mut self, geometries: &[(String, usize)], instance_materials: &JsMap<String>) -> R<Vec<usize>> {
+    fn build_objects(
+        &mut self,
+        geometries: &[(String, usize)],
+        instance_materials: &JsMap<String>,
+    ) -> R<Vec<usize>> {
         let mut objects = Vec::new();
         for (type_, gi) in geometries {
             let gi = *gi;
@@ -417,13 +484,20 @@ impl Composer<'_> {
             }
             let is_line = type_ == "lines" || type_ == "linestrips";
             if materials.is_empty() {
-                let kind = if is_line { ColladaMaterialKind::LineBasic } else { ColladaMaterialKind::MeshPhong };
+                let kind = if is_line {
+                    ColladaMaterialKind::LineBasic
+                } else {
+                    ColladaMaterialKind::MeshPhong
+                };
                 materials.push(self.push_material(default_material(kind))?);
             }
             if is_line {
                 for m in materials.iter_mut() {
                     let src = &self.materials[*m];
-                    if matches!(src.kind, ColladaMaterialKind::MeshPhong | ColladaMaterialKind::MeshLambert) {
+                    if matches!(
+                        src.kind,
+                        ColladaMaterialKind::MeshPhong | ColladaMaterialKind::MeshLambert
+                    ) {
                         let mut line = default_material(ColladaMaterialKind::LineBasic);
                         line.color = src.color;
                         line.opacity = src.opacity;
@@ -432,10 +506,19 @@ impl Composer<'_> {
                     }
                 }
             }
-            let skinning = self.geometries[gi].data.attributes.contains_key("skinIndex");
+            let skinning = self.geometries[gi]
+                .data
+                .attributes
+                .contains_key("skinIndex");
             let kind = match type_.as_str() {
-                "lines" => ColladaObjectKind::LineSegments { geometry: gi, materials },
-                "linestrips" => ColladaObjectKind::Line { geometry: gi, materials },
+                "lines" => ColladaObjectKind::LineSegments {
+                    geometry: gi,
+                    materials,
+                },
+                "linestrips" => ColladaObjectKind::Line {
+                    geometry: gi,
+                    materials,
+                },
                 _ if skinning => ColladaObjectKind::SkinnedMesh {
                     geometry: gi,
                     materials,
@@ -443,7 +526,10 @@ impl Composer<'_> {
                     bind_matrix: m4::IDENTITY,
                     bind_matrix_inverse: m4::IDENTITY,
                 },
-                _ => ColladaObjectKind::Mesh { geometry: gi, materials },
+                _ => ColladaObjectKind::Mesh {
+                    geometry: gi,
+                    materials,
+                },
             };
             objects.push(self.push_object(new_object(Some(String::new()), kind))?);
         }
@@ -452,11 +538,22 @@ impl Composer<'_> {
 
     /// `SkinnedMesh.normalizeSkinWeights()` on the shared geometry.
     fn normalize_skin_weights(&mut self, g: usize) {
-        if let Some(AttributeData::F32(a)) = self.geometries[g].data.attributes.get_mut("skinWeight") {
+        if let Some(AttributeData::F32(a)) =
+            self.geometries[g].data.attributes.get_mut("skinWeight")
+        {
             for v in a.array_mut().as_chunks_mut::<4>().0 {
-                let x = [f64::from(v[0]), f64::from(v[1]), f64::from(v[2]), f64::from(v[3])];
+                let x = [
+                    f64::from(v[0]),
+                    f64::from(v[1]),
+                    f64::from(v[2]),
+                    f64::from(v[3]),
+                ];
                 let scale = 1.0 / (x[0].abs() + x[1].abs() + x[2].abs() + x[3].abs());
-                let out = if scale != f64::INFINITY { x.map(|c| c * scale) } else { [1.0, 0.0, 0.0, 0.0] };
+                let out = if scale != f64::INFINITY {
+                    x.map(|c| c * scale)
+                } else {
+                    [1.0, 0.0, 0.0, 0.0]
+                };
                 for i in 0..4 {
                     v[i] = out[i] as f32;
                 }
@@ -501,7 +598,10 @@ impl Composer<'_> {
                 data.2 = true;
             }
         }
-        let mut skeleton = ColladaSkeleton { bones: Vec::with_capacity(sorted.len()), bone_inverses: Vec::with_capacity(sorted.len()) };
+        let mut skeleton = ColladaSkeleton {
+            bones: Vec::with_capacity(sorted.len()),
+            bone_inverses: Vec::with_capacity(sorted.len()),
+        };
         for s in sorted {
             // A hole in `sortedBoneData` makes the JS read `undefined.bone`.
             let b = s.ok_or(ColladaError::Malformed("skeleton joint without bone"))?;
@@ -515,11 +615,19 @@ impl Composer<'_> {
         Ok(self.skeletons.len() - 1)
     }
 
-    fn build_bone_hierarchy(&self, root: usize, joints: &[ColladaSkinJoint], bone_data: &mut Vec<(usize, ColladaMatrix, bool)>) {
+    fn build_bone_hierarchy(
+        &self,
+        root: usize,
+        joints: &[ColladaSkinJoint],
+        bone_data: &mut Vec<(usize, ColladaMatrix, bool)>,
+    ) {
         for o in self.traverse(root) {
             let obj = &self.objects[o];
             if obj.kind == ColladaObjectKind::Bone {
-                let inverse = joints.iter().find(|j| j.name.is_some() && j.name == obj.name).map_or(m4::IDENTITY, |j| j.bone_inverse);
+                let inverse = joints
+                    .iter()
+                    .find(|j| j.name.is_some() && j.name == obj.name)
+                    .map_or(m4::IDENTITY, |j| j.bone_inverse);
                 bone_data.push((o, inverse, false));
             }
         }
@@ -539,21 +647,41 @@ impl Composer<'_> {
     }
 
     fn parse_scene(&self) -> R<usize> {
-        let scene = first_child(self.collada, "scene").ok_or(ColladaError::Malformed("missing scene"))?;
-        let instance = first_child(scene, "instance_visual_scene").ok_or(ColladaError::Malformed("missing instance_visual_scene"))?;
-        let url = instance.attr("url").ok_or(ColladaError::Malformed("instance_visual_scene url"))?;
-        self.visual_scene_builds.get(&parse_id(url)).copied().ok_or(ColladaError::Malformed("visual scene not found"))
+        let scene =
+            first_child(self.collada, "scene").ok_or(ColladaError::Malformed("missing scene"))?;
+        let instance = first_child(scene, "instance_visual_scene")
+            .ok_or(ColladaError::Malformed("missing instance_visual_scene"))?;
+        let url = instance
+            .attr("url")
+            .ok_or(ColladaError::Malformed("instance_visual_scene url"))?;
+        self.visual_scene_builds
+            .get(&parse_id(url))
+            .copied()
+            .ok_or(ColladaError::Malformed("visual scene not found"))
     }
 
     // ------------------------------------------------------------------
     // kinematics
 
     fn setup_kinematics(&self) -> R<Option<ColladaKinematics>> {
-        let (Some(model_id), Some(scene_id)) = (self.lib.kinematics_models.first_key(), self.lib.kinematics_scenes.first_key()) else {
+        let (Some(model_id), Some(scene_id)) = (
+            self.lib.kinematics_models.first_key(),
+            self.lib.kinematics_scenes.first_key(),
+        ) else {
             return Ok(None);
         };
-        let model = self.lib.kinematics_models.get(&model_id).cloned().unwrap_or_default();
-        let kscene = self.lib.kinematics_scenes.get(&scene_id).cloned().unwrap_or_default();
+        let model = self
+            .lib
+            .kinematics_models
+            .get(&model_id)
+            .cloned()
+            .unwrap_or_default();
+        let kscene = self
+            .lib
+            .kinematics_scenes
+            .get(&scene_id)
+            .cloned()
+            .unwrap_or_default();
         let visual_scene = self
             .lib
             .visual_scenes
@@ -570,14 +698,27 @@ impl Composer<'_> {
                 let transforms = self.build_transform_list(parent)?;
                 for o in self.traverse(visual_scene) {
                     if self.objects[o].name.as_deref() == name {
-                        let joint = joint.clone().ok_or(ColladaError::Malformed("kinematics joint not found"))?;
+                        let joint = joint
+                            .clone()
+                            .ok_or(ColladaError::Malformed("kinematics joint not found"))?;
                         let position = joint.zero_position;
-                        joint_map.insert(joint_index.clone(), ColladaJointBinding { object: o, transforms: transforms.clone(), joint, position });
+                        joint_map.insert(
+                            joint_index.clone(),
+                            ColladaJointBinding {
+                                object: o,
+                                transforms: transforms.clone(),
+                                joint,
+                                position,
+                            },
+                        );
                     }
                 }
             }
         }
-        Ok(Some(ColladaKinematics { joints: model.joints, joint_map }))
+        Ok(Some(ColladaKinematics {
+            joints: model.joints,
+            joint_map,
+        }))
     }
 
     fn build_transform_list(&self, node: &XmlElement) -> R<Vec<ColladaTransform>> {
@@ -588,7 +729,10 @@ impl Composer<'_> {
             .ok_or(ColladaError::Malformed("transform list element not found"))?;
         let mut transforms = Vec::new();
         for child in xml.elements() {
-            if matches!(child.name.as_str(), "matrix" | "translate" | "scale" | "rotate") {
+            if matches!(
+                child.name.as_str(),
+                "matrix" | "translate" | "scale" | "rotate"
+            ) {
                 let mut t = parse_kinematics_transform(child);
                 t.sid = child.attr("sid").map(str::to_owned);
                 transforms.push(t);
@@ -608,7 +752,11 @@ fn check_selector(value: &str) -> R<()> {
 
 /// Parent of the first descendant (document order) whose attribute equals
 /// `value` (`querySelector( '[attr="value"]' ).parentElement`).
-fn find_parent_by_attr<'a>(root: &'a XmlElement, attr: &str, value: &str) -> Option<&'a XmlElement> {
+fn find_parent_by_attr<'a>(
+    root: &'a XmlElement,
+    attr: &str,
+    value: &str,
+) -> Option<&'a XmlElement> {
     let mut stack: Vec<(&XmlElement, &XmlElement)> = root.elements().map(|e| (e, root)).collect();
     stack.reverse();
     while let Some((e, parent)) = stack.pop() {
@@ -667,16 +815,27 @@ fn sort_descending(v: &mut Vec<(f64, f64)>) {
     }
 }
 
-fn build_skin(data: &ColladaSkinData, budget: &mut usize) -> R<(SkinBuild, ColladaSource, ColladaSource)> {
+fn build_skin(
+    data: &ColladaSkinData,
+    budget: &mut usize,
+) -> R<(SkinBuild, ColladaSource, ColladaSource)> {
     let missing = ColladaError::Malformed("incomplete skin");
     let vertex_weights = data.vertex_weights.as_ref().ok_or(missing.clone())?;
     let vcount = vertex_weights.vcount.as_ref().ok_or(missing.clone())?;
     let v = vertex_weights.v.as_deref();
-    let joint_offset = vertex_weights.inputs.get("JOINT").ok_or(missing.clone())?.offset;
+    let joint_offset = vertex_weights
+        .inputs
+        .get("JOINT")
+        .ok_or(missing.clone())?
+        .offset;
     let weight_input = vertex_weights.inputs.get("WEIGHT").ok_or(missing.clone())?;
     let joints = data.joints.as_ref().ok_or(missing.clone())?;
-    let joint_source = data.sources.get(&key_undef(joints.inputs.get("JOINT").map(String::as_str)));
-    let inverse_source = data.sources.get(&key_undef(joints.inputs.get("INV_BIND_MATRIX").map(String::as_str)));
+    let joint_source = data
+        .sources
+        .get(&key_undef(joints.inputs.get("JOINT").map(String::as_str)));
+    let inverse_source = data.sources.get(&key_undef(
+        joints.inputs.get("INV_BIND_MATRIX").map(String::as_str),
+    ));
     let weights = data.sources.get(&weight_input.id).ok_or(missing.clone())?;
     let mut indices = Vec::new();
     let mut weight_array = Vec::new();
@@ -725,9 +884,18 @@ fn build_skin(data: &ColladaSkinData, budget: &mut usize) -> R<(SkinBuild, Colla
         joints_out.push(ColladaSkinJoint { name, bone_inverse });
     }
     Ok((
-        SkinBuild { joints: joints_out, bind_matrix },
-        ColladaSource { array: ColladaSourceArray::Floats(indices), stride: BONE_LIMIT as f64 },
-        ColladaSource { array: ColladaSourceArray::Floats(weight_array), stride: BONE_LIMIT as f64 },
+        SkinBuild {
+            joints: joints_out,
+            bind_matrix,
+        },
+        ColladaSource {
+            array: ColladaSourceArray::Floats(indices),
+            stride: BONE_LIMIT as f64,
+        },
+        ColladaSource {
+            array: ColladaSourceArray::Floats(weight_array),
+            stride: BONE_LIMIT as f64,
+        },
     ))
 }
 
@@ -736,7 +904,10 @@ fn build_skin(data: &ColladaSkinData, budget: &mut usize) -> R<(SkinBuild, Colla
 
 fn default_material(kind: ColladaMaterialKind) -> ColladaMaterial {
     let phong = kind == ColladaMaterialKind::MeshPhong;
-    let emissive = matches!(kind, ColladaMaterialKind::MeshPhong | ColladaMaterialKind::MeshLambert);
+    let emissive = matches!(
+        kind,
+        ColladaMaterialKind::MeshPhong | ColladaMaterialKind::MeshLambert
+    );
     // `new Color( 0x111111 )` is converted from sRGB on construction.
     let spec = srgb_to_linear(17.0 / 255.0);
     ColladaMaterial {
@@ -777,8 +948,10 @@ fn get_texture(
 ) -> R<Option<ColladaTexture>> {
     let image = match profile.samplers.get(&key_null(texture.id.as_deref())) {
         Some(sampler) => {
-            let surface =
-                profile.surfaces.get(&key_undef(sampler.source.as_deref())).ok_or(ColladaError::Malformed("sampler surface not found"))?;
+            let surface = profile
+                .surfaces
+                .get(&key_undef(sampler.source.as_deref()))
+                .ok_or(ColladaError::Malformed("sampler surface not found"))?;
             get_image(lib, &key_undef(surface.init_from.as_deref()))
         }
         // Undefined sampler. Access image directly (see #12530).
@@ -789,22 +962,64 @@ fn get_texture(
         Some(i) if i > 0 => image[i + 1..].to_lowercase(),
         _ => String::new(),
     };
-    let loader = if extension == "tga" { ColladaTextureLoaderKind::Tga } else { ColladaTextureLoaderKind::Texture };
+    let loader = if extension == "tga" {
+        ColladaTextureLoaderKind::Tga
+    } else {
+        ColladaTextureLoaderKind::Texture
+    };
     let t = &texture.extra.technique;
-    let wrap = |k: &str| if t.get(k).copied().is_some_and(truthy) { ColladaWrapping::Repeat } else { ColladaWrapping::ClampToEdge };
+    let wrap = |k: &str| {
+        if t.get(k).copied().is_some_and(truthy) {
+            ColladaWrapping::Repeat
+        } else {
+            ColladaWrapping::ClampToEdge
+        }
+    };
     let or = |k: &str, d: f64| t.get(k).copied().filter(|&v| truthy(v)).unwrap_or(d);
     let (wrap_s, wrap_t, offset, repeat) = if !t.is_empty() {
-        (wrap("wrapU"), wrap("wrapV"), [or("offsetU", 0.0), or("offsetV", 0.0)], [or("repeatU", 1.0), or("repeatV", 1.0)])
+        (
+            wrap("wrapU"),
+            wrap("wrapV"),
+            [or("offsetU", 0.0), or("offsetV", 0.0)],
+            [or("repeatU", 1.0), or("repeatV", 1.0)],
+        )
     } else {
-        (ColladaWrapping::Repeat, ColladaWrapping::Repeat, [0.0, 0.0], [1.0, 1.0])
+        (
+            ColladaWrapping::Repeat,
+            ColladaWrapping::Repeat,
+            [0.0, 0.0],
+            [1.0, 1.0],
+        )
     };
-    Ok(Some(ColladaTexture { url: format!("{base}{image}"), image, loader, wrap_s, wrap_t, offset, repeat, color_space }))
+    Ok(Some(ColladaTexture {
+        url: format!("{base}{image}"),
+        image,
+        loader,
+        wrap_s,
+        wrap_t,
+        offset,
+        repeat,
+        color_space,
+    }))
 }
 
-fn build_material(lib: &ColladaLibrary, data: &ColladaMaterialData, base: &str) -> R<ColladaMaterial> {
-    let effect = lib.effects.get(&key_undef(data.url.as_deref())).ok_or(ColladaError::Malformed("material effect not found"))?;
-    let profile = effect.profile.as_ref().ok_or(ColladaError::Malformed("effect without profile_COMMON"))?;
-    let technique = profile.technique.as_ref().ok_or(ColladaError::Malformed("effect without technique"))?;
+fn build_material(
+    lib: &ColladaLibrary,
+    data: &ColladaMaterialData,
+    base: &str,
+) -> R<ColladaMaterial> {
+    let effect = lib
+        .effects
+        .get(&key_undef(data.url.as_deref()))
+        .ok_or(ColladaError::Malformed("material effect not found"))?;
+    let profile = effect
+        .profile
+        .as_ref()
+        .ok_or(ColladaError::Malformed("effect without profile_COMMON"))?;
+    let technique = profile
+        .technique
+        .as_ref()
+        .ok_or(ColladaError::Malformed("effect without technique"))?;
     let kind = match technique.type_.as_deref() {
         Some("phong" | "blinn") => ColladaMaterialKind::MeshPhong,
         Some("lambert") => ColladaMaterialKind::MeshLambert,
@@ -812,11 +1027,17 @@ fn build_material(lib: &ColladaLibrary, data: &ColladaMaterialData, base: &str) 
     };
     let mut material = default_material(kind);
     material.name = data.name.clone().unwrap_or_default();
-    let tex = |t: &ColladaEffectTexture, cs: ColladaColorSpace| get_texture(lib, profile, t, cs, base);
+    let tex =
+        |t: &ColladaEffectTexture, cs: ColladaColorSpace| get_texture(lib, profile, t, cs, base);
     // `for ( key in undefined )` is a no-op, then `parameters[ 'transparent' ]` throws.
-    let parameters = technique.parameters.as_ref().ok_or(ColladaError::Malformed("technique without parameters"))?;
+    let parameters = technique
+        .parameters
+        .as_ref()
+        .ok_or(ColladaError::Malformed("technique without parameters"))?;
     for (key, value) in parameters.iter() {
-        let ColladaEffectParameterValue::Parameter(parameter) = value else { continue };
+        let ColladaEffectParameterValue::Parameter(parameter) = value else {
+            continue;
+        };
         match key {
             "diffuse" => {
                 if let Some(c) = &parameter.color {
@@ -865,7 +1086,9 @@ fn build_material(lib: &ColladaLibrary, data: &ColladaMaterialData, base: &str) 
     material.emissive = material.emissive.map(|c| c.map(srgb_to_linear));
 
     let mut transparent = match parameters.get("transparent") {
-        Some(ColladaEffectParameterValue::Transparent { opaque, data }) => Some((opaque.clone(), data.clone())),
+        Some(ColladaEffectParameterValue::Transparent { opaque, data }) => {
+            Some((opaque.clone(), data.clone()))
+        }
         _ => None,
     };
     // Some(float) when <transparency> exists.
@@ -879,14 +1102,23 @@ fn build_material(lib: &ColladaLibrary, data: &ColladaMaterialData, base: &str) 
     }
     // <transparent> does not exist but <transparency>
     if transparent.is_none() && transparency.is_some() {
-        transparent = Some(("A_ONE".to_owned(), ColladaEffectParameter { color: Some(vec![1.0, 1.0, 1.0, 1.0]), ..Default::default() }));
+        transparent = Some((
+            "A_ONE".to_owned(),
+            ColladaEffectParameter {
+                color: Some(vec![1.0, 1.0, 1.0, 1.0]),
+                ..Default::default()
+            },
+        ));
     }
     if let (Some((opaque, data)), Some(float)) = (&transparent, transparency) {
         if data.texture.is_some() {
             // we do not set an alpha map (see #13792)
             material.transparent = true;
         } else {
-            let color = data.color.as_ref().ok_or(ColladaError::Malformed("transparent without color"))?;
+            let color = data
+                .color
+                .as_ref()
+                .ok_or(ColladaError::Malformed("transparent without color"))?;
             let f = float.unwrap_or(f64::NAN);
             match opaque.as_str() {
                 "A_ONE" => material.opacity = js_get(color, 3.0) * f,
@@ -902,10 +1134,17 @@ fn build_material(lib: &ColladaLibrary, data: &ColladaMaterialData, base: &str) 
     }
     if let Some(techniques) = technique.extra.as_ref().and_then(|e| e.technique.as_ref()) {
         if let Some(v) = techniques.double_sided {
-            material.side = if v == 1.0 { ColladaSide::Double } else { ColladaSide::Front };
+            material.side = if v == 1.0 {
+                ColladaSide::Double
+            } else {
+                ColladaSide::Front
+            };
         }
         if let Some(bump) = &techniques.bump {
-            let t = bump.texture.as_ref().ok_or(ColladaError::Malformed("extra bump without texture"))?;
+            let t = bump
+                .texture
+                .as_ref()
+                .ok_or(ColladaError::Malformed("extra bump without texture"))?;
             material.normal_map = tex(t, ColladaColorSpace::NoColorSpace)?;
             material.normal_scale = [1.0, 1.0];
         }
@@ -917,7 +1156,10 @@ fn build_material(lib: &ColladaLibrary, data: &ColladaMaterialData, base: &str) 
 // cameras and lights
 
 fn build_camera(data: &super::ColladaCameraData) -> R<(Option<String>, ColladaObjectKind)> {
-    let optics = data.optics.as_ref().ok_or(ColladaError::Malformed("camera without optics"))?;
+    let optics = data
+        .optics
+        .as_ref()
+        .ok_or(ColladaError::Malformed("camera without optics"))?;
     let empty = JsMap::new();
     let params = optics.parameters.as_ref().unwrap_or(&empty);
     let g = |k: &str| params.get(k).copied();
@@ -928,7 +1170,9 @@ fn build_camera(data: &super::ColladaCameraData) -> R<(Option<String>, ColladaOb
             let aspect = g("aspect_ratio");
             if yfov.is_none() {
                 if let (Some(x), Some(a)) = (xfov, aspect) {
-                    yfov = Some(m4::rad_to_deg(2.0 * ((m4::deg_to_rad(x) / 2.0).tan() / a).atan()));
+                    yfov = Some(m4::rad_to_deg(
+                        2.0 * ((m4::deg_to_rad(x) / 2.0).tan() / a).atan(),
+                    ));
                 }
             }
             ColladaObjectKind::PerspectiveCamera {
@@ -953,7 +1197,12 @@ fn build_camera(data: &super::ColladaCameraData) -> R<(Option<String>, ColladaOb
                 far: g("zfar").unwrap_or(2000.0),
             }
         }
-        _ => ColladaObjectKind::PerspectiveCamera { fov: 50.0, aspect: 1.0, near: 0.1, far: 2000.0 },
+        _ => ColladaObjectKind::PerspectiveCamera {
+            fov: 50.0,
+            aspect: 1.0,
+            near: 0.1,
+            far: 2000.0,
+        },
     };
     Ok((Some(data.name.clone().unwrap_or_default()), kind))
 }
@@ -966,7 +1215,10 @@ fn build_light(data: &super::ColladaLightData) -> R<ColladaLight> {
         Some("ambient") => ColladaLightKind::Ambient,
         _ => return Err(ColladaError::Malformed("light without technique")),
     };
-    let params = data.parameters.as_ref().ok_or(ColladaError::Malformed("light without parameters"))?;
+    let params = data
+        .parameters
+        .as_ref()
+        .ok_or(ColladaError::Malformed("light without parameters"))?;
     let point_like = matches!(kind, ColladaLightKind::Point | ColladaLightKind::Spot);
     let spot = kind == ColladaLightKind::Spot;
     let mut light = ColladaLight {
@@ -1000,12 +1252,18 @@ struct Acc {
 }
 impl Acc {
     fn new(stride: f64) -> Self {
-        Self { array: Vec::new(), stride }
+        Self {
+            array: Vec::new(),
+            stride,
+        }
     }
 }
 
 /// `buildGeometry( data )`: one geometry per primitive type, in first-seen order.
-fn build_geometry(data: &ColladaGeometryData, budget: &mut usize) -> R<Vec<(String, ColladaGeometry)>> {
+fn build_geometry(
+    data: &ColladaGeometryData,
+    budget: &mut usize,
+) -> R<Vec<(String, ColladaGeometry)>> {
     let mut grouped: Vec<(String, Vec<&ColladaPrimitive>)> = Vec::new();
     for p in &data.primitives {
         match grouped.iter_mut().find(|(t, _)| *t == p.type_) {
@@ -1033,7 +1291,9 @@ fn group_value(v: f64) -> R<usize> {
 }
 
 fn source<'a>(sources: &'a JsMap<ColladaSource>, id: &str) -> R<&'a ColladaSource> {
-    sources.get(id).ok_or(ColladaError::Malformed("geometry source not found"))
+    sources
+        .get(id)
+        .ok_or(ColladaError::Malformed("geometry source not found"))
 }
 
 fn build_geometry_type(
@@ -1061,7 +1321,10 @@ fn build_geometry_type(
             "lines" | "linestrips" => count = primitive.count * 2.0,
             "triangles" => count = primitive.count * 3.0,
             "polygons" | "polylist" if primitive.count > 0.0 => {
-                let vcount = primitive.vcount.as_ref().ok_or(ColladaError::Malformed("polylist without vcount"))?;
+                let vcount = primitive
+                    .vcount
+                    .as_ref()
+                    .ok_or(ColladaError::Malformed("polylist without vcount"))?;
                 if primitive.count.ceil() > vcount.len() as f64 {
                     // `vcount[ g ]` is undefined: the count becomes NaN.
                     count = f64::NAN;
@@ -1087,8 +1350,15 @@ fn build_geometry_type(
         }
         // geometry data
         let position_source = sources.get(&key_undef(vertices.get("POSITION").map(String::as_str)));
-        let position_offset = inputs.get("VERTEX").ok_or(ColladaError::Malformed("primitive without VERTEX input"))?.offset;
-        let ctx = Ctx { primitive, position_source, position_offset };
+        let position_offset = inputs
+            .get("VERTEX")
+            .ok_or(ColladaError::Malformed("primitive without VERTEX input"))?
+            .offset;
+        let ctx = Ctx {
+            primitive,
+            position_source,
+            position_offset,
+        };
         for (name, input) in inputs.iter() {
             match name {
                 "VERTEX" => {
@@ -1099,13 +1369,28 @@ fn build_geometry_type(
                                 let s = source(sources, id)?;
                                 ctx.build(s, input.offset, &mut position.array, false, budget)?;
                                 position.stride = s.stride;
-                                if let (Some(w), Some(i)) = (sources.get("skinWeights"), sources.get("skinIndices")) {
-                                    ctx.build(i, input.offset, &mut skin_index.array, false, budget)?;
-                                    ctx.build(w, input.offset, &mut skin_weight.array, false, budget)?;
+                                if let (Some(w), Some(i)) =
+                                    (sources.get("skinWeights"), sources.get("skinIndices"))
+                                {
+                                    ctx.build(
+                                        i,
+                                        input.offset,
+                                        &mut skin_index.array,
+                                        false,
+                                        budget,
+                                    )?;
+                                    ctx.build(
+                                        w,
+                                        input.offset,
+                                        &mut skin_weight.array,
+                                        false,
+                                        budget,
+                                    )?;
                                 }
                                 // see #3803
                                 if !primitive.has_uv && uvs_needs_fix {
-                                    let c = (position.array.len() - prev_length) as f64 / position.stride;
+                                    let c = (position.array.len() - prev_length) as f64
+                                        / position.stride;
                                     if c > 0.0 {
                                         if !c.is_finite() || c > (*budget / 2) as f64 {
                                             return Err(ColladaError::Limit);
@@ -1169,9 +1454,15 @@ fn build_geometry_type(
         }
     }
     // build geometry
-    for (name, acc) in
-        [("position", position), ("normal", normal), ("color", color), ("uv", uv), ("uv1", uv1), ("skinIndex", skin_index), ("skinWeight", skin_weight)]
-    {
+    for (name, acc) in [
+        ("position", position),
+        ("normal", normal),
+        ("color", color),
+        ("uv", uv),
+        ("uv1", uv1),
+        ("skinIndex", skin_index),
+        ("skinWeight", skin_weight),
+    ] {
         if !acc.array.is_empty() {
             let s = acc.stride;
             if !(s.is_finite() && s >= 1.0 && s.fract() == 0.0 && s <= 1_000_000.0) {
@@ -1181,7 +1472,11 @@ fn build_geometry_type(
             geometry.set_attribute(name, BufferAttribute::new(array, s as usize, false)?)?;
         }
     }
-    Ok(ColladaGeometry { data: geometry, primitive_type: prims.first().map(|p| p.type_.clone()).unwrap_or_default(), material_keys })
+    Ok(ColladaGeometry {
+        data: geometry,
+        primitive_type: prims.first().map(|p| p.type_.clone()).unwrap_or_default(),
+        material_keys,
+    })
 }
 
 /// The per-primitive state `buildGeometryData` reads.
@@ -1224,10 +1519,21 @@ fn js_area(c: &[[f64; 2]]) -> f64 {
 
 impl Ctx<'_> {
     fn indices(&self) -> R<&[f64]> {
-        self.primitive.p.as_deref().ok_or(ColladaError::Malformed("primitive without p"))
+        self.primitive
+            .p
+            .as_deref()
+            .ok_or(ColladaError::Malformed("primitive without p"))
     }
 
-    fn push_vector(&self, i: f64, source: &ColladaSource, offset: f64, array: &mut Vec<f64>, is_color: bool, budget: &mut usize) -> R<()> {
+    fn push_vector(
+        &self,
+        i: f64,
+        source: &ColladaSource,
+        offset: f64,
+        array: &mut Vec<f64>,
+        is_color: bool,
+        budget: &mut usize,
+    ) -> R<()> {
         let indices = self.indices()?;
         let source_stride = source.stride;
         let mut index = js_get(indices, i + offset) * source_stride;
@@ -1249,7 +1555,12 @@ impl Ctx<'_> {
         if is_color {
             // convert the vertex colors from srgb to linear if present
             let start = array.len() as f64 - source_stride;
-            let rgb = [js_get(array, start), js_get(array, start + 1.0), js_get(array, start + 2.0)].map(srgb_to_linear);
+            let rgb = [
+                js_get(array, start),
+                js_get(array, start + 1.0),
+                js_get(array, start + 2.0),
+            ]
+            .map(srgb_to_linear);
             for (k, v) in rgb.into_iter().enumerate() {
                 js_set(array, start + k as f64, v, budget)?;
             }
@@ -1258,14 +1569,28 @@ impl Ctx<'_> {
     }
 
     /// `buildGeometryData( primitive, source, offset, array, isColor )`.
-    fn build(&self, source: &ColladaSource, offset: f64, array: &mut Vec<f64>, is_color: bool, budget: &mut usize) -> R<()> {
+    fn build(
+        &self,
+        source: &ColladaSource,
+        offset: f64,
+        array: &mut Vec<f64>,
+        is_color: bool,
+        budget: &mut usize,
+    ) -> R<()> {
         let stride = self.primitive.stride;
-        let push = |i: f64, array: &mut Vec<f64>, budget: &mut usize| self.push_vector(i, source, offset, array, is_color, budget);
+        let push = |i: f64, array: &mut Vec<f64>, budget: &mut usize| {
+            self.push_vector(i, source, offset, array, is_color, budget)
+        };
         if let Some(vcount) = &self.primitive.vcount {
             let mut index = 0.0f64;
             for &count in vcount {
                 if count == 4.0 {
-                    let (a, b, c, d) = (index, index + stride, index + stride * 2.0, index + stride * 3.0);
+                    let (a, b, c, d) = (
+                        index,
+                        index + stride,
+                        index + stride * 2.0,
+                        index + stride * 3.0,
+                    );
                     for v in [a, b, d, b, c, d] {
                         push(v, array, budget)?;
                     }
@@ -1279,7 +1604,9 @@ impl Ctx<'_> {
                         return Err(ColladaError::Malformed("vcount exceeds p"));
                     }
                     let n = count.ceil() as usize;
-                    let ps = self.position_source.ok_or(ColladaError::Malformed("polygon without position source"))?;
+                    let ps = self
+                        .position_source
+                        .ok_or(ColladaError::Malformed("polygon without position source"))?;
                     // prepare vertices which represent the polygon's contour
                     let mut verts = Vec::with_capacity(n);
                     for k in 0..n {
@@ -1291,7 +1618,11 @@ impl Ctx<'_> {
                     let (va, vb, vc) = (verts[0], verts[1], verts[2]);
                     let t = [vc[0] - vb[0], vc[1] - vb[1], vc[2] - vb[2]];
                     let u = [va[0] - vb[0], va[1] - vb[1], va[2] - vb[2]];
-                    let mut nrm = [t[1] * u[2] - t[2] * u[1], t[2] * u[0] - t[0] * u[2], t[0] * u[1] - t[1] * u[0]];
+                    let mut nrm = [
+                        t[1] * u[2] - t[2] * u[1],
+                        t[2] * u[0] - t[0] * u[2],
+                        t[0] * u[1] - t[1] * u[0],
+                    ];
                     let lsq = nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2];
                     if lsq > 0.0 {
                         let s = 1.0 / lsq.sqrt();
@@ -1312,13 +1643,24 @@ impl Ctx<'_> {
                     if is_clock_wise {
                         v2.reverse();
                     }
-                    let contour: Vec<Vector2> = v2.iter().map(|p| Vector2::new(p[0] as f32, p[1] as f32)).collect();
+                    let contour: Vec<Vector2> = v2
+                        .iter()
+                        .map(|p| Vector2::new(p[0] as f32, p[1] as f32))
+                        .collect();
                     let faces = ShapeUtils::triangulate_shape(&contour, &[]).unwrap_or_default();
                     // build indices
                     for face in faces {
                         let f = face.map(f64::from);
-                        let (i0, i1, i2) = if !is_clock_wise { (f[0], f[1], f[2]) } else { (count - 1.0 - f[0], count - 1.0 - f[2], count - 1.0 - f[1]) };
-                        for v in [index + stride * i0, index + stride * i1, index + stride * i2] {
+                        let (i0, i1, i2) = if !is_clock_wise {
+                            (f[0], f[1], f[2])
+                        } else {
+                            (count - 1.0 - f[0], count - 1.0 - f[2], count - 1.0 - f[1])
+                        };
+                        for v in [
+                            index + stride * i0,
+                            index + stride * i1,
+                            index + stride * i2,
+                        ] {
                             push(v, array, budget)?;
                         }
                     }
