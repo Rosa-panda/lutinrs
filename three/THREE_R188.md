@@ -215,3 +215,9 @@ In addition to the approximate SDF grid field, `ConvexSolid` now admits exact-po
 `import_gltf_json_with_resources` / `GLTFLoader::parse_json_with_resources` accepts indexed caller-supplied PNG bytes or validated decoded TextureImage resources alongside local buffer slices. Embedded PNG handling remains; caller-decoded formats use the typed image contract. No implicit URI/filesystem/network access and no claim of native JPEG decoder. Resource counts and image memory are bounded; missing external resources report errors. Source-only.
 
 GLB input also accepts explicit `import_glb_with_images` / `GLTFLoader::parse_glb_with_images` indexed overrides for host-predecoded resources while validating the binary container normally.
+
+### KHR_mesh_quantization static import
+
+Static triangle positions, UVs, normals/tangents and signed morph deltas admit spec-allowed BYTE/SHORT normalized/unscaled integer forms when `KHR_mesh_quantization` is required, with checked vertex alignment. Existing transform and KHR_texture_transform supply dequantization; decoded normals/tangents are normalized for lighting and stored as f32, so this is not integer-storage round-trip or exact pre-normalized morph math. GLB export writes FLOAT. Validated custom semantics, skins/animation and compression are distinct; no cloud compile/test.
+
+Quantized TEXCOORD morph targets remain explicitly unsupported by the existing glTF static morph subset; the underlying native typed geometry can author custom morph components.

@@ -337,7 +337,7 @@ impl SparseAccessor<'_>{
 struct Accessor<'a> {
     data: Option<&'a [u8]>,
     count: usize, stride: usize, component: usize, components: usize,
-    size:usize,normalized:bool,sparse:Option<SparseAccessor<'a>>,
+    size:usize,normalized:bool,sparse:Option<SparseAccessor<'a>>,vertex_aligned:bool,
 }
 impl Accessor<'_> {
     fn row(&self,i:usize,cursor:&mut usize)->&[u8]{
@@ -348,16 +348,16 @@ impl Accessor<'_> {
         static ZERO:[u8;16]=[0;16];if let Some(data)=self.data{&data[i*self.stride..i*self.stride+n]}else{&ZERO[..n]}
     }
     fn values<const N: usize>(&self) -> Result<Vec<[f32; N]>, ImportError> {
-        if self.components != N || self.component!=5126&&!self.normalized{return Err(ImportError::Unsupported);}
+        if self.components != N || !matches!(self.component,5120|5121|5122|5123|5126){return Err(ImportError::Unsupported);}
         let mut out=Vec::with_capacity(self.count);let mut cursor=0;
         for i in 0..self.count{
             let row=self.row(i,&mut cursor);let mut v=[0.0;N];
             for (x,b) in v.iter_mut().zip(row.chunks_exact(self.size)){
                 *x=match self.component{
-                    5120=>(f32::from(b[0] as i8)/127.0).max(-1.0),
-                    5121=>f32::from(b[0])/255.0,
-                    5122=>(f32::from(i16::from_le_bytes([b[0],b[1]]))/32767.0).max(-1.0),
-                    5123=>f32::from(u16::from_le_bytes([b[0],b[1]]))/65535.0,
+                    5120=>{let x=f32::from(b[0] as i8);if self.normalized{(x/127.0).max(-1.0)}else{x}},
+                    5121=>{let x=f32::from(b[0]);if self.normalized{x/255.0}else{x}},
+                    5122=>{let x=f32::from(i16::from_le_bytes([b[0],b[1]]));if self.normalized{(x/32767.0).max(-1.0)}else{x}},
+                    5123=>{let x=f32::from(u16::from_le_bytes([b[0],b[1]]));if self.normalized{x/65535.0}else{x}},
                     5126=>f32::from_le_bytes([b[0],b[1],b[2],b[3]]),
                     _=>return Err(ImportError::Unsupported),
                 };
@@ -384,6 +384,7 @@ struct Reader<'a> {
     doc: &'a Json,
     buffers:Vec<&'a[u8]>,
     image_inputs:&'a[Option<GltfImageInput<'a>>],
+    quantized_mesh:bool,
     visited: Vec<bool>,
     allocated: usize,
     texture_cache:std::collections::HashMap<(usize,bool),std::sync::Arc<crate::Texture>>,
@@ -417,14 +418,14 @@ impl<'a> Reader<'a> {
         let components=match required(a,"type")?.string()?{"SCALAR"=>1,"VEC2"=>2,"VEC3"=>3,"VEC4"=>4,_=>return Err(ImportError::Unsupported)};
         let count=required(a,"count")?.uint()?;if count==0||count>16_000_000{return Err(ImportError::TooLarge);}
         let element=size*components;let start=uint(a,"byteOffset",0)?;
-        let (data,stride)=if let Some(view)=a.get("bufferView"){
+        let (data,stride,vertex_aligned)=if let Some(view)=a.get("bufferView"){
             let (view,bytes,offset)=self.buffer_view(view.uint()?)?;
             let stride=uint(view,"byteStride",element)?;
             if stride<element||!stride.is_multiple_of(size)||!start.is_multiple_of(size)||!offset.checked_add(start).ok_or(ImportError::TooLarge)?.is_multiple_of(size)||view.get("byteStride").is_some()&&(!(4..=252).contains(&stride)||!stride.is_multiple_of(4)){return Err(ImportError::InvalidAttribute);}
             let end=(count-1).checked_mul(stride).and_then(|n|n.checked_add(element)).and_then(|n|n.checked_add(start)).ok_or(ImportError::TooLarge)?;
-            (Some(bytes.get(start..end).ok_or(ImportError::InvalidAttribute)?),stride)
+            (Some(bytes.get(start..end).ok_or(ImportError::InvalidAttribute)?),stride,stride.is_multiple_of(4)&&start.is_multiple_of(4)&&offset.checked_add(start).ok_or(ImportError::TooLarge)?.is_multiple_of(4))
         }else{
-            if start!=0||a.get("sparse").is_none(){return Err(ImportError::InvalidAttribute);}(None,element)
+            if start!=0||a.get("sparse").is_none(){return Err(ImportError::InvalidAttribute);}(None,element,true)
         };
         let sparse=if let Some(s)=a.get("sparse"){
             let n=required(s,"count")?.uint()?;if n==0||n>count{return Err(ImportError::InvalidAttribute);}
@@ -443,7 +444,7 @@ impl<'a> Reader<'a> {
             for i in 0..n{let index=s.index_at(i);if index>=count||previous.is_some_and(|p|index<=p){return Err(ImportError::InvalidAttribute);}previous=Some(index);}
             Some(s)
         }else{None};
-        Ok(Accessor{data,count,stride,component,components,size,normalized,sparse})
+        Ok(Accessor{data,count,stride,component,components,size,normalized,sparse,vertex_aligned})
     }
     fn floats<const N: usize>(&mut self, index: usize) -> Result<Vec<[f32; N]>, ImportError> {
         let a = self.accessor(index)?;
@@ -637,12 +638,26 @@ impl<'a> Reader<'a> {
         geometry.validate()?;
         Ok((geometry, mat))
     }
+    fn quantized_attribute(&self,semantic:&str,a:&Accessor<'_>,morph:bool)->Result<(),ImportError>{
+        if a.component==5126&&!a.normalized{return Ok(());}
+        if !self.quantized_mesh||!a.vertex_aligned{return Err(ImportError::UnsupportedFeature("missing required KHR_mesh_quantization or unaligned attribute".into()));}
+        let signed=matches!(a.component,5120|5122);let small=matches!(a.component,5120|5121|5122|5123);
+        let valid=match semantic{
+            "POSITION"=>if morph{signed}else{small},
+            "NORMAL"|"TANGENT"=>signed&&a.normalized,
+            name if name.starts_with("TEXCOORD_")=>if morph{signed&&!a.normalized}else{small},
+            _=>false,
+        };
+        if !valid{return Err(ImportError::InvalidAttribute);}Ok(())
+    }
     fn needs_typed(&self,p:&Json)->Result<bool,ImportError>{
         if p.get("targets").is_some(){return Ok(true);}
         let attrs=required(p,"attributes")?;
         for(k,v)in attrs.object()?{
             if !matches!(k.as_str(),"POSITION"|"NORMAL"|"TEXCOORD_0"|"COLOR_0"){return Ok(true);}
-            if k=="COLOR_0"&&self.accessor(v.uint()?)?.components==4{return Ok(true);}
+            let a=self.accessor(v.uint()?)?;
+            if k=="COLOR_0"&&a.components==4{return Ok(true);}
+            if matches!(k.as_str(),"POSITION"|"NORMAL")&&a.component!=5126||k=="TEXCOORD_0"&&a.component!=5126&&(!matches!(a.component,5121|5123)||!a.normalized){return Ok(true);}
         }
         if let Some(i)=p.get("material"){let m=array(self.doc,"materials")?.get(i.uint()?).ok_or(ImportError::InvalidReference)?;let pbr=m.get("pbrMetallicRoughness");
             for info in [pbr.and_then(|p|p.get("baseColorTexture")),pbr.and_then(|p|p.get("metallicRoughnessTexture")),m.get("normalTexture"),m.get("occlusionTexture"),m.get("emissiveTexture")].into_iter().flatten(){
@@ -666,10 +681,11 @@ impl<'a> Reader<'a> {
             };
             let idx=a.uint()?;let accessor=self.accessor(idx)?;let n=accessor.components;
             if (name=="POSITION"||name=="NORMAL")&&n!=3||name=="TANGENT"&&n!=4||name.starts_with("TEXCOORD_")&&n!=2||name=="COLOR_0"&&!matches!(n,3|4){return Err(ImportError::InvalidAttribute);}
-            if matches!(name.as_str(),"POSITION"|"NORMAL"|"TANGENT")&&accessor.component!=5126{return Err(ImportError::UnsupportedFeature("quantized geometry".into()));}
-            if (name.starts_with("TEXCOORD_")||name=="COLOR_0")&&(!matches!(accessor.component,5126|5121|5123)||accessor.component!=5126&&!accessor.normalized){return Err(ImportError::InvalidAttribute);}
+            if matches!(name.as_str(),"POSITION"|"NORMAL"|"TANGENT"){self.quantized_attribute(name,&accessor,false)?;}
+            if name.starts_with("TEXCOORD_")&&!(accessor.component==5126||matches!(accessor.component,5121|5123)&&accessor.normalized){self.quantized_attribute(name,&accessor,false)?;}
+            if name=="COLOR_0"&&(!matches!(accessor.component,5126|5121|5123)||accessor.component!=5126&&!accessor.normalized){return Err(ImportError::InvalidAttribute);}
             self.account(accessor.count,n*4)?;
-            let values:Vec<f32>=match n{
+            let mut values:Vec<f32>=match n{
                 1=>accessor.values::<1>()?.into_iter().flatten().collect(),
                 2=>accessor.values::<2>()?.into_iter().flatten().collect(),
                 3=>accessor.values::<3>()?.into_iter().flatten().collect(),
@@ -677,8 +693,14 @@ impl<'a> Reader<'a> {
                 _=>return Err(ImportError::Unsupported),
             };
             if name=="COLOR_0"&&values.iter().any(|&v|!unit(v)){return Err(ImportError::InvalidAttribute);}
-            if name=="NORMAL"&&values.chunks_exact(3).any(|v|((v[0]*v[0]+v[1]*v[1]+v[2]*v[2]).sqrt()-1.0).abs()>0.001){return Err(ImportError::InvalidAttribute);}
-            if name=="TANGENT"&&values.chunks_exact(4).any(|v|((v[0]*v[0]+v[1]*v[1]+v[2]*v[2]).sqrt()-1.0).abs()>0.001||v[3].abs()!=1.0){return Err(ImportError::InvalidAttribute);}
+            if matches!(name.as_str(),"NORMAL"|"TANGENT"){
+                for row in values.chunks_exact_mut(n){
+                    let direction=Vector3::new(row[0],row[1],row[2]);let len=direction.length();
+                    if len<=0.0||!len.is_finite()||n==4&&row[3].abs()!=1.0{return Err(ImportError::InvalidAttribute);}
+                    if accessor.component==5126{if (len-1.0).abs()>0.001{return Err(ImportError::InvalidAttribute);}}
+                    else{row[..3].copy_from_slice(&(direction*(1.0/len)).to_array());}
+                }
+            }
             out.set_attribute(field,crate::BufferAttribute::<f32>::new(values,n,false).map_err(|_|ImportError::InvalidAttribute)?).map_err(|_|ImportError::InvalidAttribute)?;
         }
         let count=out.vertex_count().map_err(|_|ImportError::InvalidAttribute)?;
@@ -702,7 +724,7 @@ impl<'a> Reader<'a> {
                     let mut values=Vec::with_capacity(count*size);
                     if let Some(value)=target.get(&semantic){
                         let idx=value.uint()?;let a=self.accessor(idx)?;
-                        if a.count!=count||a.component!=5126||a.components!=3||a.normalized{return Err(ImportError::InvalidAttribute);}
+                        if a.count!=count||a.components!=3{return Err(ImportError::InvalidAttribute);}self.quantized_attribute(&semantic,&a,true)?;
                         for delta in a.values::<3>()?{values.extend(delta);if size==4{values.push(0.0);}}
                     }else{values.resize(count*size,0.0);}
                     list.push(crate::BufferAttribute::<f32>::new(values,size,false).map_err(|_|ImportError::InvalidAttribute)?.into());
@@ -775,7 +797,7 @@ impl<'a> Reader<'a> {
         let attrs=required(p,"attributes")?;
         for k in attrs.object()?.keys(){if k!="POSITION"&&!(mode==0&&k=="COLOR_0"){return Err(ImportError::UnsupportedFeature(format!("attribute {k}")));}}
         let position_index=required(attrs,"POSITION")?.uint()?;
-        if self.accessor(position_index)?.component!=5126{return Err(ImportError::UnsupportedFeature("quantized POSITION".into()));}
+        let position_accessor=self.accessor(position_index)?;self.quantized_attribute("POSITION",&position_accessor,false)?;
         let positions:Vec<_>=self.floats::<3>(position_index)?.into_iter().map(v3).collect();
         let colors:Vec<_>=if let Some(c)=attrs.get("COLOR_0"){self.colors(c.uint()?)?}else{Vec::new()};
         if !colors.is_empty()&&colors.len()!=positions.len(){return Err(ImportError::InvalidAttribute);}
@@ -1036,7 +1058,7 @@ fn import_document<'a>(doc:&'a Json,buffers:Vec<&'a[u8]>,image_inputs:&'a[Option
     {
         if !matches!(
             e.string()?,
-            "KHR_materials_emissive_strength" | "KHR_materials_clearcoat" | "KHR_materials_unlit" | "KHR_lights_punctual" | "KHR_materials_ior" | "KHR_materials_transmission" | "KHR_materials_volume" | "KHR_materials_sheen" | "KHR_materials_specular" | "KHR_materials_iridescence" | "KHR_materials_anisotropy" | "KHR_materials_dispersion" | "KHR_texture_transform"
+            "KHR_materials_emissive_strength" | "KHR_materials_clearcoat" | "KHR_materials_unlit" | "KHR_lights_punctual" | "KHR_materials_ior" | "KHR_materials_transmission" | "KHR_materials_volume" | "KHR_materials_sheen" | "KHR_materials_specular" | "KHR_materials_iridescence" | "KHR_materials_anisotropy" | "KHR_materials_dispersion" | "KHR_texture_transform" | "KHR_mesh_quantization"
         ) {
             return Err(ImportError::UnsupportedFeature(e.string()?.to_owned()));
         }
@@ -1048,10 +1070,12 @@ fn import_document<'a>(doc:&'a Json,buffers:Vec<&'a[u8]>,image_inputs:&'a[Option
     let root = array(doc, "scenes")?
         .get(uint(doc, "scene", 0)?)
         .ok_or(ImportError::InvalidReference)?;
+    let quantized_mesh=array(doc,"extensionsRequired")?.iter().any(|e|e.string().ok()==Some("KHR_mesh_quantization"));
     let mut reader = Reader {
         doc,
         buffers,
         image_inputs,
+        quantized_mesh,
         visited: vec![false; nodes.len()],
         allocated: 0,
         texture_cache:std::collections::HashMap::new(),
