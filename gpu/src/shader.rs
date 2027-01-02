@@ -362,7 +362,13 @@ enum StageOutput<'a> {
     FragmentCutout(usize, usize),
     DepthCutout(usize, usize),
     FragmentDepth(usize, usize),
-    Vertex { position: usize, varyings: &'a [Varying], point_size: Option<u8> },
+    Vertex { position: usize, varyings: &'a [Varying], point_size: Option<PointOutput> },
+}
+
+#[derive(Clone,Copy)]
+enum PointOutput { Fixed(u8), Dynamic { index:usize, maximum:u8 } }
+impl PointOutput {
+    fn maximum(self)->u8 { match self { Self::Fixed(size)=>size,Self::Dynamic {maximum,..}=>maximum } }
 }
 
 impl StageOutput<'_> {
@@ -1366,16 +1372,23 @@ impl Graph {
 
     /// Vertex stage for one-pixel point primitives. Larger sizes require optional native features.
     pub fn vertex_points(&self, position: Expr<Float4>, varyings: &[Varying]) -> Result<VertexShader, GpuError> {
-        self.vertex_inner(position, varyings, Some(1))
+        self.vertex_inner(position, varyings, Some(PointOutput::Fixed(1)))
     }
 
     /// Fixed integer point size, conservatively bounded to 1..32 pixels.
     pub fn vertex_points_size(&self, position: Expr<Float4>, varyings: &[Varying], size: u8) -> Result<VertexShader, GpuError> {
         if !(1..=32).contains(&size) { return Err(GpuError::InvalidDescriptor("point size must be 1..32 pixels")); }
-        self.vertex_inner(position, varyings, Some(size))
+        self.vertex_inner(position, varyings, Some(PointOutput::Fixed(size)))
     }
 
-    fn vertex_inner(&self, position: Expr<Float4>, varyings: &[Varying], point_size: Option<u8>) -> Result<VertexShader, GpuError> {
+    /// Per-vertex point size constrained to 1..maximum pixels; nonfinite values become one.
+    /// Native large-point capability is required whenever maximum exceeds one.
+    pub fn vertex_points_dynamic(&self,position:Expr<Float4>,varyings:&[Varying],size:Expr<Float>,maximum:u8) -> Result<VertexShader,GpuError> {
+        if !(1..=32).contains(&maximum) {return Err(GpuError::InvalidDescriptor("point-size maximum must be 1..32"));}
+        self.vertex_inner(position,varyings,Some(PointOutput::Dynamic {index:self.get(size)?,maximum}))
+    }
+
+    fn vertex_inner(&self, position: Expr<Float4>, varyings: &[Varying], point_size: Option<PointOutput>) -> Result<VertexShader, GpuError> {
         let position = self.get(position)?;
         if self.uses_fragment_builtins() { return Err(GpuError::InvalidDescriptor("fragment built-in inputs require fragment stage")); }
         if self.input_interpolation.iter().any(|mode| *mode != Interpolation::Perspective) {
@@ -1397,7 +1410,7 @@ impl Graph {
             used[slot] = true;
         }
         let stage = StageOutput::Vertex { position, varyings, point_size };
-        Ok(VertexShader { point_size, spirv: self.emit_spirv(stage), metal: self.emit_metal(stage),
+        Ok(VertexShader { point_size:point_size.map(PointOutput::maximum), spirv: self.emit_spirv(stage), metal: self.emit_metal(stage),
             inputs: self.interface(), varyings: varyings.iter().map(|v| v.variable).collect(), bindings: self.resource_interface() })
     }
 
@@ -1522,7 +1535,11 @@ impl Graph {
             StageOutput::Vertex { position, varyings, point_size } => {
                 source.push_str("  GpuOutput output;\n");
                 let _ = writeln!(source, "  output.position = float4(n{position}.x, -n{position}.y, n{position}.z, n{position}.w);");
-                if let Some(size) = point_size { let _ = writeln!(source, "  output.pointSize = {size}.0f;"); }
+                match point_size {
+                    Some(PointOutput::Fixed(size))=>{let _=writeln!(source,"  output.pointSize = {size}.0f;");}
+                    Some(PointOutput::Dynamic {index,maximum})=>{let _=writeln!(source,"  output.pointSize = clamp((as_type<uint>(n{index}) & 0x7f800000u) == 0x7f800000u ? 1.0f : n{index}, 1.0f, {maximum}.0f);");}
+                    None=>{}
+                }
                 for v in varyings {
                     let _ = writeln!(source, "  output.o{} = n{};", v.variable.location, v.index);
                 }
@@ -2086,7 +2103,7 @@ impl Graph {
         let cutout_ids = if matches!(output, StageOutput::FragmentCutout(..) | StageOutput::DepthCutout(..) | StageOutput::FragmentAdvanced {cutout:Some(_),..}) { Some((alloc(), alloc(), alloc(), alloc(), alloc())) } else { None };
         let dynamic_array = self.nodes.iter().any(|node| matches!(node.op, Op::ArraySample { layer: ArrayLayer::Bounded { .. }, .. } | Op::Fetch2d { x: ArrayLayer::Bounded { .. }, .. } | Op::Fetch3 { coordinate: [ArrayLayer::Bounded { .. }, ..], .. } | Op::PaletteTransform { index: ArrayLayer::Bounded { .. }, .. } | Op::PaletteLoad { index: ArrayLayer::Bounded { .. }, .. }));
         let selection = self.nodes.iter().any(|node| matches!(node.op, Op::Select(..)));
-        let boolean = if dynamic_array || selection || front_facing.is_some() || depth_variable.is_some() { Some(cutout_ids.map_or_else(&mut alloc, |ids| ids.0)) } else { cutout_ids.map(|ids| ids.0) };
+        let boolean = if dynamic_array || selection || front_facing.is_some() || depth_variable.is_some() || matches!(point_size,Some(PointOutput::Dynamic{..})) { Some(cutout_ids.map_or_else(&mut alloc, |ids| ids.0)) } else { cutout_ids.map(|ids| ids.0) };
         let array_boolean = if dynamic_array { boolean } else { None };
         let mut resource_vars = [0u32; MAX_INPUTS];
 
@@ -2348,7 +2365,7 @@ impl Graph {
                 if let Some((one, point_value, _)) = point_ids {
                     inst(&mut annotations, 72, &[PER_VERTEX, 1, 11, 1]); // PointSize member
                     inst(&mut globals, 43, &[UINT, one, 1]);
-                    inst(&mut globals, 43, &[1, point_value, f32::from(point_size.expect("point-size IDs available")).to_bits()]);
+                    if let Some(PointOutput::Fixed(size))=point_size { inst(&mut globals,43,&[1,point_value,f32::from(size).to_bits()]); }
                     inst(&mut globals, 30, &[PER_VERTEX, 4, 1]);
                 } else { inst(&mut globals, 30, &[PER_VERTEX, 4]); }
                 inst(&mut globals, 32, &[OUT_BLOCK_POINTER, 3, PER_VERTEX]);
@@ -2718,6 +2735,17 @@ impl Graph {
             inst(&mut body, 12, &[1, clamped, EXT, 43, safe, zero, one]); // FClamp
             Some(clamped)
         } else { None };
+        if let (Some(PointOutput::Dynamic {index,maximum}),Some((_,point_value,_)))=(point_size,point_ids) {
+            let one=alloc();let max=alloc();
+            inst(&mut globals,43,&[1,one,1.0f32.to_bits()]);inst(&mut globals,43,&[1,max,f32::from(maximum).to_bits()]);
+            let boolean=boolean.expect("dynamic point size classification type");
+            let nan=alloc();let infinite=alloc();let nonfinite=alloc();let safe=alloc();
+            inst(&mut body,156,&[boolean,nan,id(index)]);
+            inst(&mut body,157,&[boolean,infinite,id(index)]);
+            inst(&mut body,166,&[boolean,nonfinite,nan,infinite]);
+            inst(&mut body,169,&[1,safe,nonfinite,one,id(index)]);
+            inst(&mut body,12,&[1,point_value,EXT,43,safe,one,max]);
+        }
         let mut words = vec![0x0723_0203, 0x0001_0000, 0, next, 0];
         inst(&mut words, 17, &[1]);
         if has_query { inst(&mut words, 17, &[50]); }

@@ -10,7 +10,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let device = NativeDevice::open(backend)?;
     let mut vertex = Graph::new()?;
     let position = vertex.input::<Float4>(0)?;
-    let large = std::env::args().any(|arg| arg == "--large");
+    let dynamic=std::env::args().any(|arg|arg=="--dynamic");
+    let large = dynamic || std::env::args().any(|arg| arg == "--large");
     let ids = std::env::args().any(|arg| arg == "--ids");
     let varyings = if ids {
         let index = vertex.vertex_index_as_float()?; let instance = vertex.instance_index_as_float()?;
@@ -18,7 +19,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let color = vertex.vec4(index, instance, index, instance)?;
         vec![vertex.varying(0, color)?]
     } else { Vec::new() };
-    let vertex = if large { vertex.vertex_points_size(position, &varyings, 3)? } else { vertex.vertex_points(position, &varyings)? };
+    let vertex = if dynamic {
+        let index=vertex.vertex_index_as_float()?;let one=vertex.constant::<Float>(&[1.0])?;let size=vertex.add(index,one)?;
+        vertex.vertex_points_dynamic(position,&varyings,size,3)?
+    } else if large { vertex.vertex_points_size(position, &varyings, 3)? } else { vertex.vertex_points(position, &varyings)? };
     let mut fragment = Graph::new()?;
     let sprite = std::env::args().any(|arg| arg == "--sprite");
     let screen = std::env::args().any(|arg| arg == "--screen");
