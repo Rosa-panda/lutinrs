@@ -350,7 +350,7 @@ fn raw_attr<T:crate::AttributeScalar>(j:&crate::json::Json)->Result<crate::Buffe
     out.set_usage(crate::buffer_json::read_usage(j.get("usage"))?);
     Ok(out)
 }
-fn attribute(j:&crate::json::Json)->Result<crate::AttributeData,LoaderError>{
+pub(crate) fn attribute(j:&crate::json::Json)->Result<crate::AttributeData,LoaderError>{
     if j.get("gpuType").map(|v|v.uint()).transpose()?.is_some_and(|n|n!=1015){return Err(LoaderError::Unsupported{line:0});}
     if j.get("isInterleavedBufferAttribute").is_some()||j.get("data").is_some()||j.get("isInstancedBufferAttribute").is_some()||j.get("meshPerAttribute").is_some(){return Err(LoaderError::Unsupported{line:0});}
     Ok(match required_json(j,"type")?.string()?{
@@ -397,7 +397,7 @@ impl BufferGeometryLoader{
         let data=Self::parse_geometry_value(&root)?;
         crate::InstancedBufferGeometry::new(data,count).map_err(record_attribute_error)
     }
-    fn parse_geometry_value(root:&crate::json::Json)->Result<crate::BufferGeometryData,LoaderError>{
+    pub(crate) fn parse_geometry_value(root:&crate::json::Json)->Result<crate::BufferGeometryData,LoaderError>{
         let d=root.get("data").unwrap_or(root);
         if d.get("indirect").is_some(){return Err(LoaderError::Unsupported{line:0});}
         let mut out=crate::BufferGeometryData::new();

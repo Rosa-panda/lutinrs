@@ -9,6 +9,7 @@
 mod arena;
 mod attributes;
 mod buffer_json;
+mod instanced_geometry_record;
 mod bc_decode;
 mod cameras;
 mod camera_utils;
@@ -96,6 +97,7 @@ mod utils;
 
 pub use arena::{SceneArena,NodeId,ArenaError,ArenaWorldSnapshot,ArenaWorldTransform};
 pub use attributes::{AttributeError, AttributeScalar, BufferUsage, UpdateRange, BufferAttribute, AttributeData, InterleavedBuffer, InterleavedBufferAttribute, InstancedBufferAttribute, InstancedInterleavedBuffer, GeometryAttributes, BufferGeometryData, GeometryGroup, DrawRange, WireframeIndexData, Float16, Uint8Clamped, Float32BufferAttribute, Float16BufferAttribute, Uint32BufferAttribute, Int32BufferAttribute, Uint16BufferAttribute, Int16BufferAttribute, Uint8BufferAttribute, Int8BufferAttribute, Uint8ClampedBufferAttribute, InstancedBufferGeometry};
+pub use instanced_geometry_record::{InstanceAttributeRecord,InstancedGeometryRecord};
 pub use buffer_json::{BufferJsonScalar,InterleavedJsonRecord};
 pub use cameras::{ArrayCamera, Camera, CameraNode, CubeCamera, OrthographicCamera, PerspectiveCamera, StereoCamera, ViewOffset};
 pub use curve_records::{CurveRecord3,CurvePathRecord3};

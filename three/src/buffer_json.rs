@@ -115,10 +115,22 @@ fn extract<T:BufferJsonScalar>(raw:&[u8],stride:usize,offset:usize,size:usize,no
     let mut result=BufferAttribute::new(out,size,normalized).map_err(|_|LoaderError::Malformed{line:0})?;result.set_usage(usage);Ok(result)
 }
 pub(crate) fn decode_interleaved(d:&Json,a:&Json,remaining:&mut usize)->Result<AttributeData,LoaderError>{
+    decode_interleaved_inner(d,a,remaining,false).map(|(data,_)|data)
+}
+pub(crate) fn decode_instanced_interleaved(d:&Json,a:&Json,remaining:&mut usize)->Result<(AttributeData,usize),LoaderError>{
+    decode_interleaved_inner(d,a,remaining,true)
+}
+fn decode_interleaved_inner(d:&Json,a:&Json,remaining:&mut usize,instance_rate:bool)->Result<(AttributeData,usize),LoaderError>{
     if a.get("isInstancedBufferAttribute").is_some()||!required(a,"isInterleavedBufferAttribute")?.boolean()?{return Err(LoaderError::Unsupported{line:0});}
     let uuid=required(a,"data")?.string()?;
     let b=required(d,"interleavedBuffers")?.get(uuid).ok_or(LoaderError::Malformed{line:0})?;
-    if b.get("isInstancedInterleavedBuffer").is_some()||b.get("meshPerAttribute").is_some(){return Err(LoaderError::Unsupported{line:0});}
+    let rate=if instance_rate{
+        if !required(b,"isInstancedInterleavedBuffer")?.boolean()?{return Err(LoaderError::Malformed{line:0});}
+        b.get("meshPerAttribute").map(|v|v.uint()).transpose()?.unwrap_or(1)
+    }else{
+        if b.get("isInstancedInterleavedBuffer").is_some()||b.get("meshPerAttribute").is_some(){return Err(LoaderError::Unsupported{line:0});}1
+    };
+    if rate==0{return Err(LoaderError::Malformed{line:0});}
     let key=required(b,"buffer")?.string()?;
     let arr=required(d,"arrayBuffers")?.get(key).ok_or(LoaderError::Malformed{line:0})?.array()?;
     let bytes=arr.len().checked_mul(4).filter(|&n|n<=MAX_BYTES).ok_or(LoaderError::Limit)?;
@@ -129,10 +141,11 @@ pub(crate) fn decode_interleaved(d:&Json,a:&Json,remaining:&mut usize)->Result<A
     let stride=required(b,"stride")?.uint()?;let offset=required(a,"offset")?.uint()?;let size=required(a,"itemSize")?.uint()?;
     let norm=a.get("normalized").map(|v|v.boolean()).transpose()?.unwrap_or(false);let u=read_usage(b.get("usage"))?;
     macro_rules! extract_as{($t:ty)=>{extract::<$t>(&raw,stride,offset,size,norm,u,remaining)?.into()};}
-    Ok(match required(b,"type")?.string()?{
+    let attribute=match required(b,"type")?.string()?{
         "Uint8Array"=>extract_as!(u8),"Uint8ClampedArray"=>extract_as!(Uint8Clamped),"Int8Array"=>extract_as!(i8),
         "Uint16Array"=>extract_as!(u16),"Int16Array"=>extract_as!(i16),"Uint32Array"=>extract_as!(u32),"Int32Array"=>extract_as!(i32),
         "Float16Array"=>extract_as!(Float16),"Float32Array"=>extract_as!(f32),"Float64Array"=>extract_as!(f64),
         _=>return Err(LoaderError::Unsupported{line:0}),
-    })
+    };
+    Ok((attribute,rate))
 }
