@@ -1614,23 +1614,36 @@ impl NativeDevice {
     }
 
     /// Copy a rendered depth-only 2D mip into a selected shadow-map array layer.
-    pub fn copy_depth_texture_to_image(&self,texture:&NativeTexture,texture_mip:u32,image:&NativeImage,image_mip:u32,layer:u32)->Result<(),GpuError>{self.copy_depth_texture_image(texture,texture_mip,image,image_mip,layer,true)}
-    pub fn copy_depth_image_to_texture(&self,image:&NativeImage,image_mip:u32,layer:u32,texture:&NativeTexture,texture_mip:u32)->Result<(),GpuError>{self.copy_depth_texture_image(texture,texture_mip,image,image_mip,layer,false)}
-    fn copy_depth_texture_image(&self,texture:&NativeTexture,texture_mip:u32,image:&NativeImage,image_mip:u32,layer:u32,to_image:bool)->Result<(),GpuError>{
-        use crate::image::{ImageShape,ImageUsage};self.require_backend(texture.backend)?;self.require_backend(image.backend)?;
-        let tex=texture.descriptor;let img=image.descriptor;
-        if !matches!(img.shape(),ImageShape::D2{..})||img.format().depth_texture_format()!=Some(tex.format())||tex.samples()!=1||texture_mip>=tex.mip_levels()||image_mip>=img.mips(){return Err(GpuError::InvalidDescriptor("depth texture/array requires exact single-sample depth formats"));}
-        let tex_usage=if to_image{TextureUsage::COPY_SOURCE}else{TextureUsage::COPY_DESTINATION};let img_usage=if to_image{ImageUsage::COPY_DESTINATION}else{ImageUsage::COPY_SOURCE};
-        if !tex.usage().contains(tex_usage)||!img.usage().contains(img_usage){return Err(GpuError::InvalidDescriptor("depth texture/array copy usage missing"));}
-        let index=img.subresource_index(image_mip,layer)?;let extent=tex.extent().mip(texture_mip)?;let other=img.extent().mip(image_mip)?;
-        if extent.width()!=other.width()||extent.height()!=other.height()||!to_image&&!image.initialized[index].get(){return Err(GpuError::InvalidDescriptor("depth texture/array copy requires equal extents and initialized source"));}
+    pub fn copy_depth_texture_to_image(&self,texture:&NativeTexture,texture_mip:u32,image:&NativeImage,image_mip:u32,layer:u32)->Result<(),GpuError>{self.copy_depth_texture_image_batch(&[TextureImageCopy{texture,texture_mip,image,image_mip,layer,direction:TextureImageCopyDirection::TextureToImage}])}
+    pub fn copy_depth_image_to_texture(&self,image:&NativeImage,image_mip:u32,layer:u32,texture:&NativeTexture,texture_mip:u32)->Result<(),GpuError>{self.copy_depth_texture_image_batch(&[TextureImageCopy{texture,texture_mip,image,image_mip,layer,direction:TextureImageCopyDirection::ImageToTexture}])}
+    /// One submission for independent depth-only full-mip transfers, e.g.
+    /// cascaded shadow maps. No duplicate mip/layer or partial depth writes.
+    pub fn copy_depth_texture_image_batch(&self,copies:&[TextureImageCopy<'_>])->Result<(),GpuError>{
+        use crate::image::{ImageShape,ImageUsage};
+        if copies.is_empty()||copies.len()>64{return Err(GpuError::InvalidDescriptor("depth texture/image batch requires 1..64 copies"));}
+        let mut accepted_textures:Vec<(&NativeTexture,u32)>=Vec::with_capacity(copies.len());
+        let mut accepted_images:Vec<(&NativeImage,usize)>=Vec::with_capacity(copies.len());
+        let mut extents=Vec::with_capacity(copies.len());
+        for &TextureImageCopy{texture,texture_mip,image,image_mip,layer,direction} in copies{
+            let to_image=direction==TextureImageCopyDirection::TextureToImage;
+            self.require_backend(texture.backend)?;self.require_backend(image.backend)?;
+            let tex=texture.descriptor;let img=image.descriptor;
+            if !matches!(img.shape(),ImageShape::D2{..})||img.format().depth_texture_format()!=Some(tex.format())||tex.samples()!=1||texture_mip>=tex.mip_levels()||image_mip>=img.mips(){return Err(GpuError::InvalidDescriptor("depth texture/array requires exact single-sample depth formats"));}
+            let tex_usage=if to_image{TextureUsage::COPY_SOURCE}else{TextureUsage::COPY_DESTINATION};let img_usage=if to_image{ImageUsage::COPY_DESTINATION}else{ImageUsage::COPY_SOURCE};
+            if !tex.usage().contains(tex_usage)||!img.usage().contains(img_usage){return Err(GpuError::InvalidDescriptor("depth texture/array copy usage missing"));}
+            let index=img.subresource_index(image_mip,layer)?;let extent=tex.extent().mip(texture_mip)?;let other=img.extent().mip(image_mip)?;
+            if extent.width()!=other.width()||extent.height()!=other.height()||!to_image&&!image.initialized[index].get(){return Err(GpuError::InvalidDescriptor("depth texture/array copy requires equal extents and initialized source"));}
+            if accepted_textures.iter().any(|(prior,mip)|same_native_texture(texture,prior)&&texture_mip==*mip)||accepted_images.iter().any(|(prior,slot)|Rc::ptr_eq(&image.initialized,&prior.initialized)&&index==*slot){return Err(GpuError::InvalidDescriptor("depth texture/array batch repeats a subresource"));}
+            accepted_textures.push((texture,texture_mip));accepted_images.push((image,index));extents.push(extent);
+        }
         #[cfg(any(target_os="macos",target_os="ios"))]
-        let result=self.metal.copy_texture_shaped_batch(&[PreparedTextureImageCopy{texture:&texture.metal,texture_mip,image:&image.metal,image_mip,layer,extent,to_image,texture_origin:[0;2],image_origin:[0;2],full_texture:true}]);
+        let result=self.metal.copy_texture_shaped_batch(&copies.iter().zip(extents).map(|(c,extent)|PreparedTextureImageCopy{texture:&c.texture.metal,texture_mip:c.texture_mip,image:&c.image.metal,image_mip:c.image_mip,layer:c.layer,extent,to_image:c.direction==TextureImageCopyDirection::TextureToImage,texture_origin:[0;2],image_origin:[0;2],full_texture:true}).collect::<Vec<_>>());
         #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
-        let result=self.vulkan.copy_texture_shaped_batch(&[PreparedTextureImageCopy{texture:&texture.vulkan,texture_mip,image:&image.vulkan,image_mip,layer,extent,to_image,texture_origin:[0;2],image_origin:[0;2],full_texture:true}]);
+        let result=self.vulkan.copy_texture_shaped_batch(&copies.iter().zip(extents).map(|(c,extent)|PreparedTextureImageCopy{texture:&c.texture.vulkan,texture_mip:c.texture_mip,image:&c.image.vulkan,image_mip:c.image_mip,layer:c.layer,extent,to_image:c.direction==TextureImageCopyDirection::TextureToImage,texture_origin:[0;2],image_origin:[0;2],full_texture:true}).collect::<Vec<_>>());
         #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
-        let result=Err(GpuError::NotImplemented(self.backend));
-        if to_image||result.is_err(){image.initialized[index].set(result.is_ok());}result
+        let result={let _=extents;Err(GpuError::NotImplemented(self.backend))};
+        for (copy,(image,index)) in copies.iter().zip(accepted_images){if copy.direction==TextureImageCopyDirection::TextureToImage||result.is_err(){image.initialized[index].set(result.is_ok());}}
+        result
     }
 
     /// Transfer a complete rendered/processed 2D color mip into an exact-format
