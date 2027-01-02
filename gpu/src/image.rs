@@ -168,7 +168,7 @@ impl ImageDescriptor {
             || self.usage.contains(ImageUsage::STORAGE) || self.usage.contains(ImageUsage::COLOR_ATTACHMENT)
             || !self.format.compressed() && !matches!(self.format, ImageFormat::R8Unorm | ImageFormat::Rg8Unorm | ImageFormat::Rgba8Unorm | ImageFormat::Rgba8Srgb
                 | ImageFormat::Bgra8Unorm | ImageFormat::Bgra8Srgb | ImageFormat::R16Float | ImageFormat::Rg16Float
-                | ImageFormat::Rgba16Float | ImageFormat::R32Float | ImageFormat::Rg32Float | ImageFormat::Rgba32Float) {
+                | ImageFormat::Rgba16Float | ImageFormat::R32Float | ImageFormat::Rg32Float | ImageFormat::Rgba32Float | ImageFormat::Rgb10a2Unorm | ImageFormat::Rg11b10Float) {
             return Err(crate::GpuError::InvalidDescriptor("native shaped-image baseline supports sampled and transfer color resources only"));
         }
         if self.format.compressed() && !matches!(self.shape, ImageShape::D2 { .. } | ImageShape::Cube { .. }) {

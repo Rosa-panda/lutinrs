@@ -315,6 +315,8 @@ mod native {
             TextureFormat::Bgra8Unorm => 80,
             TextureFormat::Bgra8Srgb => 81,
             TextureFormat::Rgba16Float => 115,
+            TextureFormat::Rgb10a2Unorm => 90,
+            TextureFormat::Rg11b10Float => 92,
             TextureFormat::Depth32Float => 252,
             TextureFormat::Depth32FloatStencil8 => 260,
         }
@@ -479,7 +481,7 @@ mod native {
             }
             let pixel = match descriptor.format() {
                 R8Unorm => 10, Rg8Unorm => 30, Rgba8Unorm => 70, Rgba8Srgb => 71, Bgra8Unorm => 80, Bgra8Srgb => 81,
-                R16Float => 25, Rg16Float => 65, Rgba16Float => 115, R32Float => 55, Rg32Float => 105, Rgba32Float => 125,
+                R16Float => 25, Rg16Float => 65, Rgba16Float => 115, R32Float => 55, Rg32Float => 105, Rgba32Float => 125, Rgb10a2Unorm => 90, Rg11b10Float => 92,
                 Bc1Unorm => 130, Bc1Srgb => 131, Bc3Unorm => 134, Bc3Srgb => 135, Bc5Unorm => 142, Bc7Unorm => 152, Bc7Srgb => 153,
                 EacR11Unorm => 170, EacRg11Unorm => 174, Etc2Rgba8Unorm => 178, Etc2Rgba8Srgb => 179, Etc2Rgb8Unorm => 180, Etc2Rgb8Srgb => 181,
                 Astc4x4Unorm => 204, Astc4x4Srgb => 186, Astc6x6Unorm => 208, Astc6x6Srgb => 190, Astc8x8Unorm => 212, Astc8x8Srgb => 194,
