@@ -304,6 +304,8 @@ mod native {
         presentation_leases:Cell<u32>,
     }
 
+    struct HostBufferBorrow<'a>(&'a Cell<bool>);
+    impl Drop for HostBufferBorrow<'_>{fn drop(&mut self){self.0.set(false);}}
     type StagingCache = Rc<RefCell<Option<(usize, Rc<PersistentResource>)>>>;
     #[derive(Clone)]
     pub(crate) struct PersistentDevice(Rc<Context>, StagingCache);
@@ -590,6 +592,36 @@ mod native {
             // the shared buffer is owned and normal submissions are synchronous.
             unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), contents.as_ptr().add(offset), bytes.len()) };
             Ok(())
+        }
+
+        fn host_buffer_contents(&self,buffer:&PersistentResource,offset:u64,length:usize)->Result<(NonNull<u8>,usize),GpuError>{
+            self.same(buffer)?;
+            if self.0.presentation_leases.get()!=0{return Err(GpuError::DeviceBusy);}
+            let offset=usize::try_from(offset).map_err(|_|GpuError::SizeOverflow)?;
+            let size=send!(buffer.ptr(),c"length",usize);
+            if offset.checked_add(length).is_none_or(|end|end>size||end>isize::MAX as usize){return Err(GpuError::InvalidDescriptor("Metal host buffer borrow outside native range"));}
+            let contents=object(send!(buffer.ptr(),c"contents",Object),"MTLBuffer contents")?.cast::<u8>();
+            Ok((contents,offset))
+        }
+        pub(crate) fn with_host_buffer_bytes<R,F>(&self,buffer:&PersistentResource,offset:u64,length:usize,callback:F)->Result<R,GpuError>
+        where F:for<'a> FnOnce(&'a [u8])->R{
+            let _pool=Pool::new()?;
+            let (contents,offset)=self.host_buffer_contents(buffer,offset,length)?;
+            self.0.busy.set(true);let _borrow=HostBufferBorrow(&self.0.busy);
+            // SAFETY: shared owner and native length checked; same-owner
+            // native operations cannot run while this slice is live.
+            let bytes=unsafe{std::slice::from_raw_parts(contents.as_ptr().add(offset),length)};
+            Ok(callback(bytes))
+        }
+        pub(crate) fn with_host_buffer_bytes_mut<R,F>(&self,buffer:&PersistentResource,offset:u64,length:usize,callback:F)->Result<R,GpuError>
+        where F:for<'a> FnOnce(&'a mut [u8])->R{
+            let _pool=Pool::new()?;
+            let (contents,offset)=self.host_buffer_contents(buffer,offset,length)?;
+            self.0.busy.set(true);let _borrow=HostBufferBorrow(&self.0.busy);
+            // SAFETY: checked owned initialized range; guard blocks aliases
+            // and nested native work until the nonescaping callback returns.
+            let bytes=unsafe{std::slice::from_raw_parts_mut(contents.as_ptr().add(offset),length)};
+            Ok(callback(bytes))
         }
 
         pub(crate) fn read_buffer(&self, buffer: &PersistentResource, offset: u64, output: &mut [u8]) -> Result<(), GpuError> {

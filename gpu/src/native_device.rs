@@ -1200,6 +1200,39 @@ impl NativeDevice {
         {let _=(descriptor,preference);Err(GpuError::NotImplemented(self.backend))}
     }
 
+    /// Borrow one bounded slice of an ordinary app-owned host-visible buffer
+    /// for CPU reads without an extra staging copy. All native work on this
+    /// same owner is Busy during the callback, including reentrant clones.
+    /// The slice cannot escape the callback and no address is exposed.
+    pub fn with_host_buffer_bytes<R,F>(&self,buffer:&NativeBuffer,offset:u64,length:usize,callback:F)->Result<R,GpuError>
+    where F:for<'a> FnOnce(&'a [u8])->R{
+        self.require_backend(buffer.backend)?;
+        if buffer.placement!=BufferPlacement::HostVisible||length==0{return Err(GpuError::InvalidDescriptor("host borrow requires nonempty host-visible buffer range"));}
+        buffer.descriptor.validate_range(offset,u64::try_from(length).map_err(|_|GpuError::SizeOverflow)?)?;
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {self.vulkan.with_host_buffer_bytes(&buffer.vulkan,offset,length,callback)}
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        {self.metal.with_host_buffer_bytes(&buffer.metal,offset,length,callback)}
+        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows",target_os="macos",target_os="ios")))]
+        {let _=callback;Err(GpuError::NotImplemented(self.backend))}
+    }
+
+    /// Mutable counterpart for dynamic owned vertex/uniform/storage data;
+    /// immutable index owners are rejected. Exclusive owner guard restores
+    /// availability even if application callback unwinds.
+    pub fn with_host_buffer_bytes_mut<R,F>(&self,buffer:&NativeBuffer,offset:u64,length:usize,callback:F)->Result<R,GpuError>
+    where F:for<'a> FnOnce(&'a mut [u8])->R{
+        self.require_backend(buffer.backend)?;
+        if buffer.placement!=BufferPlacement::HostVisible||buffer.immutable_indices.is_some()||length==0{return Err(GpuError::InvalidDescriptor("host mutable borrow requires ordinary mutable host-visible buffer range"));}
+        buffer.descriptor.validate_range(offset,u64::try_from(length).map_err(|_|GpuError::SizeOverflow)?)?;
+        #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
+        {self.vulkan.with_host_buffer_bytes_mut(&buffer.vulkan,offset,length,callback)}
+        #[cfg(any(target_os="macos",target_os="ios"))]
+        {self.metal.with_host_buffer_bytes_mut(&buffer.metal,offset,length,callback)}
+        #[cfg(not(any(target_os="android",target_os="linux",target_os="windows",target_os="macos",target_os="ios")))]
+        {let _=callback;Err(GpuError::NotImplemented(self.backend))}
+    }
+
     /// Device-local graphics storage, initialized to zero on the native GPU.
     /// No direct map is exposed. Explicit staging uploads require 4-byte alignment.
     pub fn create_buffer_with_placement(&self, descriptor: BufferDescriptor, placement: BufferPlacement) -> Result<NativeBuffer, GpuError> {

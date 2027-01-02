@@ -47,6 +47,9 @@ struct Context {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DeviceState { Active, Busy, Lost, Quarantined }
+struct HostBufferBorrow<'a>{state:&'a Cell<DeviceState>}
+impl Drop for HostBufferBorrow<'_>{fn drop(&mut self){if self.state.get()==DeviceState::Busy{self.state.set(DeviceState::Active);}}}
+
 enum PipelineCacheState{NotCreated,Available(RawResource),Unavailable}
 
 impl Context {
@@ -267,6 +270,33 @@ impl PersistentDevice {
         let (mapped, _) = buffer.mapping.ok_or(GpuError::InvalidDescriptor("device-local buffer is not mapped"))?;
         unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), mapped.as_ptr().add(offset), bytes.len()) };
         Ok(())
+    }
+
+    pub(crate) fn with_host_buffer_bytes<R,F>(&self,buffer:&PersistentBuffer,offset:u64,length:usize,callback:F)->Result<R,GpuError>
+    where F:for<'a> FnOnce(&'a [u8])->R{
+        #[cfg(any(target_os="windows",target_os="android"))]
+        if self.0.presentation_claimed.get(){return Err(GpuError::DeviceBusy);}
+        let offset=self.check(buffer,offset,length)?;
+        let (mapped,_)=buffer.mapping.ok_or(GpuError::InvalidDescriptor("host buffer is not mapped"))?;
+        self.0.state.set(DeviceState::Busy);
+        let _borrow=HostBufferBorrow{state:&self.0.state};
+        // SAFETY: exact checked app-owned coherent map; no pending GPU work,
+        // all same-owner native operations are blocked for borrow duration.
+        let bytes=unsafe{std::slice::from_raw_parts(mapped.as_ptr().add(offset),length)};
+        Ok(callback(bytes))
+    }
+    pub(crate) fn with_host_buffer_bytes_mut<R,F>(&self,buffer:&PersistentBuffer,offset:u64,length:usize,callback:F)->Result<R,GpuError>
+    where F:for<'a> FnOnce(&'a mut [u8])->R{
+        #[cfg(any(target_os="windows",target_os="android"))]
+        if self.0.presentation_claimed.get(){return Err(GpuError::DeviceBusy);}
+        let offset=self.check(buffer,offset,length)?;
+        let (mapped,_)=buffer.mapping.ok_or(GpuError::InvalidDescriptor("host buffer is not mapped"))?;
+        self.0.state.set(DeviceState::Busy);
+        let _borrow=HostBufferBorrow{state:&self.0.state};
+        // SAFETY: only this callback has mutable access while owner Busy;
+        // range is within initialized coherent host map and cannot escape.
+        let bytes=unsafe{std::slice::from_raw_parts_mut(mapped.as_ptr().add(offset),length)};
+        Ok(callback(bytes))
     }
 
     pub(crate) fn read_buffer(&self, buffer: &PersistentBuffer, offset: u64, bytes: &mut [u8]) -> Result<(), GpuError> {
