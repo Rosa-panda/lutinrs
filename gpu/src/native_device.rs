@@ -2000,7 +2000,8 @@ impl NativeDevice {
         let px=graph.floor(px)?;let py=graph.floor(py)?;
         let zero=graph.constant::<Float>(&[0.])?;let one=graph.constant::<Float>(&[1.])?;let two=graph.constant::<Float>(&[2.])?;
         let base_x=graph.mul(px,two)?;let base_y=graph.mul(py,two)?;
-        let axis=|g:&mut Graph,coord:Expr<Float>,base:Expr<Float>,source_size:u32,target_size:u32|->Result<Vec<(Expr<Float>,Expr<Float>)>,GpuError>{
+        type WeightedAxis=Vec<(Expr<Float>,Expr<Float>)>;
+        let axis=|g:&mut Graph,coord:Expr<Float>,base:Expr<Float>,source_size:u32,target_size:u32|->Result<WeightedAxis,GpuError>{
             let mut values=vec![(base,one)];
             if source_size>1{
                 values.push((g.add(base,one)?,one));
