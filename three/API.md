@@ -129,6 +129,14 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## local asset parsing
 
+`lutinrs_three::IES_TWIST_SAMPLES` — [src/ies.rs](src/ies.rs#L13)  
+`lutinrs_three::IES_TILT_SAMPLES` — [src/ies.rs](src/ies.rs#L11)  
+`lutinrs_three::IesProfile` — [src/ies.rs](src/ies.rs#L48)  
+`lutinrs_three::IesMetadata` — [src/ies.rs](src/ies.rs#L33)  
+`lutinrs_three::IesHorizontalSymmetry` — [src/ies.rs](src/ies.rs#L29)  
+`lutinrs_three::IesVersion` — [src/ies.rs](src/ies.rs#L27)  
+`lutinrs_three::IesError` — [src/ies.rs](src/ies.rs#L16)  
+`lutinrs_three::IESLoader` — [src/ies.rs](src/ies.rs#L149)  
 `lutinrs_three::StlSolidRange` — [src/mesh_text_import.rs](src/mesh_text_import.rs#L69)  
 `lutinrs_three::StlAsciiDocument` — [src/mesh_text_import.rs](src/mesh_text_import.rs#L73)  
 `lutinrs_three::ObjPart` — [src/mesh_text_import.rs](src/mesh_text_import.rs#L216)  
@@ -229,7 +237,7 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 `lutinrs_three::Plane` — [src/math_extended.rs](src/math_extended.rs#L269)  
 `lutinrs_three::Quaternion` — [src/math.rs](src/math.rs#L110)  
 `lutinrs_three::Ray` — [src/math_extended.rs](src/math_extended.rs#L289)  
-`lutinrs_three::SeededRandom` — [src/lib.rs](src/lib.rs#L122)  
+`lutinrs_three::SeededRandom` — [src/lib.rs](src/lib.rs#L124)  
 `lutinrs_three::Sphere` — [src/math_extended.rs](src/math_extended.rs#L249)  
 `lutinrs_three::Spherical` — [src/math_extended.rs](src/math_extended.rs#L327)  
 `lutinrs_three::SphericalHarmonics3` — [src/math_extended.rs](src/math_extended.rs#L338)  

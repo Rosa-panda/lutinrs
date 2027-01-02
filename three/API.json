@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 383,
+  "count": 391,
   "examples": [
     {
       "name": "model",
@@ -1893,7 +1893,7 @@
       "rust_path": "lutinrs_three::SeededRandom",
       "category": "math",
       "source_path": "src/lib.rs",
-      "source_line": 122,
+      "source_line": 124,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3875,6 +3875,86 @@
       "source_path": "src/lights.rs",
       "source_line": 42,
       "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "IESLoader",
+      "rust_path": "lutinrs_three::IESLoader",
+      "category": "local asset parsing",
+      "source_path": "src/ies.rs",
+      "source_line": 149,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "IesError",
+      "rust_path": "lutinrs_three::IesError",
+      "category": "local asset parsing",
+      "source_path": "src/ies.rs",
+      "source_line": 16,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "IesVersion",
+      "rust_path": "lutinrs_three::IesVersion",
+      "category": "local asset parsing",
+      "source_path": "src/ies.rs",
+      "source_line": 27,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "IesHorizontalSymmetry",
+      "rust_path": "lutinrs_three::IesHorizontalSymmetry",
+      "category": "local asset parsing",
+      "source_path": "src/ies.rs",
+      "source_line": 29,
+      "declared_as": "enum",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "IesMetadata",
+      "rust_path": "lutinrs_three::IesMetadata",
+      "category": "local asset parsing",
+      "source_path": "src/ies.rs",
+      "source_line": 33,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "IesProfile",
+      "rust_path": "lutinrs_three::IesProfile",
+      "category": "local asset parsing",
+      "source_path": "src/ies.rs",
+      "source_line": 48,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "IES_TILT_SAMPLES",
+      "rust_path": "lutinrs_three::IES_TILT_SAMPLES",
+      "category": "local asset parsing",
+      "source_path": "src/ies.rs",
+      "source_line": 11,
+      "declared_as": "const",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "IES_TWIST_SAMPLES",
+      "rust_path": "lutinrs_three::IES_TWIST_SAMPLES",
+      "category": "local asset parsing",
+      "source_path": "src/ies.rs",
+      "source_line": 13,
+      "declared_as": "const",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
     }
