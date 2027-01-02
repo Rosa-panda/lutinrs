@@ -14,7 +14,7 @@
   },
   "source": "src/lib.rs explicit crate-root reexports plus SeededRandom",
   "source_validation": "Inventory of declared Rust paths, not compiler verification, method-level exact parity or feature completeness. Later code-only stages not cloud compiled per maintainer request. Native platform/device models and GPU renderer are not represented as available.",
-  "count": 356,
+  "count": 358,
   "examples": [
     {
       "name": "model",
@@ -388,7 +388,7 @@
       "rust_path": "lutinrs_three::ArcCurve",
       "category": "curve/path geometry",
       "source_path": "src/curves.rs",
-      "source_line": 124,
+      "source_line": 157,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -398,7 +398,7 @@
       "rust_path": "lutinrs_three::CubicBezierCurve",
       "category": "curve/path geometry",
       "source_path": "src/curves.rs",
-      "source_line": 99,
+      "source_line": 132,
       "declared_as": "type",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -408,7 +408,7 @@
       "rust_path": "lutinrs_three::CubicBezierCurve3",
       "category": "curve/path geometry",
       "source_path": "src/curves.rs",
-      "source_line": 100,
+      "source_line": 133,
       "declared_as": "type",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -428,7 +428,7 @@
       "rust_path": "lutinrs_three::Curve2",
       "category": "curve/path geometry",
       "source_path": "src/curves.rs",
-      "source_line": 64,
+      "source_line": 97,
       "declared_as": "trait",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -438,7 +438,7 @@
       "rust_path": "lutinrs_three::Curve3",
       "category": "curve/path geometry",
       "source_path": "src/curves.rs",
-      "source_line": 66,
+      "source_line": 99,
       "declared_as": "trait",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -448,7 +448,7 @@
       "rust_path": "lutinrs_three::Curve3Ext",
       "category": "curve/path geometry",
       "source_path": "src/curves.rs",
-      "source_line": 230,
+      "source_line": 267,
       "declared_as": "trait",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -468,7 +468,7 @@
       "rust_path": "lutinrs_three::CurvePath",
       "category": "curve/path geometry",
       "source_path": "src/curves.rs",
-      "source_line": 148,
+      "source_line": 181,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -478,7 +478,7 @@
       "rust_path": "lutinrs_three::CurvePath2",
       "category": "curve/path geometry",
       "source_path": "src/curves.rs",
-      "source_line": 195,
+      "source_line": 228,
       "declared_as": "type",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -488,7 +488,7 @@
       "rust_path": "lutinrs_three::CurvePath3",
       "category": "curve/path geometry",
       "source_path": "src/curves.rs",
-      "source_line": 196,
+      "source_line": 229,
       "declared_as": "type",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -508,7 +508,7 @@
       "rust_path": "lutinrs_three::EllipseCurve",
       "category": "curve/path geometry",
       "source_path": "src/curves.rs",
-      "source_line": 103,
+      "source_line": 136,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -518,7 +518,7 @@
       "rust_path": "lutinrs_three::FrenetFrames",
       "category": "curve/path geometry",
       "source_path": "src/curves.rs",
-      "source_line": 229,
+      "source_line": 266,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -528,7 +528,7 @@
       "rust_path": "lutinrs_three::LineCurve",
       "category": "curve/path geometry",
       "source_path": "src/curves.rs",
-      "source_line": 77,
+      "source_line": 110,
       "declared_as": "type",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -538,7 +538,7 @@
       "rust_path": "lutinrs_three::LineCurve3",
       "category": "curve/path geometry",
       "source_path": "src/curves.rs",
-      "source_line": 78,
+      "source_line": 111,
       "declared_as": "type",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -548,7 +548,7 @@
       "rust_path": "lutinrs_three::QuadraticBezierCurve",
       "category": "curve/path geometry",
       "source_path": "src/curves.rs",
-      "source_line": 87,
+      "source_line": 120,
       "declared_as": "type",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -558,7 +558,7 @@
       "rust_path": "lutinrs_three::QuadraticBezierCurve3",
       "category": "curve/path geometry",
       "source_path": "src/curves.rs",
-      "source_line": 88,
+      "source_line": 121,
       "declared_as": "type",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -568,7 +568,7 @@
       "rust_path": "lutinrs_three::ShapePath",
       "category": "curve/path geometry",
       "source_path": "src/curves.rs",
-      "source_line": 201,
+      "source_line": 234,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -578,7 +578,7 @@
       "rust_path": "lutinrs_three::SplineCurve",
       "category": "curve/path geometry",
       "source_path": "src/curves.rs",
-      "source_line": 129,
+      "source_line": 162,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2388,7 +2388,7 @@
       "rust_path": "lutinrs_three::ExtrudeGeometry",
       "category": "planar geometry and extrusion",
       "source_path": "src/shape.rs",
-      "source_line": 521,
+      "source_line": 557,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2398,7 +2398,7 @@
       "rust_path": "lutinrs_three::ExtrudeOptions",
       "category": "planar geometry and extrusion",
       "source_path": "src/shape.rs",
-      "source_line": 496,
+      "source_line": 532,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -2418,7 +2418,7 @@
       "rust_path": "lutinrs_three::Shape",
       "category": "planar geometry and extrusion",
       "source_path": "src/shape.rs",
-      "source_line": 249,
+      "source_line": 262,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"
@@ -3599,6 +3599,26 @@
       "category": "typed geometry data",
       "source_path": "src/attributes.rs",
       "source_line": 57,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ArcLengthTable",
+      "rust_path": "lutinrs_three::ArcLengthTable",
+      "category": "curve/path geometry",
+      "source_path": "src/curves.rs",
+      "source_line": 71,
+      "declared_as": "struct",
+      "scope": "source_implemented_or_partial",
+      "validation": "local_validation_required"
+    },
+    {
+      "name": "ShapePoints",
+      "rust_path": "lutinrs_three::ShapePoints",
+      "category": "planar geometry and extrusion",
+      "source_path": "src/shape.rs",
+      "source_line": 268,
       "declared_as": "struct",
       "scope": "source_implemented_or_partial",
       "validation": "local_validation_required"

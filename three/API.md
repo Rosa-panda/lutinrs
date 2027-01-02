@@ -53,26 +53,27 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## curve/path geometry
 
-`lutinrs_three::ArcCurve` — [src/curves.rs](src/curves.rs#L124)  
-`lutinrs_three::CubicBezierCurve` — [src/curves.rs](src/curves.rs#L99)  
-`lutinrs_three::CubicBezierCurve3` — [src/curves.rs](src/curves.rs#L100)  
+`lutinrs_three::ArcLengthTable` — [src/curves.rs](src/curves.rs#L71)  
+`lutinrs_three::ArcCurve` — [src/curves.rs](src/curves.rs#L157)  
+`lutinrs_three::CubicBezierCurve` — [src/curves.rs](src/curves.rs#L132)  
+`lutinrs_three::CubicBezierCurve3` — [src/curves.rs](src/curves.rs#L133)  
 `lutinrs_three::Curve` — [src/curves.rs](src/curves.rs#L32)  
-`lutinrs_three::Curve2` — [src/curves.rs](src/curves.rs#L64)  
-`lutinrs_three::Curve3` — [src/curves.rs](src/curves.rs#L66)  
-`lutinrs_three::Curve3Ext` — [src/curves.rs](src/curves.rs#L230)  
+`lutinrs_three::Curve2` — [src/curves.rs](src/curves.rs#L97)  
+`lutinrs_three::Curve3` — [src/curves.rs](src/curves.rs#L99)  
+`lutinrs_three::Curve3Ext` — [src/curves.rs](src/curves.rs#L267)  
 `lutinrs_three::CurveError` — [src/curves.rs](src/curves.rs#L8)  
-`lutinrs_three::CurvePath` — [src/curves.rs](src/curves.rs#L148)  
-`lutinrs_three::CurvePath2` — [src/curves.rs](src/curves.rs#L195)  
-`lutinrs_three::CurvePath3` — [src/curves.rs](src/curves.rs#L196)  
+`lutinrs_three::CurvePath` — [src/curves.rs](src/curves.rs#L181)  
+`lutinrs_three::CurvePath2` — [src/curves.rs](src/curves.rs#L228)  
+`lutinrs_three::CurvePath3` — [src/curves.rs](src/curves.rs#L229)  
 `lutinrs_three::CurvePoint` — [src/curves.rs](src/curves.rs#L12)  
-`lutinrs_three::EllipseCurve` — [src/curves.rs](src/curves.rs#L103)  
-`lutinrs_three::FrenetFrames` — [src/curves.rs](src/curves.rs#L229)  
-`lutinrs_three::LineCurve` — [src/curves.rs](src/curves.rs#L77)  
-`lutinrs_three::LineCurve3` — [src/curves.rs](src/curves.rs#L78)  
-`lutinrs_three::QuadraticBezierCurve` — [src/curves.rs](src/curves.rs#L87)  
-`lutinrs_three::QuadraticBezierCurve3` — [src/curves.rs](src/curves.rs#L88)  
-`lutinrs_three::ShapePath` — [src/curves.rs](src/curves.rs#L201)  
-`lutinrs_three::SplineCurve` — [src/curves.rs](src/curves.rs#L129)
+`lutinrs_three::EllipseCurve` — [src/curves.rs](src/curves.rs#L136)  
+`lutinrs_three::FrenetFrames` — [src/curves.rs](src/curves.rs#L266)  
+`lutinrs_three::LineCurve` — [src/curves.rs](src/curves.rs#L110)  
+`lutinrs_three::LineCurve3` — [src/curves.rs](src/curves.rs#L111)  
+`lutinrs_three::QuadraticBezierCurve` — [src/curves.rs](src/curves.rs#L120)  
+`lutinrs_three::QuadraticBezierCurve3` — [src/curves.rs](src/curves.rs#L121)  
+`lutinrs_three::ShapePath` — [src/curves.rs](src/curves.rs#L234)  
+`lutinrs_three::SplineCurve` — [src/curves.rs](src/curves.rs#L162)
 
 ## event/time/uniform data
 
@@ -267,10 +268,11 @@ Consumer import path: `lutinrs_three`. A Cargo dependency uses **lutinrs-three**
 
 ## planar geometry and extrusion
 
-`lutinrs_three::ExtrudeGeometry` — [src/shape.rs](src/shape.rs#L521)  
-`lutinrs_three::ExtrudeOptions` — [src/shape.rs](src/shape.rs#L496)  
+`lutinrs_three::ShapePoints` — [src/shape.rs](src/shape.rs#L268)  
+`lutinrs_three::ExtrudeGeometry` — [src/shape.rs](src/shape.rs#L557)  
+`lutinrs_three::ExtrudeOptions` — [src/shape.rs](src/shape.rs#L532)  
 `lutinrs_three::Path` — [src/shape.rs](src/shape.rs#L27)  
-`lutinrs_three::Shape` — [src/shape.rs](src/shape.rs#L249)
+`lutinrs_three::Shape` — [src/shape.rs](src/shape.rs#L262)
 
 ## procedural geometry
 

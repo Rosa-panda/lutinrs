@@ -39,6 +39,12 @@ pub trait Curve{
         let points=self.get_points(divisions)?;let mut lengths=Vec::with_capacity(points.len());lengths.push(0.0);
         let mut total=0.0;for pair in points.windows(2){total+=pair[0].distance(pair[1]);if !total.is_finite(){return Err(CurveError::InvalidParameter);}lengths.push(total);}Ok(lengths)
     }
+    /// Prepare a reusable arc-length table for this borrowed curve. Rebuild
+    /// explicitly after interior-mutating custom curves; owned stock curves
+    /// cannot be modified while the table borrows them.
+    fn arc_length_table(&self,divisions:usize)->Result<ArcLengthTable<'_,Self>,CurveError> where Self:Sized {
+        ArcLengthTable::new(self,divisions)
+    }
     fn get_length(&self)->Result<f32,CurveError>{self.arc_lengths(200)?.last().copied().ok_or(CurveError::Empty)}
     fn get_u_to_t_mapping(&self,u:f32,divisions:usize)->Result<f32,CurveError>{
         parameter(u)?;let lengths=self.arc_lengths(divisions)?;let total=*lengths.last().ok_or(CurveError::Empty)?;
@@ -59,6 +65,33 @@ pub trait Curve{
     fn get_tangent_at(&self,u:f32)->Result<Self::Point,CurveError>{self.get_tangent(self.get_u_to_t_mapping(u,200)?)}
     fn get_tangent(&self,t:f32)->Result<Self::Point,CurveError>{
         parameter(t)?;let a=self.get_point((t-0.0001).max(0.0))?;let b=self.get_point((t+0.0001).min(1.0))?;Ok(a.direction(b))
+    }
+}
+/// Explicit borrowed arc-length cache, instead of mutable implicit JS caches.
+pub struct ArcLengthTable<'a,C:Curve+?Sized>{curve:&'a C,lengths:Vec<f32>}
+impl<'a,C:Curve+?Sized> ArcLengthTable<'a,C>{
+    pub fn new(curve:&'a C,divisions:usize)->Result<Self,CurveError>{
+        subdivisions(divisions)?;
+        let lengths=curve.arc_lengths(divisions)?;
+        if lengths.len()!=divisions+1||lengths.first()!=Some(&0.0)||lengths.iter().any(|v|!v.is_finite()||*v<0.0)||lengths.windows(2).any(|p|p[0]>p[1]){return Err(CurveError::InvalidParameter);}
+        Ok(Self{curve,lengths})
+    }
+    pub fn lengths(&self)->&[f32]{&self.lengths}
+    pub fn length(&self)->f32{self.lengths[self.lengths.len()-1]}
+    pub fn parameter_at_distance(&self,distance:f32)->Result<f32,CurveError>{
+        let total=self.length();if !distance.is_finite()||distance<0.0||distance>total{return Err(CurveError::InvalidParameter);}
+        if total==0.0{return Ok(0.0);}
+        if distance==total{return Ok(1.0);}
+        let divisions=self.lengths.len()-1;
+        let i=self.lengths.partition_point(|&v|v<=distance).saturating_sub(1).min(divisions-1);
+        let len=self.lengths[i+1]-self.lengths[i];let offset=if len>0.0{(distance-self.lengths[i])/len}else{0.0};
+        Ok((i as f32+offset)/divisions as f32)
+    }
+    pub fn parameter_at(&self,u:f32)->Result<f32,CurveError>{parameter(u)?;self.parameter_at_distance(u*self.length())}
+    pub fn point_at(&self,u:f32)->Result<C::Point,CurveError>{self.curve.get_point(self.parameter_at(u)?)}
+    pub fn tangent_at(&self,u:f32)->Result<C::Point,CurveError>{self.curve.get_tangent(self.parameter_at(u)?)}
+    pub fn spaced_points(&self,divisions:usize)->Result<Vec<C::Point>,CurveError>{
+        subdivisions(divisions)?;(0..=divisions).map(|i|self.point_at(i as f32/divisions as f32)).collect()
     }
 }
 pub trait Curve2:Curve<Point=Vector2>{}
@@ -205,6 +238,10 @@ impl ShapePath{
     pub fn line_to(&mut self,x:f32,y:f32)->Result<&mut Self,CurveError>{self.sub_paths.last_mut().ok_or(CurveError::Empty)?.line_to(x,y);Ok(self)}
     pub fn quadratic_curve_to(&mut self,cx:f32,cy:f32,x:f32,y:f32)->Result<&mut Self,CurveError>{self.sub_paths.last_mut().ok_or(CurveError::Empty)?.quadratic_curve_to(cx,cy,x,y);Ok(self)}
     pub fn bezier_curve_to(&mut self,a:f32,b:f32,c:f32,d:f32,x:f32,y:f32)->Result<&mut Self,CurveError>{self.sub_paths.last_mut().ok_or(CurveError::Empty)?.bezier_curve_to(a,b,c,d,x,y);Ok(self)}
+    #[doc(alias = "splineThru")]
+    pub fn spline_thru(&mut self,points:&[Vector2])->Result<&mut Self,CurveError>{
+        self.sub_paths.last_mut().ok_or(CurveError::Empty)?.spline_thru(points)?;Ok(self)
+    }
     /// Source-level winding/containment classification. Self-intersecting
     /// contours are subsequently rejected by the shape/extrusion triangulator.
     pub fn to_shapes(&self,solids_ccw:bool)->Result<Vec<Shape>,CurveError>{

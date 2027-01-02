@@ -61,6 +61,19 @@ impl Path {
     pub fn new() -> Self {
         Self::default()
     }
+    /// Replaces the contour from finite points, preserving the original path on error.
+    #[doc(alias = "setFromPoints")]
+    pub fn set_from_points(&mut self, points: &[Vector2]) -> Result<&mut Self, GeometryError> {
+        if points.is_empty() || points.len()>4096 || points.iter().any(|p| !p.is_finite()) {
+            return Err(GeometryError::InvalidParameter);
+        }
+        self.start=Some(points[0]);
+        self.commands=points[1..].iter().copied().map(Command::Line).collect();
+        Ok(self)
+    }
+    pub fn from_points(points: &[Vector2]) -> Result<Self, GeometryError> {
+        let mut result=Self::new();result.set_from_points(points)?;Ok(result)
+    }
     #[doc(alias = "moveTo")]
     pub fn move_to(&mut self, x: f32, y: f32) -> &mut Self {
         self.start = Some(Vector2::new(x, y));
@@ -250,9 +263,32 @@ pub struct Shape {
     pub contour: Path,
     pub holes: Vec<Path>,
 }
+/// Sampled contour points; holes are kept separate and preserve authoring winding.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShapePoints {
+    pub shape: Vec<Vector2>,
+    pub holes: Vec<Vec<Vector2>>,
+}
 impl Shape {
     pub fn new() -> Self {
         Self::default()
+    }
+    pub fn from_points(points:&[Vector2])->Result<Self,GeometryError>{
+        Ok(Self{contour:Path::from_points(points)?,holes:Vec::new()})
+    }
+    #[doc(alias = "getPointsHoles")]
+    pub fn get_points_holes(&self,divisions:usize)->Result<Vec<Vec<Vector2>>,GeometryError>{
+        if self.holes.len()>256{return Err(GeometryError::TooManyVertices);}
+        let mut result=Vec::with_capacity(self.holes.len());let mut total=0usize;
+        for hole in &self.holes{
+            let points=hole.get_points(divisions)?;
+            total=total.checked_add(points.len()).filter(|&n|n<=65_536).ok_or(GeometryError::TooManyVertices)?;
+            result.push(points);
+        }Ok(result)
+    }
+    #[doc(alias = "extractPoints")]
+    pub fn extract_points(&self,divisions:usize)->Result<ShapePoints,GeometryError>{
+        Ok(ShapePoints{shape:self.contour.get_points(divisions)?,holes:self.get_points_holes(divisions)?})
     }
 }
 impl Deref for Shape {

@@ -401,7 +401,7 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | getSpacedPoints | `get_spaced_points` — partial, compare signature and semantics |
 | getLength | `get_length` — partial, compare signature and semantics |
 | getLengths | `arc_lengths` — partial, compare signature and semantics |
-| updateArcLengths | Pending exact equivalent or additional source review |
+| updateArcLengths | `Curve::arc_length_table` / `ArcLengthTable::new` — explicit borrowed cache instead of implicit JS mutation |
 | getUtoTmapping | `get_u_to_t_mapping` — partial, compare signature and semantics |
 | getTangent | `get_tangent` — partial, compare signature and semantics |
 | getTangentAt | `get_tangent_at` — partial, compare signature and semantics |
@@ -420,12 +420,12 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | constructor | `new` — partial |
 | add | `add` — partial, compare signature and semantics |
 | closePath | `close_path` — partial, compare signature and semantics |
-| getPoint | Pending exact equivalent or additional source review |
-| getLength | Pending exact equivalent or additional source review |
-| updateArcLengths | Pending exact equivalent or additional source review |
+| getPoint | `Curve::get_point` — native sampling/borrowed table, semantics partial |
+| getLength | `Curve::get_length` — native sampling/borrowed table, semantics partial |
+| updateArcLengths | `ArcLengthTable::new` — native sampling/borrowed table, semantics partial |
 | getCurveLengths | `curve_lengths` — partial, compare signature and semantics |
-| getSpacedPoints | Pending exact equivalent or additional source review |
-| getPoints | Pending exact equivalent or additional source review |
+| getSpacedPoints | `Curve::get_spaced_points` — native sampling/borrowed table, semantics partial |
+| getPoints | `Curve::get_points` — native sampling/borrowed table, semantics partial |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
 | toJSON | Pending exact equivalent or additional source review |
 | fromJSON | Pending exact equivalent or additional source review |
@@ -437,7 +437,7 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | JS direct method | Rust state / follow-up |
 | --- | --- |
 | constructor | `new` — partial |
-| setFromPoints | Pending exact equivalent or additional source review |
+| setFromPoints | `set_from_points` / `from_points` — bounded replacement |
 | moveTo | `move_to` — partial, compare signature and semantics |
 | lineTo | `line_to` — partial, compare signature and semantics |
 | quadraticCurveTo | `quadratic_curve_to` — partial, compare signature and semantics |
@@ -458,8 +458,8 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | JS direct method | Rust state / follow-up |
 | --- | --- |
 | constructor | `new` — partial |
-| getPointsHoles | Pending exact equivalent or additional source review |
-| extractPoints | Pending exact equivalent or additional source review |
+| getPointsHoles | `get_points_holes` — bounded sample lists |
+| extractPoints | `extract_points` — typed ShapePoints |
 | copy | Rust Clone/Copy/PartialEq where type supports owned cloning; method parity partial |
 | toJSON | Pending exact equivalent or additional source review |
 | fromJSON | Pending exact equivalent or additional source review |
@@ -475,7 +475,7 @@ Pinned official source: ef8cc6431ec0caea30aa9326dcf5d55d83f77391. Each direct cl
 | lineTo | `line_to` — partial, compare signature and semantics |
 | quadraticCurveTo | `quadratic_curve_to` — partial, compare signature and semantics |
 | bezierCurveTo | `bezier_curve_to` — partial, compare signature and semantics |
-| splineThru | Pending exact equivalent or additional source review |
+| splineThru | `spline_thru` — delegates to current native Path |
 | toShapes | `to_shapes` — partial, compare signature and semantics |
 
 ## Material

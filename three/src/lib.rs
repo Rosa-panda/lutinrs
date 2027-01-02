@@ -58,7 +58,7 @@ mod utils;
 pub use arena::{SceneArena,NodeId,ArenaError};
 pub use attributes::{AttributeError, AttributeScalar, BufferUsage, UpdateRange, BufferAttribute, AttributeData, InterleavedBuffer, InterleavedBufferAttribute, InstancedBufferAttribute, InstancedInterleavedBuffer, GeometryAttributes, BufferGeometryData, GeometryGroup, DrawRange, Float16, Uint8Clamped, Float32BufferAttribute, Float16BufferAttribute, Uint32BufferAttribute, Int32BufferAttribute, Uint16BufferAttribute, Int16BufferAttribute, Uint8BufferAttribute, Int8BufferAttribute, Uint8ClampedBufferAttribute, InstancedBufferGeometry};
 pub use cameras::{ArrayCamera, Camera, CameraNode, CubeCamera, OrthographicCamera, PerspectiveCamera, StereoCamera, ViewOffset};
-pub use curves::{Curve, Curve2, Curve3, Curve3Ext, FrenetFrames, CurveError, CurvePoint, CurvePath, CurvePath2, CurvePath3, LineCurve, LineCurve3, QuadraticBezierCurve, QuadraticBezierCurve3, CubicBezierCurve, CubicBezierCurve3, EllipseCurve, ArcCurve, SplineCurve, ShapePath};
+pub use curves::{ArcLengthTable, Curve, Curve2, Curve3, Curve3Ext, FrenetFrames, CurveError, CurvePoint, CurvePath, CurvePath2, CurvePath3, LineCurve, LineCurve3, QuadraticBezierCurve, QuadraticBezierCurve3, CubicBezierCurve, CubicBezierCurve3, EllipseCurve, ArcCurve, SplineCurve, ShapePath};
 pub use convex::{ConvexError,ConvexClipPlane,ConvexFaceStyle,ConvexSolid,ConvexMesh};
 pub use core::{Intersection, Layers, NodePath, RayCameraFrame, RaycastError, Raycaster};
 pub use dds::{DDSLoader,DdsError,DdsFormat,DdsKind,DdsAlphaMode,DdsData,DdsTexture};
@@ -94,7 +94,7 @@ pub use scene::{
     AmbientOcclusion, Group, InstancedMesh, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, Node, Object3D, Scene,
 };
 pub use sdf::{FieldSample, Sdf, SdfError};
-pub use shape::{ExtrudeGeometry, ExtrudeOptions, Path, Shape};
+pub use shape::{ExtrudeGeometry, ExtrudeOptions, Path, Shape, ShapePoints};
 pub use three_json::{export_three_json,ThreeJsonError};
 pub use targets::{RenderTarget,RenderTarget3D,ArrayRenderTarget,CubeRenderTarget,TargetKind,TargetOptions,PixelRect};
 pub use tga::{TGALoader,TgaError};
