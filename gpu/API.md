@@ -551,3 +551,5 @@ RGBA8 SNORM also supports native typed storage-image map/zip and explicit format
 - Local `depth_array` consumer uses two cleared exact depth32 maps, one native batched copy to 2D array, then samples each bounded dynamic layer through the typed graph and checks color. Supplied for local platform validation; not manually executed.
 
 - Native sampled depth cube and cube-array shapes (Depth16/Depth32, one sample) can receive rendered depth faces via the existing depth transfer batch. Typed `depth_cube` / `depth_cube_array` with raw and comparison direction sampling, fixed or bounded dynamic cube selection, implicit/base LOD fragment path. Six faces per cube participate in exact view/layer checks; Vulkan depth cube types and cube-array feature gate, Metal depthcube/depthcube_array selectors. New path not manually tested.
+
+- Depth cube/depth cube-array view-relative dimension and mip-count queries now expose native width/height (and cube count, not face count, for cube arrays), checked constant mip bounds on the view. Existing native query instructions and Metal depth texture properties, no manual tests.

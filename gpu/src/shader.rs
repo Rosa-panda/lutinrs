@@ -927,6 +927,11 @@ impl Graph {
         self.texture_extent(texture.graph, texture.binding, BindingKind::ColorTextureCubeArray)
     }
     /// View-relative depth array width/height/layer count.
+    pub fn texture_extent_depth_cube(&mut self,texture:DepthTextureCube,mip:u32)->Result<Expr<Float2>,GpuError>{self.texture_extent_at(texture.graph,texture.binding,BindingKind::DepthTextureCube,mip)}
+    /// Third component is number of cubes, not number of individual faces.
+    pub fn texture_extent_depth_cube_array(&mut self,texture:DepthTextureCubeArray,mip:u32)->Result<Expr<Float3>,GpuError>{self.texture_extent_at(texture.graph,texture.binding,BindingKind::DepthTextureCubeArray,mip)}
+    pub fn texture_levels_depth_cube(&mut self,texture:DepthTextureCube)->Result<Expr<Float>,GpuError>{self.texture_levels(texture.graph,texture.binding,BindingKind::DepthTextureCube)}
+    pub fn texture_levels_depth_cube_array(&mut self,texture:DepthTextureCubeArray)->Result<Expr<Float>,GpuError>{self.texture_levels(texture.graph,texture.binding,BindingKind::DepthTextureCubeArray)}
     pub fn texture_extent_depth_array(&mut self,texture:DepthTexture2dArray,mip:u32)->Result<Expr<Float3>,GpuError>{self.texture_extent_at(texture.graph,texture.binding,BindingKind::DepthTexture2dArray,mip)}
     pub fn texture_levels_depth_array(&mut self,texture:DepthTexture2dArray)->Result<Expr<Float>,GpuError>{self.texture_levels(texture.graph,texture.binding,BindingKind::DepthTexture2dArray)}
     pub fn texture_extent_depth2d(&mut self, texture: DepthTexture2d) -> Result<Expr<Float2>, GpuError> {
@@ -1835,17 +1840,17 @@ impl Graph {
                         // The admitted native Metal 1D texture/view baseline has one mip.
                         source.push_str("1.0f");
                     } else if levels {
-                        let prefix = if matches!(kind,Some(BindingKind::DepthTexture2d|BindingKind::DepthTexture2dArray)) { 'd' } else { 't' };
+                        let prefix = if matches!(kind,Some(BindingKind::DepthTexture2d|BindingKind::DepthTexture2dArray|BindingKind::DepthTextureCube|BindingKind::DepthTextureCubeArray)) { 'd' } else { 't' };
                         let _ = write!(source, "float({prefix}{texture}.get_num_mip_levels())");
                     } else { match kind {
                         Some(BindingKind::ColorTexture1d) => { let _ = write!(source, "float(t{texture}.get_width())"); }
                         Some(BindingKind::ColorTexture1dArray) => { let _ = write!(source, "float2(t{texture}.get_width(), t{texture}.get_array_size())"); }
                         Some(BindingKind::ColorTexture3d) => { let _ = write!(source, "float3(t{texture}.get_width({mip}u), t{texture}.get_height({mip}u), t{texture}.get_depth({mip}u))"); }
                         Some(BindingKind::ColorTexture2dArray) => { let _ = write!(source, "float3(t{texture}.get_width({mip}u), t{texture}.get_height({mip}u), t{texture}.get_array_size())"); }
-                        Some(BindingKind::DepthTexture2dArray)=>{let _=write!(source,"float3(d{texture}.get_width({mip}u),d{texture}.get_height({mip}u),d{texture}.get_array_size())");}
+                        Some(BindingKind::DepthTexture2dArray|BindingKind::DepthTextureCubeArray)=>{let _=write!(source,"float3(d{texture}.get_width({mip}u),d{texture}.get_height({mip}u),d{texture}.get_array_size())");}
                         Some(BindingKind::ColorTextureCube) => { let _ = write!(source, "float2(t{texture}.get_width({mip}u))"); }
                         Some(BindingKind::ColorTextureCubeArray) => { let _ = write!(source, "float3(t{texture}.get_width({mip}u), t{texture}.get_width({mip}u), t{texture}.get_array_size())"); }
-                        Some(BindingKind::DepthTexture2d) => { let _ = write!(source, "float2(d{texture}.get_width({mip}u), d{texture}.get_height({mip}u))"); }
+                        Some(BindingKind::DepthTexture2d|BindingKind::DepthTextureCube) => { let _ = write!(source, "float2(d{texture}.get_width({mip}u), d{texture}.get_height({mip}u))"); }
                         _ => { let _ = write!(source, "float2(t{texture}.get_width({mip}u), t{texture}.get_height({mip}u))"); }
                     }}
                 }
@@ -2887,6 +2892,7 @@ impl Graph {
                         Some(BindingKind::ColorTexture2dArray) => image_array_type,
                         Some(BindingKind::DepthTexture2d) => depth_image_type,
                         Some(BindingKind::DepthTexture2dArray)=>depth_array_type,
+                        Some(BindingKind::DepthTextureCube)=>depth_cube_type,Some(BindingKind::DepthTextureCubeArray)=>depth_cube_array_type,
                         _ => image_type,
                     };
                     let size_type = match node.kind {
