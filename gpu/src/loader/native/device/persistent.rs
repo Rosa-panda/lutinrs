@@ -1685,10 +1685,11 @@ struct ComputeImageKey {
     source: Weak<PersistentResource>,
     second: Option<Weak<PersistentResource>>,
     destination: Weak<PersistentResource>,
+    bounds:Weak<PersistentBuffer>,
 }
 impl ComputeImageKey {
     fn matches(&self, other: &Self) -> bool {
-        Weak::ptr_eq(&self.source, &other.source) && Weak::ptr_eq(&self.destination, &other.destination)
+        Weak::ptr_eq(&self.source, &other.source) && Weak::ptr_eq(&self.destination, &other.destination) && Weak::ptr_eq(&self.bounds,&other.bounds)
             && match (&self.second, &other.second) {
                 (Some(a), Some(b)) => Weak::ptr_eq(a, b), (None, None) => true, _ => false,
             }
@@ -1727,7 +1728,7 @@ impl PersistentDevice {
             if properties.optimal & 2 == 0 { return Err(GpuError::NotImplemented(crate::Backend::Vulkan)); }
         }
         let source_count = description.source_count();
-        let types = if source_count == 2 { &[3, 3, 3][..] } else { &[3, 3][..] };
+        let types=if source_count==2{&[3,3,3,6][..]}else{&[3,3,6][..]};
         self.create_compute_pipeline_source(description.spirv(), source_count, types, Some([Some(description.source_format()),Some(description.format()),description.second_format()]))
     }
 
@@ -1828,12 +1829,12 @@ impl PersistentDevice {
         Ok(descriptors)
     }
 
-    fn compute_image_descriptors(&self, pipeline: &PersistentComputePipeline, source: Resource, second: Option<Resource>, destination: Resource) -> Result<ComputeDescriptors, GpuError> {
+    fn compute_image_descriptors(&self, pipeline: &PersistentComputePipeline, source: Resource, second: Option<Resource>, destination: Resource,bounds:Resource) -> Result<ComputeDescriptors, GpuError> {
         let library = &self.0.library;
         let device = self.0.reference();
         let set_layout_handle = pipeline.set_layout.handle()?;
-        let sizes = [PoolSize { ty: 3, count: 2 + u32::from(second.is_some()) }];
-        let info = DescriptorPoolInfo { s_type: 33, next: ptr::null(), flags: 0, max_sets: 1, count: 1, sizes: sizes.as_ptr() };
+        let sizes = [PoolSize { ty: 3, count: 2 + u32::from(second.is_some()) },PoolSize {ty:6,count:1}];
+        let info = DescriptorPoolInfo { s_type: 33, next: ptr::null(), flags: 0, max_sets: 1, count: 2, sizes: sizes.as_ptr() };
         let pool = self.own_raw(create!(library, device, info, DescriptorPoolInfo,
             c"vkCreateDescriptorPool", "vkCreateDescriptorPool", c"vkDestroyDescriptorPool", "vkDestroyDescriptorPool"));
         let allocate = direct_command!(library, c"vkAllocateDescriptorSets", "vkAllocateDescriptorSets", AllocateDescriptors);
@@ -1846,9 +1847,11 @@ impl PersistentDevice {
         let mut images = vec![DescriptorImage { sampler: NULL_RESOURCE, view: source, layout: GENERAL },
             DescriptorImage { sampler: NULL_RESOURCE, view: destination, layout: GENERAL }];
         if let Some(second) = second { images.push(DescriptorImage { sampler: NULL_RESOURCE, view: second, layout: GENERAL }); }
-        let writes: Vec<_> = (0..images.len()).map(|index| DescriptorWrite { s_type: 35, next: ptr::null(), set, binding: index as u32,
+        let mut writes: Vec<_> = (0..images.len()).map(|index| DescriptorWrite { s_type: 35, next: ptr::null(), set, binding: index as u32,
             array_element: 0, count: 1, ty: 3, image_info: (&images[index] as *const DescriptorImage).cast(), buffer_info: ptr::null(), texel_views: ptr::null() }).collect();
-        // SAFETY: exact fixed storage image bindings with owned views retained through completion.
+        let region=DescriptorBuffer{buffer:bounds,offset:0,range:16};
+        writes.push(DescriptorWrite{s_type:35,next:ptr::null(),set,binding:images.len() as u32,array_element:0,count:1,ty:6,image_info:ptr::null(),buffer_info:&region,texel_views:ptr::null()});
+        // SAFETY: exact fixed storage image and bounds uniform bindings with owners retained through completion.
         unsafe { update(device.as_ptr(), writes.len() as u32, writes.as_ptr(), 0, ptr::null()) };
         Ok(ComputeDescriptors { pool, set })
     }
@@ -1871,8 +1874,8 @@ impl PersistentDevice {
     }
 
     fn cached_compute_image_descriptors(&self, pipeline: &PersistentComputePipeline, source: &Rc<PersistentResource>,
-        second: Option<&Rc<PersistentResource>>, destination: &Rc<PersistentResource>) -> Result<ComputeDescriptors, GpuError> {
-        let key = ComputeImageKey { source: Rc::downgrade(source), second: second.map(Rc::downgrade), destination: Rc::downgrade(destination) };
+        second: Option<&Rc<PersistentResource>>, destination: &Rc<PersistentResource>,bounds:&Rc<PersistentBuffer>) -> Result<ComputeDescriptors, GpuError> {
+        let key = ComputeImageKey { source: Rc::downgrade(source), second: second.map(Rc::downgrade), destination: Rc::downgrade(destination),bounds:Rc::downgrade(bounds) };
         {
             let mut cache = pipeline.image_descriptor_cache.borrow_mut();
             if let Some(index) = cache.iter().position(|entry| entry.key.matches(&key)) {
@@ -1882,23 +1885,23 @@ impl PersistentDevice {
                 return Ok(descriptors);
             }
         }
-        let descriptors = self.compute_image_descriptors(pipeline, source.handle()?, second.map(|view| view.handle()).transpose()?, destination.handle()?)?;
+        let descriptors = self.compute_image_descriptors(pipeline,source.handle()?,second.map(|view|view.handle()).transpose()?,destination.handle()?,bounds.buffer.as_ref().map(|r|r.handle).ok_or(GpuError::InvalidNativeHandle("image bounds uniform"))?)?;
         let mut cache = pipeline.image_descriptor_cache.borrow_mut();
         cache.push_front(CachedComputeImageDescriptor { key, descriptors: descriptors.clone() });
         if cache.len() > COMPUTE_DESCRIPTOR_CACHE_CAPACITY { drop(cache.pop_back()); }
         Ok(descriptors)
     }
 
-    pub(crate) fn dispatch_image_compute_passes<'a>(&self,passes:&[crate::native_device::PreparedImageComputePass<'a,PersistentComputePipeline,PersistentTexture>]) -> Result<(),GpuError> {
+    pub(crate) fn dispatch_image_compute_passes<'a>(&self,passes:&[crate::native_device::PreparedImageComputePass<'a,PersistentComputePipeline,PersistentTexture,PersistentBuffer>]) -> Result<(),GpuError> {
         self.0.active()?;
         let library=&self.0.library;
         let mut planned=std::collections::BTreeMap::<(*const PersistentTexture,usize),(&'a Rc<PersistentTexture>,i32)>::new();
-        let mut transition=|texture:&'a Rc<PersistentTexture>,mip:u32,write:bool| {
+        let mut transition=|texture:&'a Rc<PersistentTexture>,mip:u32,write:bool,require_initialized:bool| {
             self.texture_owner(texture)?;
             let index=texture.mip_index(mip)?;
             let key=(Rc::as_ptr(texture),index);
             let previous=planned.get(&key).map_or(texture.layouts.get()[index],|entry|entry.1);
-            if !write && previous==UNDEFINED { return Err(GpuError::InvalidDescriptor("image compute sequence reads uninitialized mip")); }
+            if require_initialized && previous==UNDEFINED { return Err(GpuError::InvalidDescriptor("image compute reads or partially writes uninitialized mip")); }
             let (_,stage,mut barrier)=texture.transition_from(mip,index,previous,GENERAL)?;
             barrier.dst_access=if write {0x40}else{0x20};
             planned.insert(key,(texture,GENERAL));
@@ -1914,16 +1917,17 @@ impl PersistentDevice {
                 || pipeline.source_count!=1+u8::from(second.is_some()) || Rc::ptr_eq(source,destination) || second.is_some_and(|(texture,_)|Rc::ptr_eq(source,texture)||Rc::ptr_eq(destination,texture)) {
                 return Err(GpuError::InvalidDescriptor("image compute sequence pipeline/ownership/format mismatch"));
             }
+            self.check(pass.bounds,0,16)?;
             let mut barriers=Vec::with_capacity(3);
-            barriers.push(transition(source,source_mip,false)?);
-            if let Some((texture,level))=second { barriers.push(transition(texture,level,false)?); }
-            barriers.push(transition(destination,destination_mip,true)?);
+            barriers.push(transition(source,source_mip,false,true)?);
+            if let Some((texture,level))=second {barriers.push(transition(texture,level,false,true)?);}
+            barriers.push(transition(destination,destination_mip,true,pass.partial)?);
             // The exact immutable pipeline format proof is checked above;
             // each texture passed its own image configuration query at allocation.
             let source_view=self.cached_storage_view(source,source_mip)?;
             let destination_view=self.cached_storage_view(destination,destination_mip)?;
             let second_view=second.map(|(texture,level)|self.cached_storage_view(texture,level)).transpose()?;
-            let descriptors=self.cached_compute_image_descriptors(pipeline,&source_view,second_view.as_ref(),&destination_view)?;
+            let descriptors=self.cached_compute_image_descriptors(pipeline,&source_view,second_view.as_ref(),&destination_view,pass.bounds)?;
             let handles=(pipeline.pipeline.handle()?,pipeline.layout.handle()?);
             prepared.push((pipeline,source_view,destination_view,second_view,descriptors,handles,barriers,pass.groups));
         }
@@ -1944,6 +1948,7 @@ impl PersistentDevice {
         }
         let completed=session.finish(&self.0,|| {
             for (texture,_) in planned.values() { std::mem::forget(Rc::clone(texture)); }
+            for pass in passes{std::mem::forget(Rc::clone(pass.bounds));}
             for (pipeline,source,destination,second,sets,_,_,_) in &prepared {
                 std::mem::forget(Rc::clone(pipeline));
                 std::mem::forget(Rc::clone(source));std::mem::forget(Rc::clone(destination));

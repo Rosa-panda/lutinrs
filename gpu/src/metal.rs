@@ -1327,13 +1327,14 @@ mod native {
             Ok(view)
         }
 
-        pub(crate) fn dispatch_image_compute_passes(&self,passes:&[crate::native_device::PreparedImageComputePass<'_,PersistentResource,PersistentResource>]) -> Result<(),GpuError> {
+        pub(crate) fn dispatch_image_compute_passes(&self,passes:&[crate::native_device::PreparedImageComputePass<'_,PersistentResource,PersistentResource,PersistentResource>]) -> Result<(),GpuError> {
             self.active()?;
             let _pool=Pool::new()?;
             let mut written=std::collections::BTreeSet::new();
             let mut prepared=Vec::with_capacity(passes.len());
             for pass in passes {
-                self.same(pass.pipeline)?;
+                self.same(pass.pipeline)?;self.same(pass.bounds)?;
+                if send!(pass.bounds.ptr(),c"length",usize)<16{return Err(GpuError::InvalidDescriptor("image bounds uniform too short"));}
                 let (source,source_descriptor,source_mip)=pass.source;
                 let (destination,destination_descriptor,destination_mip)=pass.destination;
                 let second=pass.second;
@@ -1347,35 +1348,36 @@ mod native {
                     }
                 }
                 let initialized=|texture:&Rc<PersistentResource>,level:u32| texture.initialized_mips.get() & (1<<level)!=0 || written.contains(&(Rc::as_ptr(texture),level));
-                if Rc::ptr_eq(source,destination) || !initialized(source,source_mip) || second.is_some_and(|(second,_,level)| Rc::ptr_eq(second,source)||Rc::ptr_eq(second,destination)||!initialized(second,level)) {
+                if Rc::ptr_eq(source,destination) || !initialized(source,source_mip) || pass.partial&&!initialized(destination,destination_mip) || second.is_some_and(|(second,_,level)| Rc::ptr_eq(second,source)||Rc::ptr_eq(second,destination)||!initialized(second,level)) {
                     return Err(GpuError::InvalidDescriptor("Metal image sequence source mip must be initialized and distinct"));
                 }
                 let source_view=self.cached_storage_view(source,source_descriptor,source_mip)?;
                 let destination_view=self.cached_storage_view(destination,destination_descriptor,destination_mip)?;
                 let second_view=second.map(|(texture,descriptor,level)|self.cached_storage_view(texture,descriptor,level)).transpose()?;
                 written.insert((Rc::as_ptr(destination),destination_mip));
-                prepared.push((pass.pipeline,source,destination,destination_mip,second,source_view,destination_view,second_view,pass.groups));
+                prepared.push((pass.pipeline,source,destination,destination_mip,second,source_view,destination_view,second_view,pass.groups,pass.bounds));
             }
             let command=object(send!(self.0.queue.ptr(),c"commandBuffer",Object),"commandBuffer")?;
-            let mut owners=Vec::with_capacity(prepared.len()*7);
-            for (pipeline,source,destination,_,second,source_view,destination_view,second_view,groups) in &prepared {
+            let mut owners=Vec::with_capacity(prepared.len()*8);
+            for (pipeline,source,destination,_,second,source_view,destination_view,second_view,groups,bounds) in &prepared {
                 // Serial encoders on one command buffer with default tracked
                 // resource hazard handling; prior encoded stores feed later reads.
                 let encoder=object(send!(command.as_ptr(),c"computeCommandEncoder",Object),"compute image encoder")?;
                 send!(encoder.as_ptr(),c"setComputePipelineState:",(),Object=>pipeline.ptr());
                 send!(encoder.as_ptr(),c"setTexture:atIndex:",(),Object=>source_view.ptr(),usize=>0);
                 send!(encoder.as_ptr(),c"setTexture:atIndex:",(),Object=>destination_view.ptr(),usize=>1);
+                send!(encoder.as_ptr(),c"setBuffer:offset:atIndex:",(),Object=>bounds.ptr(),usize=>0,usize=>0);
                 if let Some(second)=second_view { send!(encoder.as_ptr(),c"setTexture:atIndex:",(),Object=>second.ptr(),usize=>2); }
                 let group_size=Size { width:groups[0] as usize,height:groups[1] as usize,depth:1 };
                 let threads=Size { width:8,height:8,depth:1 };
                 send!(encoder.as_ptr(),c"dispatchThreadgroups:threadsPerThreadgroup:",(),Size=>group_size,Size=>threads);
                 send!(encoder.as_ptr(),c"endEncoding",());
-                owners.extend([*pipeline,*source,*destination,source_view,destination_view]);
+                owners.extend([*pipeline,*source,*destination,source_view,destination_view,*bounds]);
                 if let Some((second,_,_))=second { owners.push(*second); }
                 if let Some(second)=second_view { owners.push(second); }
             }
             let completed=self.complete(command,&owners);
-            for (_,_,destination,mip,_,_,_,_,_) in &prepared { Self::set_initialized(destination,*mip,completed.is_ok()); }
+            for (_,_,destination,mip,_,_,_,_,_,_) in &prepared { Self::set_initialized(destination,*mip,completed.is_ok()); }
             completed
         }
 

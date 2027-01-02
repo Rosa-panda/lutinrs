@@ -188,14 +188,19 @@ pub struct NativeImageComputePass<'a> {
     pub destination:(&'a NativeTexture,u32),
 }
 
+#[derive(Clone,Copy)]
+pub struct ImageComputeRect {pub x:u32,pub y:u32,pub extent:crate::Extent2d}
+#[derive(Clone,Copy)]
+pub struct NativeImageRegionComputePass<'a>{pub pass:NativeImageComputePass<'a>,pub rect:ImageComputeRect}
+
 #[cfg(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows"))]
-pub(crate) struct PreparedImageComputePass<'a,P,T> {
+pub(crate) struct PreparedImageComputePass<'a,P,T,B> {
     pub pipeline:&'a Rc<P>,
     pub source:(&'a Rc<T>,TextureDescriptor,u32),
     pub second:Option<(&'a Rc<T>,TextureDescriptor,u32)>,
     pub destination:(&'a Rc<T>,TextureDescriptor,u32),
     pub formats:[Option<crate::TextureFormat>;3],
-    pub groups:[u32;3],
+    pub groups:[u32;3],pub bounds:&'a Rc<B>,pub partial:bool,
 }
 
 #[derive(Clone, Copy)]
@@ -876,7 +881,7 @@ impl NativeDevice {
         self.execute_image_compute_passes(&[NativeImageComputePass { pipeline,source,second,destination }])
     }
 
-    fn validate_image_compute_pass(&self,pass:NativeImageComputePass<'_>) -> Result<[u32;3],GpuError> {
+    fn validate_image_compute_pass(&self,pass:NativeImageComputePass<'_>) -> Result<crate::Extent2d,GpuError> {
         let NativeImageComputePass { pipeline,source,second,destination }=pass;
         let (source,source_mip)=source; let (destination,destination_mip)=destination;
         self.require_backend(pipeline.backend)?; self.require_backend(source.backend)?; self.require_backend(destination.backend)?;
@@ -891,37 +896,52 @@ impl NativeDevice {
                 return Err(GpuError::InvalidDescriptor("image map requires matched mip extents and exact typed storage formats"));
             }
         }
-        pipeline.shader.dispatch_groups(extent)
+        Ok(extent)
     }
 
     /// Execute 1..64 dependent ordinary image-map passes in one native
     /// submission. Every pass is fully preflighted before encoding. Images
     /// remain distinct within a pass; later passes may consume earlier outputs.
-    pub fn execute_image_compute_passes(&self,passes:&[NativeImageComputePass<'_>]) -> Result<(),GpuError> {
-        if passes.is_empty() || passes.len()>64 { return Err(GpuError::InvalidDescriptor("image compute sequence requires 1..64 passes")); }
-        let groups=passes.iter().copied().map(|pass|self.validate_image_compute_pass(pass)).collect::<Result<Vec<_>,_>>()?;
+    pub fn execute_image_compute_passes(&self,passes:&[NativeImageComputePass<'_>])->Result<(),GpuError>{
+        if passes.is_empty()||passes.len()>64{return Err(GpuError::InvalidDescriptor("image compute sequence requires 1..64 passes"));}
+        let rectangles=passes.iter().map(|&pass|Ok(NativeImageRegionComputePass{pass,rect:ImageComputeRect{x:0,y:0,extent:pass.source.0.descriptor.extent().mip(pass.source.1)?}})).collect::<Result<Vec<_>,GpuError>>()?;
+        self.execute_image_compute_regions(&rectangles)
+    }
+    /// Same-coordinate transforms restricted to an explicitly bounded rectangle.
+    /// Partial writes preserve surrounding initialized pixels; later passes may
+    /// consume earlier outputs. One submission with immutable per-rect uniforms.
+    pub fn execute_image_compute_regions(&self,passes:&[NativeImageRegionComputePass<'_>])->Result<(),GpuError>{
+        if passes.is_empty()||passes.len()>64{return Err(GpuError::InvalidDescriptor("image compute sequence requires 1..64 passes"));}
+        let mut plans=Vec::with_capacity(passes.len());
+        for region in passes{
+            let full=self.validate_image_compute_pass(region.pass)?;
+            let rect=region.rect;
+            if rect.x.checked_add(rect.extent.width()).is_none_or(|x|x>full.width()) || rect.y.checked_add(rect.extent.height()).is_none_or(|y|y>full.height()){return Err(GpuError::InvalidDescriptor("image compute rectangle outside mip"));}
+            let key=[rect.x,rect.y,rect.extent.width(),rect.extent.height()];let partial=rect.x!=0||rect.y!=0||rect.extent!=full;
+            plans.push((key,partial,region.pass.pipeline.shader.dispatch_groups(rect.extent)?));
+        }
+        let descriptor=BufferDescriptor::new(16,BufferUsage::UNIFORM|BufferUsage::COPY_DESTINATION)?;
+        let mut bounds=std::collections::BTreeMap::new();
+        for &(key,_,_) in &plans {
+            if let std::collections::btree_map::Entry::Vacant(entry)=bounds.entry(key){
+                let mut bytes=[0;16];for (chunk,value) in bytes.chunks_exact_mut(4).zip(key){chunk.copy_from_slice(&value.to_ne_bytes());}
+                entry.insert(self.compute_uniform_buffer(descriptor,&bytes)?);
+            }
+        }
         #[cfg(any(target_os="macos",target_os="ios"))]
-        {
-            let native:Vec<_>=passes.iter().zip(groups).map(|(pass,groups)| PreparedImageComputePass {
-                pipeline:&pass.pipeline.metal,source:(&pass.source.0.metal,pass.source.0.descriptor,pass.source.1),
-                second:pass.second.map(|(texture,level)|(&texture.metal,texture.descriptor,level)),
-                destination:(&pass.destination.0.metal,pass.destination.0.descriptor,pass.destination.1),
-                formats:[Some(pass.pipeline.shader.source_format()),Some(pass.pipeline.shader.format()),pass.pipeline.shader.second_format()],groups,
-            }).collect();
-            self.metal.dispatch_image_compute_passes(&native)
-        }
+        {let native:Vec<_>=passes.iter().zip(plans).map(|(region,(key,partial,groups))|{let pass=&region.pass;PreparedImageComputePass{
+            pipeline:&pass.pipeline.metal,source:(&pass.source.0.metal,pass.source.0.descriptor,pass.source.1),
+            second:pass.second.map(|(texture,level)|(&texture.metal,texture.descriptor,level)),destination:(&pass.destination.0.metal,pass.destination.0.descriptor,pass.destination.1),
+            formats:[Some(pass.pipeline.shader.source_format()),Some(pass.pipeline.shader.format()),pass.pipeline.shader.second_format()],groups,bounds:&bounds[&key].metal,partial,
+        }}).collect();self.metal.dispatch_image_compute_passes(&native)}
         #[cfg(any(target_os="android",target_os="linux",target_os="windows"))]
-        {
-            let native:Vec<_>=passes.iter().zip(groups).map(|(pass,groups)| PreparedImageComputePass {
-                pipeline:&pass.pipeline.vulkan,source:(&pass.source.0.vulkan,pass.source.0.descriptor,pass.source.1),
-                second:pass.second.map(|(texture,level)|(&texture.vulkan,texture.descriptor,level)),
-                destination:(&pass.destination.0.vulkan,pass.destination.0.descriptor,pass.destination.1),
-                formats:[Some(pass.pipeline.shader.source_format()),Some(pass.pipeline.shader.format()),pass.pipeline.shader.second_format()],groups,
-            }).collect();
-            self.vulkan.dispatch_image_compute_passes(&native)
-        }
+        {let native:Vec<_>=passes.iter().zip(plans).map(|(region,(key,partial,groups))|{let pass=&region.pass;PreparedImageComputePass{
+            pipeline:&pass.pipeline.vulkan,source:(&pass.source.0.vulkan,pass.source.0.descriptor,pass.source.1),
+            second:pass.second.map(|(texture,level)|(&texture.vulkan,texture.descriptor,level)),destination:(&pass.destination.0.vulkan,pass.destination.0.descriptor,pass.destination.1),
+            formats:[Some(pass.pipeline.shader.source_format()),Some(pass.pipeline.shader.format()),pass.pipeline.shader.second_format()],groups,bounds:&bounds[&key].vulkan,partial,
+        }}).collect();self.vulkan.dispatch_image_compute_passes(&native)}
         #[cfg(not(any(target_os="macos",target_os="ios",target_os="android",target_os="linux",target_os="windows")))]
-        { let _=groups;Err(GpuError::NotImplemented(self.backend)) }
+        {let _=(plans,bounds);Err(GpuError::NotImplemented(self.backend))}
     }
 
     pub fn create_compute_pipeline(&self, shader: &crate::shader::ComputeMapShader) -> Result<NativeComputePipeline, GpuError> {
@@ -942,15 +962,18 @@ impl NativeDevice {
     /// Private host-visible element-count uniform. Only the cache's own
     /// strong reference may remain before its bytes can be rewritten.
     fn compute_count_buffer(&self, descriptor: BufferDescriptor, elements: u32) -> Result<Rc<NativeBuffer>, GpuError> {
+        self.compute_uniform_buffer(descriptor,&elements.to_ne_bytes())
+    }
+    fn compute_uniform_buffer(&self,descriptor:BufferDescriptor,bytes:&[u8])->Result<Rc<NativeBuffer>,GpuError>{
         let mut cache = self.compute_count.borrow_mut();
         if let Some(buffer) = cache.as_ref() {
             if Rc::strong_count(buffer) == 1 {
-                self.write_buffer(buffer, 0, &elements.to_ne_bytes())?;
+                self.write_buffer(buffer,0,bytes)?;
                 return Ok(Rc::clone(buffer));
             }
         }
         let buffer = Rc::new(self.create_buffer(descriptor)?);
-        self.write_buffer(&buffer, 0, &elements.to_ne_bytes())?;
+        self.write_buffer(&buffer,0,bytes)?;
         if cache.as_ref().is_none_or(|prior| Rc::strong_count(prior) == 1) { *cache = Some(Rc::clone(&buffer)); }
         Ok(buffer)
     }
