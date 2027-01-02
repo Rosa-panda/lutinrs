@@ -434,6 +434,31 @@ impl Writer {
                     format!(",\"children\":{}", ids(&children))
                 }
             }
+            Node::Additional(a) => match a.as_ref() {
+                crate::AdditionalObject::Batched(batch) => {
+                    let mut meshes=HashMap::new();
+                    let mut children=Vec::new();
+                    for instance in batch.instances.iter().flatten() {
+                        let geometry=batch.geometries.get(instance.geometry_id).and_then(Option::as_ref).ok_or(ExportError::InvalidAttribute)?;
+                        let mesh=if let Some(&mesh)=meshes.get(&instance.geometry_id){mesh}else{
+                            let mesh=self.mesh(&batch.name,geometry,&batch.material)?;
+                            meshes.insert(instance.geometry_id,mesh);mesh
+                        };
+                        let child=self.reserve_node(depth+1)?;
+                        self.store_node(child,&instance.object,&format!(",\"mesh\":{mesh}"))?;
+                        children.push(child);
+                    }
+                    if children.is_empty(){String::new()}else{format!(",\"children\":{}",ids(&children))}
+                }
+                crate::AdditionalObject::Clipping(group) if !group.enabled || group.clipping_planes.is_empty() => {
+                    let children=group.children.iter().map(|child|self.node(child,depth+1)).collect::<Result<Vec<_>,_>>()?;
+                    if children.is_empty(){String::new()}else{format!(",\"children\":{}",ids(&children))}
+                }
+                crate::AdditionalObject::Clipping(_) => return Err(ExportError::UnsupportedFeature("clipping group")),
+                crate::AdditionalObject::Lod(_) => return Err(ExportError::UnsupportedFeature("LOD scene semantics")),
+                crate::AdditionalObject::Sprite(_) => return Err(ExportError::UnsupportedFeature("sprite billboard")),
+                crate::AdditionalObject::Line(_) | crate::AdditionalObject::LineLoop(_) | crate::AdditionalObject::LineSegments(_) | crate::AdditionalObject::Points(_) => return Err(ExportError::UnsupportedFeature("line/point GLB primitive")),
+            },
             Node::Instanced(m) => {
                 if m.instances.is_empty() {
                     String::new()

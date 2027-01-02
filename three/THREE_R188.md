@@ -29,3 +29,7 @@ Android and iOS target checks, verified procedural models and first-use
 Pollen Scout runtime output (0 semantic compile corrections), CI run
 [53174799556](https://github.com/Rosa-panda/lutinrs/actions/runs/53174799556).
 Subsequent code-only stages are for local validation per maintainer request.
+
+### Owned object families and scene fog
+
+The [r188 objects](https://github.com/mrdoob/three.js/tree/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/objects) and [scenes](https://github.com/mrdoob/three.js/tree/ef8cc6431ec0caea30aa9326dcf5d55d83f77391/src/scenes) now map to owned Line, LineLoop, LineSegments, Points, Sprite, Lod/LOD, BatchedMesh, ClippingGroup, Fog and FogExp2. Basic line distance, line/point ray queries, camera-facing sprite quad, LOD thresholds/hysteresis, batch geometry registry and matrix/visibility controls, clipping point classification and fog depth factors are implemented. Batch mesh shares geometry in GLB; clipping disabled or empty exports as an ordinary group. Scene stores background, fog, environment and override-material descriptors. Renderer-specific clipping, camera-dependent sprite/point rasterization, automatic LOD camera update, batch draw submission and additional-object GLB semantics are pending or return explicit unsupported errors. Bone/Skeleton/SkinnedMesh remain animation-stage work.

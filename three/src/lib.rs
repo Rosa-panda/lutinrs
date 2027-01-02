@@ -10,6 +10,7 @@ mod attributes;
 mod cameras;
 mod core;
 mod curves;
+mod fog;
 mod geometry;
 mod geometry_extended;
 mod glb;
@@ -19,6 +20,7 @@ mod lights;
 mod materials;
 mod math;
 mod math_extended;
+mod objects;
 mod png;
 mod primitives;
 mod scene;
@@ -31,6 +33,7 @@ pub use attributes::{AttributeError, AttributeScalar, BufferUsage, UpdateRange, 
 pub use cameras::{ArrayCamera, Camera, CameraNode, CubeCamera, OrthographicCamera, PerspectiveCamera, StereoCamera, ViewOffset};
 pub use curves::{Curve, Curve2, Curve3, CurveError, CurvePoint, CurvePath, CurvePath2, CurvePath3, LineCurve, LineCurve3, QuadraticBezierCurve, QuadraticBezierCurve3, CubicBezierCurve, CubicBezierCurve3, EllipseCurve, ArcCurve, SplineCurve, ShapePath};
 pub use core::{Intersection, Layers, NodePath, RaycastError, Raycaster};
+pub use fog::{Fog, FogExp2, FogMode};
 pub use geometry::{Bounds, BufferGeometry, GeometryError, GeometryReport};
 pub use geometry_extended::{LineGeometry, WireframeGeometry, EdgesGeometry, PolyhedronGeometry, ShapeGeometry};
 pub use glb::{export_glb, ExportError};
@@ -41,6 +44,7 @@ pub use lights::{
 };
 pub use materials::{Material, MaterialModel, MaterialOptions, MaterialTextures, MaterialSide, Blending, BlendEquation, BlendFactor, DepthFunction, StencilOperation, PhysicalParameters, DepthPacking, UniformValue, ShaderParameters, MeshBasicMaterial, MeshLambertMaterial, MeshPhongMaterial, MeshToonMaterial, MeshNormalMaterial, MeshDepthMaterial, MeshDistanceMaterial, MeshMatcapMaterial, LineBasicMaterial, LineDashedMaterial, PointsMaterial, SpriteMaterial, ShadowMaterial, ShaderMaterial, RawShaderMaterial};
 pub use math::{Color, Euler, Quaternion, Vector2, Vector3};
+pub use objects::{AdditionalObject, BatchedMesh, BatchInstance, ClippingGroup, Line, LineLoop, LineSegments, LineObject, LOD, Lod, LodLevel, ObjectError, Points, PointsGeometry, Sprite};
 pub use math_extended::{Box2, Box3, ClipSpace, ColorManagement, ColorSpace, Cylindrical, EulerOrder, Frustum, FrustumArray, Line3, MathError, MathUtils, Matrix2, Matrix3, Matrix4, Plane, Ray, Sphere, Spherical, SphericalHarmonics3, Triangle, Vector4};
 pub use primitives::{
     BoxGeometry, CapsuleGeometry, CatmullRomCurve3, CircleGeometry, ConeGeometry, CylinderGeometry,

@@ -13,6 +13,7 @@ pub enum StudioError {
     InvalidSize,
     InvalidScene,
     UnsupportedMaterial,
+    UnsupportedFeature(&'static str),
     Geometry(GeometryError),
     TooLarge,
 }
@@ -303,6 +304,26 @@ fn collect(
                 if i.visible { collect_mesh(&m.geometry, &m.material, world.child(i)?, triangles)?; }
             }
         }
+        Node::Additional(extra) => match extra.as_ref() {
+            crate::AdditionalObject::Lod(lod) => {
+                // Auto-fit studio has no fixed world camera distance; use the
+                // selected authored level. Explicit camera renderer will update LOD.
+                if let Some(child)=lod.selected(){collect(child,world,depth+1,triangles)?;}
+            }
+            crate::AdditionalObject::Batched(batch) => {
+                for instance in batch.instances.iter().flatten(){
+                    if !instance.object.visible{continue;}
+                    let g=batch.geometries.get(instance.geometry_id).and_then(Option::as_ref).ok_or(StudioError::InvalidScene)?;
+                    collect_mesh(g,&batch.material,world.child(&instance.object)?,triangles)?;
+                }
+            }
+            crate::AdditionalObject::Clipping(group) => {
+                if group.enabled&&!group.clipping_planes.is_empty(){return Err(StudioError::UnsupportedFeature("clipped mesh rasterization"));}
+                for child in &group.children{collect(child,world,depth+1,triangles)?;}
+            }
+            _ => return Err(StudioError::UnsupportedFeature("line/points/sprite rasterization")),
+        }
+
     }
     Ok(())
 }
@@ -377,6 +398,11 @@ fn collect_lights(scene: &Scene) -> Result<Vec<WorldLight>, StudioError> {
                     direction,
                 });
             }
+            Node::Additional(extra) => match extra.as_ref(){
+                crate::AdditionalObject::Lod(lod)=>{if let Some(child)=lod.selected(){visit(child,world,depth+1,out)?;}}
+                crate::AdditionalObject::Clipping(group)=>{for child in &group.children{visit(child,world,depth+1,out)?;}}
+                _=>{}
+            },
             Node::Mesh(_) | Node::Instanced(_) | Node::Camera(_) => {}
         }
         Ok(())
@@ -1141,6 +1167,18 @@ pub fn inspect_studio(scene: &Scene) -> Result<StudioReport, StudioError> {
                     mesh(&m.geometry, report, world.child(i)?, out)?;
                 }
             }
+            Node::Additional(extra)=>match extra.as_ref(){
+                crate::AdditionalObject::Lod(lod)=>{if let Some(child)=lod.selected(){visit(child,world,depth+1,out)?;}}
+                crate::AdditionalObject::Clipping(g)=>{for child in &g.children{visit(child,world,depth+1,out)?;}}
+                crate::AdditionalObject::Batched(batch)=>{
+                    for instance in batch.instances.iter().flatten(){
+                        let g=batch.geometries.get(instance.geometry_id).and_then(Option::as_ref).ok_or(StudioError::InvalidScene)?;
+                        mesh(g,g.topology_report()?,world.child(&instance.object)?,out)?;
+                    }
+                }
+                _=>{} // Triangle topology report excludes line/point/billboard geometry.
+            }
+
         }
         Ok(())
     }

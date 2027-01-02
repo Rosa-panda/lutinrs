@@ -253,6 +253,7 @@ pub enum Node {
     Instanced(InstancedMesh),
     Light(crate::Light),
     Camera(Box<crate::CameraNode>),
+    Additional(Box<crate::AdditionalObject>),
 }
 impl From<Mesh> for Node {
     fn from(node: Mesh) -> Self {
@@ -282,6 +283,7 @@ impl Node {
             Self::Instanced(n) => &n.object,
             Self::Light(n) => &n.object,
             Self::Camera(n) => &n.camera().object,
+            Self::Additional(n) => n.object(),
         }
     }
     pub fn object_mut(&mut self) -> &mut Object3D {
@@ -291,6 +293,7 @@ impl Node {
             Self::Instanced(n) => &mut n.object,
             Self::Light(n) => &mut n.object,
             Self::Camera(n) => &mut n.camera_mut().object,
+            Self::Additional(n) => n.object_mut(),
         }
     }
     pub fn as_mesh_mut(&mut self) -> Option<&mut Mesh> {
@@ -314,6 +317,8 @@ impl Node {
             None
         }
     }
+    pub fn children(&self)->&[Node]{match self{Self::Group(g)=>&g.children,Self::Additional(a)=>match a.as_ref(){crate::AdditionalObject::Lod(l)=>&l.children,crate::AdditionalObject::Clipping(c)=>&c.children,_=>&[]},_=>&[]}}
+    pub fn children_mut(&mut self)->Option<&mut Vec<Node>>{match self{Self::Group(g)=>Some(&mut g.children),Self::Additional(a)=>match a.as_mut(){crate::AdditionalObject::Lod(l)=>Some(&mut l.children),crate::AdditionalObject::Clipping(c)=>Some(&mut c.children),_=>None},_=>None}}
     pub fn as_camera_mut(&mut self) -> Option<&mut crate::CameraNode> {
         if let Self::Camera(camera) = self {
             Some(camera)
@@ -340,19 +345,23 @@ impl Node {
         if self.object().name == name {
             return Some(self);
         }
-        if let Self::Group(g) = self {
-            g.children
-                .iter_mut()
-                .find_map(|n| n.find_named_depth(name, depth + 1))
-        } else {
-            None
-        }
+        self.children_mut()?.iter_mut().find_map(|n|n.find_named_depth(name,depth+1))
     }
 }
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Scene {
     pub children: Vec<Node>,
+    pub background:Option<Color>,
+    pub fog:Option<crate::FogMode>,
+    pub environment:Option<std::sync::Arc<crate::Texture>>,
+    pub override_material:Option<MeshStandardMaterial>,
+    pub background_intensity:f32,
+    pub environment_intensity:f32,
+    pub background_blurriness:f32,
+    pub background_rotation:Euler,
+    pub environment_rotation:Euler,
 }
+impl Default for Scene{fn default()->Self{Self{children:Vec::new(),background:None,fog:None,environment:None,override_material:None,background_intensity:1.0,environment_intensity:1.0,background_blurriness:0.0,background_rotation:Euler::default(),environment_rotation:Euler::default()}}}
 impl Scene {
     pub fn new() -> Self {
         Self::default()
