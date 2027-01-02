@@ -26,6 +26,7 @@ mod materials;
 mod math;
 mod math_extended;
 mod math_ops;
+mod math_adapters;
 mod vector_ops;
 mod objects;
 mod png;

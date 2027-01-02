@@ -177,3 +177,7 @@ The fitted and explicit-camera CPU paths read typed static material groups/range
 ### Direct typed ray queries
 
 Raycaster now reads typed static positions, normals, UV0 and UV1 directly with material group/draw range identity; `Intersection` retains original face index and authored primitive group index. It does not clone or sample material textures, so independent UV channel textures no longer break a static geometric pick. Morph target deformation remains unsupported. Source-only, not cloud tested.
+
+### Math and typed vertex adapters
+
+Checked `from_buffer_attribute`/mutable setters are shared by Vector2/3/4, Quaternion, and Color. Added RGB color-space copy/conversion and interpolation helpers, Euler/OrderedEuler arrays and vector setters, checked flat-slice quaternion multiply/slerp, and typed barycentric interpolation. Matches the relevant r188 public conventions in a native bounded API; no aliasing into caller slices. Not compiled/tested in cloud.
