@@ -85,6 +85,7 @@ struct Writer {
     clearcoat: bool,
     unlit: bool,
     physical_extensions:std::collections::BTreeSet<&'static str>,
+    texture_transform:bool,
     lights: Vec<String>,
     cameras: Vec<String>,
     images:Vec<String>, textures:Vec<String>, samplers:Vec<String>, texture_ids:HashMap<(usize,bool),usize>,
@@ -167,7 +168,7 @@ impl Writer {
         use crate::{TextureFilter as F,Wrapping as W,SourceData as S,TextureMapping as M,ColorManagement,ColorSpace};
         let key=(std::sync::Arc::as_ptr(texture)as usize,srgb);
         if cache{if let Some(&i)=self.texture_ids.get(&key){return Ok(i);}}
-        if texture.mapping!=M::Uv||texture.offset!=crate::Vector2::default()||texture.repeat!=crate::Vector2::new(1.0,1.0)||texture.center!=crate::Vector2::default()||texture.rotation!=0.0||texture.premultiply_alpha{return Err(ExportError::UnsupportedFeature("GLB texture transform/premultiplication"));}
+        if texture.mapping!=M::Uv||texture.premultiply_alpha{return Err(ExportError::UnsupportedFeature("GLB texture mapping/premultiplication"));}
         let S::Image(img)=&texture.source.data else{return Err(ExportError::UnsupportedFeature("GLB base texture must be 2D image"));};
         if img.depth!=1||img.width>4096||img.height>4096||(img.width as usize).checked_mul(img.height as usize).is_none_or(|n|n>4_194_304){return Err(ExportError::TooLarge);}
         img.validate().map_err(|_|ExportError::InvalidAttribute)?;
@@ -191,16 +192,31 @@ impl Writer {
         self.account_json(json.len())?;self.samplers.push(json);
         let i=self.textures.len();let json=format!("{{\"source\":{image},\"sampler\":{sampler}}}");self.account_json(json.len())?;self.textures.push(json);if cache{self.texture_ids.insert(key,i);}Ok(i)
     }
-    fn metallic_roughness_texture(&mut self,roughness:Option<&std::sync::Arc<crate::Texture>>,metalness:Option<&std::sync::Arc<crate::Texture>>)->Result<Option<usize>,ExportError>{
+    fn texture_info(&mut self,index:usize,t:&crate::Texture)->Result<String,ExportError>{
+        if t.channel>3{return Err(ExportError::UnsupportedFeature("UV channel index"));}
+        let m=t.uv_matrix().map_err(|_|ExportError::InvalidAttribute)?.elements;
+        let(a,b,c,d)=(m[0],m[1],m[3],m[4]);let sx=a.hypot(b);let sy0=c.hypot(d);let det=a*d-b*c;
+        let sy=if det<0.0{-sy0}else{sy0};
+        if (a*c+b*d).abs()>1e-5*(sx*sy0).max(1.0){return Err(ExportError::UnsupportedFeature("UV shear not representable by KHR_texture_transform"));}
+        let rotation=if sx>1e-8{b.atan2(a)}else if sy0>1e-8{(-c).atan2(d)}else{0.0};
+        let (sin,cos)=rotation.sin_cos();
+        if [a-sx*cos,b-sx*sin,c+sy*sin,d-sy*cos].into_iter().any(|v|v.abs()>1e-5*sx.max(sy0).max(1.0)){return Err(ExportError::UnsupportedFeature("texture transform decomposition"));}
+        let coord=if t.channel==0{String::new()}else{format!(",\"texCoord\":{}",t.channel)};
+        let ext=if m==crate::Matrix3::new().elements{String::new()}else{
+            self.texture_transform=true;format!(",\"extensions\":{{\"KHR_texture_transform\":{{\"offset\":{},\"rotation\":{rotation},\"scale\":{}}}}}",nums(&[m[6],m[7]]),nums(&[sx,sy]))
+        };
+        Ok(format!("{{\"index\":{index}{coord}{ext}}}"))
+    }
+    fn metallic_roughness_texture(&mut self,roughness:Option<&std::sync::Arc<crate::Texture>>,metalness:Option<&std::sync::Arc<crate::Texture>>)->Result<Option<String>,ExportError>{
         use crate::{SourceData,TextureImage,TexelData,PixelFormat,ColorSpace,ColorManagement};
         let Some(base)=roughness.or(metalness)else{return Ok(None);};
-        if let(Some(a),Some(b))=(roughness,metalness){if std::sync::Arc::ptr_eq(a,b){return self.map_texture(a,false,true).map(Some);}}
+        if let(Some(a),Some(b))=(roughness,metalness){if std::sync::Arc::ptr_eq(a,b){let index=self.map_texture(a,false,true)?;return self.texture_info(index,a).map(Some);}}
         let SourceData::Image(img)=&base.source.data else{return Err(ExportError::UnsupportedFeature("metal/rough 2D image"));};
         img.validate().map_err(|_|ExportError::InvalidAttribute)?;
         let count=(img.width as usize).checked_mul(img.height as usize).filter(|&n|n<=4_194_304).ok_or(ExportError::TooLarge)?;
         if img.depth!=1{return Err(ExportError::InvalidAttribute);}
         let compatible=|t:&crate::Texture|{
-            t.mapping==base.mapping&&t.wrap_s==base.wrap_s&&t.wrap_t==base.wrap_t&&t.min_filter==base.min_filter&&t.mag_filter==base.mag_filter&&t.offset==base.offset&&t.repeat==base.repeat&&t.center==base.center&&t.rotation==base.rotation&&t.flip_y==base.flip_y&&!t.premultiply_alpha
+            t.mapping==base.mapping&&t.wrap_s==base.wrap_s&&t.wrap_t==base.wrap_t&&t.min_filter==base.min_filter&&t.mag_filter==base.mag_filter&&t.channel==base.channel&&t.uv_matrix().ok()==base.uv_matrix().ok()&&t.flip_y==base.flip_y&&!t.premultiply_alpha
         };
         for t in [roughness,metalness].into_iter().flatten(){let SourceData::Image(other)=&t.source.data else{return Err(ExportError::UnsupportedFeature("metal/rough 2D image"));};
             if other.width!=img.width||other.height!=img.height||other.depth!=1||!compatible(t){return Err(ExportError::UnsupportedFeature("metallic/roughness texture layout mismatch"));}other.validate().map_err(|_|ExportError::InvalidAttribute)?;
@@ -213,17 +229,17 @@ impl Writer {
         let mut data=Vec::with_capacity(count*4);for y in 0..img.height{for x in 0..img.width{data.extend([255,channel(roughness,x,y,1)?,channel(metalness,x,y,2)?,255]);}}
         let image=TextureImage::new(img.width,img.height,1,PixelFormat::Rgba,TexelData::U8(data)).map_err(|_|ExportError::InvalidAttribute)?;
         let mut packed=(**base).clone();packed.replace_source(crate::Source::new(SourceData::Image(image)));packed.color_space=ColorSpace::NoColorSpace;
-        self.map_texture(&std::sync::Arc::new(packed),false,false).map(Some)
+        let packed=std::sync::Arc::new(packed);let index=self.map_texture(&packed,false,false)?;self.texture_info(index,&packed).map(Some)
     }
     fn material(&mut self, m: &MeshStandardMaterial) -> Result<usize, ExportError> {
         let mut other_maps=m.maps.clone();
         other_maps.map=None;other_maps.normal_map=None;other_maps.ao_map=None;other_maps.emissive_map=None;other_maps.roughness_map=None;other_maps.metalness_map=None;
         if other_maps.has_any(){return Err(ExportError::UnsupportedFeature("glTF advanced material textures"));}
-        let base_texture=if let Some(map)=&m.maps.map{format!(",\"baseColorTexture\":{{\"index\":{}}}",self.map_texture(map,true,true)?)}else{String::new()};
-        let metal_rough_texture=if let Some(index)=self.metallic_roughness_texture(m.maps.roughness_map.as_ref(),m.maps.metalness_map.as_ref())?{format!(",\"metallicRoughnessTexture\":{{\"index\":{index}}}")}else{String::new()};
+        let base_texture=if let Some(map)=&m.maps.map{let index=self.map_texture(map,true,true)?;format!(",\"baseColorTexture\":{}",self.texture_info(index,map)?)}else{String::new()};
+        let metal_rough_texture=if let Some(info)=self.metallic_roughness_texture(m.maps.roughness_map.as_ref(),m.maps.metalness_map.as_ref())?{format!(",\"metallicRoughnessTexture\":{info}")}else{String::new()};
         let mut additional_textures=String::new();
         for (name,map,srgb) in [("normalTexture",m.maps.normal_map.as_ref(),false),("occlusionTexture",m.maps.ao_map.as_ref(),false),("emissiveTexture",m.maps.emissive_map.as_ref(),true)]{
-            if let Some(map)=map{let index=self.map_texture(map,srgb,true)?;additional_textures.push_str(&format!(",\"{name}\":{{\"index\":{index}}}"));}
+            if let Some(map)=map{let index=self.map_texture(map,srgb,true)?;additional_textures.push_str(&format!(",\"{name}\":{}",self.texture_info(index,map)?));}
         }
         m.physical.validate().map_err(|_|ExportError::InvalidMaterial)?;
         if matches!(&m.model,crate::MaterialModel::Basic)&&(m.physical!=crate::PhysicalParameters::default()||m.clearcoat!=0.0||m.clearcoat_roughness!=0.0){return Err(ExportError::UnsupportedFeature("unlit physical extension"));}
@@ -305,6 +321,7 @@ impl Writer {
         g.validate()?;
         let count = g.positions.len();
         if m.maps.has_any()&&g.uvs.len()!=count{return Err(ExportError::InvalidAttribute);}
+        if m.maps.standard_channels().any(|channel|channel!=0){return Err(ExportError::UnsupportedFeature("legacy mesh nonzero UV channel"));}
         let bounds = g
             .compute_bounding_box()
             .ok_or(ExportError::InvalidAttribute)?;
@@ -448,7 +465,7 @@ impl Writer {
             if hi<=lo{continue;}if !lo.is_multiple_of(3)||!hi.is_multiple_of(3){return Err(ExportError::InvalidAttribute);}
             let mat=mesh.materials.get(group.material_index).ok_or(ExportError::InvalidMaterial)?;
             if mat.flat_shading{return Err(ExportError::UnsupportedFeature("typed flat shading"));}
-            if mat.maps.has_any()&&!seen.contains("TEXCOORD_0"){return Err(ExportError::InvalidAttribute);}
+            for channel in mat.maps.standard_channels(){if !seen.contains(&format!("TEXCOORD_{channel}")){return Err(ExportError::InvalidAttribute);}}
             let material=self.material(mat)?;let indices=self.indices(&index[lo..hi])?;
             let attributes=attrs.iter().filter(|(field,_)|field!="COLOR_0"||mat.vertex_colors).map(|(name,index)|format!("{}:{index}",quote(name))).collect::<Vec<_>>().join(",");
             let json=format!("{{\"attributes\":{{{attributes}}},\"indices\":{indices},\"material\":{material},\"mode\":4}}");self.account_json(json.len())?;primitives.push(json);
@@ -749,6 +766,7 @@ pub fn export_glb(scene: &Scene) -> Result<Vec<u8>, ExportError> {
         extensions.push("\"KHR_materials_clearcoat\"");
     }
     if w.unlit { extensions.push("\"KHR_materials_unlit\""); }
+    if w.texture_transform{extensions.push("\"KHR_texture_transform\"");}
     let physical_names:Vec<String>=w.physical_extensions.iter().map(|n|quote(n)).collect();extensions.extend(physical_names.iter().map(String::as_str));
     if !w.lights.is_empty() {
         extensions.push("\"KHR_lights_punctual\"");

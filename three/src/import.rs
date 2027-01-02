@@ -485,9 +485,17 @@ impl<'a> Reader<'a> {
         let j=array(doc,"materials")?.get(index).ok_or(ImportError::InvalidReference)?;
         let mut m=material(j)?;
         let mut resolve=|info:&Json,srgb:bool|->Result<std::sync::Arc<crate::Texture>,ImportError>{
-            require_absent(info,&["extensions"])?;
-            if uint(info,"texCoord",0)?!=0{return Err(ImportError::UnsupportedFeature("nonzero texture coordinate set".into()));}
-            self.map_texture(required(info,"index")?.uint()?,srgb)
+            let base=self.map_texture(required(info,"index")?.uint()?,srgb)?;
+            let mut t=(*base).clone();let mut channel=uint(info,"texCoord",0)?;
+            if let Some(ext)=info.get("extensions"){for(key,value)in ext.object()?{
+                if key!="KHR_texture_transform"{return Err(ImportError::UnsupportedFeature(key.clone()));}
+                channel=uint(value,"texCoord",channel)?;
+                let [x,y]=vector(value,"offset",[0.0;2])?;let [sx,sy]=vector(value,"scale",[1.0;2])?;let rotation=float(value,"rotation",0.0)?;let(s,c)=rotation.sin_cos();
+                t.matrix=crate::Matrix3::from_rows([[c*sx,-s*sy,x],[s*sx,c*sy,y],[0.0,0.0,1.0]]);t.matrix_auto_update=false;
+            }}
+            if channel>3{return Err(ImportError::UnsupportedFeature("UV channel index".into()));}t.channel=channel as u8;
+            if t.channel==0&&t.matrix_auto_update{return Ok(base);}
+            Ok(std::sync::Arc::new(t))
         };
         if let Some(pbr)=j.get("pbrMetallicRoughness"){
             if let Some(info)=pbr.get("baseColorTexture"){m.maps.map=Some(resolve(info,true)?);}
@@ -576,6 +584,7 @@ impl<'a> Reader<'a> {
         )?;
         mat.vertex_colors = !colors.is_empty();
         if mat.maps.has_any()&&uvs.len()!=positions.len(){return Err(ImportError::InvalidAttribute);}
+        if mat.maps.standard_channels().any(|c|c!=0){return Err(ImportError::UnsupportedFeature("legacy mesh nonzero UV channel".into()));}
         let geometry = BufferGeometry {
             positions,
             normals,
@@ -591,6 +600,11 @@ impl<'a> Reader<'a> {
         for(k,v)in attrs.object()?{
             if !matches!(k.as_str(),"POSITION"|"NORMAL"|"TEXCOORD_0"|"COLOR_0"){return Ok(true);}
             if k=="COLOR_0"&&self.accessor(v.uint()?)?.components==4{return Ok(true);}
+        }
+        if let Some(i)=p.get("material"){let m=array(self.doc,"materials")?.get(i.uint()?).ok_or(ImportError::InvalidReference)?;let pbr=m.get("pbrMetallicRoughness");
+            for info in [pbr.and_then(|p|p.get("baseColorTexture")),pbr.and_then(|p|p.get("metallicRoughnessTexture")),m.get("normalTexture"),m.get("occlusionTexture"),m.get("emissiveTexture")].into_iter().flatten(){
+                let channel=uint(info,"texCoord",0)?;let channel=if let Some(transform)=info.get("extensions").and_then(|e|e.get("KHR_texture_transform")){uint(transform,"texCoord",channel)?}else{channel};if channel!=0{return Ok(true);}
+            }
         }Ok(false)
     }
     /// Preserve additional static vertex semantics through BufferGeometryData.
@@ -635,7 +649,7 @@ impl<'a> Reader<'a> {
         out.validate().map_err(|_|ImportError::InvalidAttribute)?;
         let mut m=p.get("material").map_or_else(||Ok(MeshStandardMaterial{metalness:1.0,..Default::default()}),|j|self.material_at(j.uint()?))?;
         m.vertex_colors=out.has_attribute("color");
-        if m.maps.has_any()&&!out.has_attribute("uv"){return Err(ImportError::InvalidAttribute);}
+        for channel in m.maps.standard_channels(){let name=match channel{0=>"uv",1=>"uv1",2=>"uv2",_=>"uv3"};if !out.has_attribute(name){return Err(ImportError::InvalidAttribute);}}
         Ok((out,m))
     }
     fn combine_typed(&mut self,parts:Vec<(crate::BufferGeometryData,MeshStandardMaterial)>)->Result<Option<crate::TypedMesh>,ImportError>{
@@ -840,7 +854,7 @@ pub fn import_glb(bytes: &[u8]) -> Result<Scene, ImportError> {
     {
         if !matches!(
             e.string()?,
-            "KHR_materials_emissive_strength" | "KHR_materials_clearcoat" | "KHR_materials_unlit" | "KHR_lights_punctual" | "KHR_materials_ior" | "KHR_materials_transmission" | "KHR_materials_volume" | "KHR_materials_sheen" | "KHR_materials_specular" | "KHR_materials_iridescence" | "KHR_materials_anisotropy" | "KHR_materials_dispersion"
+            "KHR_materials_emissive_strength" | "KHR_materials_clearcoat" | "KHR_materials_unlit" | "KHR_lights_punctual" | "KHR_materials_ior" | "KHR_materials_transmission" | "KHR_materials_volume" | "KHR_materials_sheen" | "KHR_materials_specular" | "KHR_materials_iridescence" | "KHR_materials_anisotropy" | "KHR_materials_dispersion" | "KHR_texture_transform"
         ) {
             return Err(ImportError::UnsupportedFeature(e.string()?.to_owned()));
         }

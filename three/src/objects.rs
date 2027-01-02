@@ -297,7 +297,22 @@ impl TypedMesh{
         // the original mesh; legacy renderer uses only UV0 and derives the
         // normal-map basis from positions/UV. A nonopaque vertex alpha would
         // change blending semantics and is not silently discarded.
+        let channels:std::collections::BTreeSet<_>=self.materials.iter().flat_map(|m|m.maps.standard_channels()).collect();
+        if channels.len()>1{return Err(ObjectError::UnsupportedFeature("multiple sampled UV channels in legacy preview"));}
+        let channel=channels.iter().copied().next().unwrap_or(0);
+        let mut materials=self.materials.clone();
         let mut data=self.geometry.clone();
+        if channel!=0{
+            let name=match channel{1=>"uv1",2=>"uv2",3=>"uv3",_=>return Err(ObjectError::InvalidParameter)};
+            let uv=data.attributes.get(name).cloned().ok_or(ObjectError::InvalidReference)?;
+            data.attributes.insert("uv".into(),uv);
+            for mat in &mut materials{
+                let m=&mut mat.maps;
+                for map in [&mut m.map,&mut m.alpha_map,&mut m.normal_map,&mut m.ao_map,&mut m.roughness_map,&mut m.metalness_map,&mut m.emissive_map]{
+                    if let Some(texture)=map{let mut local=(**texture).clone();local.channel=0;*texture=std::sync::Arc::new(local);}
+                }
+            }
+        }
         data.attributes.retain(|name,_|!matches!(name.as_str(),"tangent"|"uv1"|"uv2"|"uv3")&&!name.starts_with('_'));
         if let Some(color)=data.attributes.get("color"){
             if color.item_size()==4{
@@ -309,7 +324,7 @@ impl TypedMesh{
                 data.attributes.insert("color".into(),crate::BufferAttribute::<f32>::new(rgb,3,false).map_err(|_|ObjectError::InvalidParameter)?.into());
             }
         }
-        let mut group=data.to_material_group(&self.materials).map_err(|_|ObjectError::UnsupportedFeature("typed attributes not representable in legacy triangle renderer"))?;
+        let mut group=data.to_material_group(&materials).map_err(|_|ObjectError::UnsupportedFeature("typed attributes not representable in legacy triangle renderer"))?;
         group.object=self.object.clone();Ok(group)
     }
 }

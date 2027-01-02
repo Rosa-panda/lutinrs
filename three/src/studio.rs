@@ -167,6 +167,7 @@ fn collect_mesh(
     let mut unsupported=mat.maps.clone();unsupported.map=None;unsupported.alpha_map=None;unsupported.roughness_map=None;unsupported.metalness_map=None;unsupported.normal_map=None;unsupported.ao_map=None;unsupported.emissive_map=None;
     if unsupported.has_any()||mat.physical!=crate::PhysicalParameters::default()||mat.options.wireframe||mat.options.alpha_hash||mat.options.stencil_write||!mat.options.clipping_planes.is_empty()||mat.options.blending!=crate::Blending::Normal||!mat.options.depth_test||!mat.options.depth_write||!mat.options.color_write||mat.options.depth_func!=crate::DepthFunction::LessEqual||mat.options.polygon_offset||mat.options.premultiplied_alpha{return Err(StudioError::UnsupportedMaterial);}
     if mat.maps.has_any()&&g.uvs.is_empty(){return Err(StudioError::UnsupportedMaterial);}
+    if mat.maps.standard_channels().any(|channel|channel!=0){return Err(StudioError::UnsupportedFeature("legacy mesh nonzero UV channel"));}
     if !(0.0..=1.0).contains(&mat.options.alpha_test){return Err(StudioError::InvalidScene);}
     let model=match &mat.model{
         crate::MaterialModel::Standard|crate::MaterialModel::Physical=>StudioModel::Pbr,

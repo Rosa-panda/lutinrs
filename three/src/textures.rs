@@ -72,23 +72,21 @@ pub struct Texture{
     pub wrap_s:Wrapping,pub wrap_t:Wrapping,pub wrap_r:Wrapping,
     pub mag_filter:TextureFilter,pub min_filter:TextureFilter,pub anisotropy:u8,
     pub offset:Vector2,pub repeat:Vector2,pub center:Vector2,pub rotation:f32,
+    pub channel:u8,pub matrix:crate::Matrix3,pub matrix_auto_update:bool,
     pub color_space:ColorSpace,pub flip_y:bool,pub generate_mipmaps:bool,pub premultiply_alpha:bool,
     pub version:u64,
 }
 impl Texture{
     pub fn new(source:Source)->Self{
-        Self{name:String::new(),source:Arc::new(source),mapping:TextureMapping::Uv,wrap_s:Wrapping::ClampToEdge,wrap_t:Wrapping::ClampToEdge,wrap_r:Wrapping::ClampToEdge,mag_filter:TextureFilter::Linear,min_filter:TextureFilter::LinearMipmapLinear,anisotropy:1,offset:Vector2::default(),repeat:Vector2::new(1.0,1.0),center:Vector2::default(),rotation:0.0,color_space:ColorSpace::LinearSrgb,flip_y:true,generate_mipmaps:true,premultiply_alpha:false,version:0}
+        Self{name:String::new(),source:Arc::new(source),mapping:TextureMapping::Uv,wrap_s:Wrapping::ClampToEdge,wrap_t:Wrapping::ClampToEdge,wrap_r:Wrapping::ClampToEdge,mag_filter:TextureFilter::Linear,min_filter:TextureFilter::LinearMipmapLinear,anisotropy:1,offset:Vector2::default(),repeat:Vector2::new(1.0,1.0),center:Vector2::default(),rotation:0.0,channel:0,matrix:crate::Matrix3::new(),matrix_auto_update:true,color_space:ColorSpace::LinearSrgb,flip_y:true,generate_mipmaps:true,premultiply_alpha:false,version:0}
     }
     pub fn replace_source(&mut self,source:Source){self.source=Arc::new(source);}
     pub fn mark_needs_update(&mut self)->Result<(),TextureError>{self.version=self.version.checked_add(1).ok_or(TextureError::TooLarge)?;Ok(())}
     #[doc(alias="transformUv")]
     pub fn transform_uv(&self,uv:Vector2)->Result<Vector2,TextureError>{
-        if !uv.is_finite()||!self.offset.is_finite()||!self.repeat.is_finite()||!self.center.is_finite()||!self.rotation.is_finite(){return Err(TextureError::InvalidData);}
-        let (s,c)=self.rotation.sin_cos();
-        let x=uv.x-self.center.x;let y=uv.y-self.center.y;
-        let u=self.repeat.x*(c*x+s*y)+self.center.x+self.offset.x;
-        let v=self.repeat.y*(-s*x+c*y)+self.center.y+self.offset.y;
-        let p=Vector2::new(u,if self.flip_y{1.0-v}else{v});
+        if !uv.is_finite(){return Err(TextureError::InvalidData);}
+        let m=self.uv_matrix()?;
+        let p=m.transform_vector(Vector3::new(uv.x,uv.y,1.0));let p=Vector2::new(p.x,if self.flip_y{1.0-p.y}else{p.y});
         if !p.is_finite(){return Err(TextureError::InvalidData);}Ok(p)
     }
     fn color(&self,rgba:[f32;4])->[f32;4]{
@@ -284,8 +282,13 @@ impl TextureMipChain{
 
 impl Texture{
     pub fn uv_matrix(&self)->Result<crate::Matrix3,TextureError>{
+        if !self.matrix_auto_update{let e=self.matrix.elements;if e.into_iter().any(|x|!x.is_finite())||e[2]!=0.0||e[5]!=0.0||e[8]!=1.0{return Err(TextureError::InvalidData);}return Ok(self.matrix);}
         if !self.offset.is_finite()||!self.repeat.is_finite()||!self.center.is_finite()||!self.rotation.is_finite(){return Err(TextureError::InvalidData);}
         let mut m=crate::Matrix3::new();m.set_uv_transform(self.offset,self.repeat,self.rotation,self.center);Ok(m)
+    }
+    pub fn update_matrix(&mut self)->Result<(),TextureError>{
+        if !self.offset.is_finite()||!self.repeat.is_finite()||!self.center.is_finite()||!self.rotation.is_finite(){return Err(TextureError::InvalidData);}
+        self.matrix.set_uv_transform(self.offset,self.repeat,self.rotation,self.center);Ok(())
     }
     /// Wrapped UV result for authoring/inspection. Ordinary sampler keeps
     /// wrap decisions through texel interpolation (including repeat seams).
