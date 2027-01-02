@@ -36,6 +36,17 @@ impl Bounds{
     pub fn include(&mut self,b:Self){for k in 0..3{self.min[k]=self.min[k].min(b.min[k]);self.max[k]=self.max[k].max(b.max[k]);}}
     pub fn overlaps(self,b:Self,e:f64)->bool{(0..3).all(|k|self.min[k]<=b.max[k]+e&&b.min[k]<=self.max[k]+e)}
     pub fn contains(self,p:P,e:f64)->bool{(0..3).all(|k|p[k]>=self.min[k]-e&&p[k]<=self.max[k]+e)}
+    fn ray_overlaps(self,p:P,direction:P,margin:f64)->bool{
+        let mut near=0.0_f64;let mut far=f64::INFINITY;
+        for k in 0..3{
+            let lo=self.min[k]-margin-p[k];let hi=self.max[k]+margin-p[k];
+            if direction[k]==0.0{if lo>0.0||hi<0.0{return false;}continue;}
+            let a=lo/direction[k];let b=hi/direction[k];
+            near=near.max(a.min(b));far=far.min(a.max(b));
+            if near>far{return false;}
+        }
+        true
+    }
 }
 /// Deterministic, bounded f64 AABB hierarchy for exact-boundary CSG
 /// candidate selection. The narrow phase still evaluates original
@@ -94,6 +105,26 @@ impl TriangleIndex{
         }
         Ok(())
     }
+    fn ray_candidates(&self,tris:&[Triangle],p:P,d:P,tol:f64,work:&mut Work,out:&mut Vec<usize>)->R<()>{
+        out.clear();
+        let mut stack=vec![0];
+        while let Some(id)=stack.pop(){
+            work.take(1)?;
+            let node=self.nodes[id];
+            if !node.bounds.ray_overlaps(p,d,tol){continue;}
+            match node.kind{
+                IndexKind::Leaf{start,end}=>{
+                    work.take(end-start)?;
+                    for &i in &self.order[start..end]{
+                        if tris[i].bounds.ray_overlaps(p,d,tol){out.push(i);}
+                    }
+                }
+                IndexKind::Branch{left,right}=>{stack.push(right);stack.push(left);}
+            }
+        }
+        Ok(())
+    }
+
 }
 #[derive(Clone,Copy)]
 pub(crate) struct Plane{pub point:P,pub normal:P}
@@ -331,6 +362,17 @@ pub(crate) fn locate(tris:&[Triangle],index:&TriangleIndex,bounds:Bounds,p:P,t:T
         }
     }
     if let Some(n)=surface{return Ok(Location::Surface(n));}
+    // For embedded directed closed surfaces, the oriented sum across
+    // a ray to exterior is the winding number (exit +1, enter -1).
+    // Require two independent, unambiguous rays to agree. Edge/vertex
+    // contact, near parallel arithmetic, and inconsistent counts use
+    // the previous full compensated solid-angle classifier instead.
+    if let Some(w)=ray_winding(tris,index,p,t,work)?{
+        if w==0{return Ok(Location::Outside);}
+        if w==1{return Ok(Location::Inside);}
+        // Do not turn overlapping/reversed shell sums into booleans.
+        // The full-angle fallback retains the original ambiguity check.
+    }
     work.take(tris.len())?;
     let(mut sum,mut correction)=(0.0f64,0.0f64);
     for t in tris{
@@ -345,4 +387,41 @@ pub(crate) fn locate(tris:&[Triangle],index:&TriangleIndex,bounds:Bounds,p:P,t:T
     if w.abs()<=1e-6{Ok(Location::Outside)}
     else if(w-1.0).abs()<=1e-6{Ok(Location::Inside)}
     else{Err(E::AmbiguousClassification)}
+}
+
+fn ray_winding(tris:&[Triangle],index:&TriangleIndex,p:P,t:Tolerance,work:&mut Work)->R<Option<i64>>{
+    let mut first=None;let mut candidates=Vec::new();
+    // Deliberately non-axis-aligned and nonparallel rational directions
+    // in the represented local f64 coordinate system.
+    for d in [[1.0,0.371,0.193],[-0.283,1.0,0.461],[0.529,-0.347,1.0]]{
+        let d=unit(d)?;
+        index.ray_candidates(tris,p,d,t.epsilon,work,&mut candidates)?;
+        let mut total=0i64;let mut ambiguous=false;
+        for &i in &candidates{
+            work.take(1)?;let face=tris[i];
+            let denom=dot(face.normal,d);
+            // Bound the geometric uncertainty of projection along a
+            // near-parallel ray. A candidate that cannot be decided
+            // with room inside the model tolerance vetoes this ray.
+            if denom.abs()<=1e-12{ambiguous=true;break;}
+            let uncertainty=t.weld()*(1.0+1.0/denom.abs());
+            if !uncertainty.is_finite()||uncertainty>=t.epsilon*0.25{ambiguous=true;break;}
+            let r=-face.plane.distance(p)/denom;
+            if !r.is_finite(){return Err(E::Precision);}
+            if r< -t.epsilon{continue;}
+            let q=add(p,mul(d,r));
+            if q.iter().any(|x|!x.is_finite()){return Err(E::Precision);}
+            let edges=face.perimeter().map(|e|e.distance(q));
+            if edges.into_iter().any(|v|v< -t.epsilon){continue;}
+            if r<=t.epsilon||edges.into_iter().any(|v|v<=t.epsilon){ambiguous=true;break;}
+            total+=if denom>0.0{1}else{-1};
+        }
+        if ambiguous{continue;}
+        if let Some(previous)=first{
+            if previous==total{return Ok(Some(total));}
+            return Ok(None);
+        }
+        first=Some(total);
+    }
+    Ok(None)
 }
