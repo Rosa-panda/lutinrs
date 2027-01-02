@@ -275,3 +275,9 @@ Native JSON output also expands BatchedMesh to ordinary shared-geometry/material
 ### Local DDS compressed texture resources
 
 `DDSLoader` supports legacy DXT1/3/5, ATI1/ATI2 and DX10 explicit unsigned BC1–5 including SRGB suffixes, 2D, complete six-face cube and DX10 2D arrays. Repackages face-major disk mip chains into per-level layer-major compressed data with exact sizes/metadata/byte bounds; `DdsData::decode_mip` or `DdsTexture::decode_mip` invokes the independent CPU BC subset when requested. Cube arrays, signed/typeless BC, premultiplied/custom alpha and uncompressed/volume DDS remain unsupported; alpha hint is not rewritten. No automatic GPU resource. Source-only, not cloud tested.
+
+### Extrusion bevels on checked contours with holes
+
+ExtrudeGeometry's miter offset now handles simple concave outer contours and clockwise holes (material-left winding), validates each distinct sampled offset for preserved vertices, winding, forward edges, self-crossing and disjoint contained holes under an explicit work cap, and triangulates the actual offset cap rather than reusing original concave diagonals. Bevel path sweeps/topology-changing offsets and full swept-volume self-intersection proof are not part of this subset; invalid/collapsed contours error. Source-only, no cloud test.
+
+`ExtrudeGeometry::try_new_grouped` and `try_from_shapes_grouped` now expose cap material slot 0 and side/bevel slot 1 (per authored shape), retaining generated numeric geometry and index order. Multi-shape overlap is not fused; resource/geometry validity bounds remain.

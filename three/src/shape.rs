@@ -1,5 +1,5 @@
 //! Planar paths and closed linear extrusion, including simple polygon holes.
-//! Convex single contours additionally support an inset rounded bevel.
+//! Bounded simple contours/holes support a checked inset/outset bevel when topology survives.
 use crate::{BufferGeometry, GeometryError, Vector2, Vector3};
 use std::{
     f32::consts::{FRAC_PI_2, TAU},
@@ -541,12 +541,10 @@ impl ExtrudeGeometry {
         if points.len() > 4096 {
             return Err(GeometryError::TooManyVertices);
         }
-        let cap = triangulate(&points, bridge_holes(&rings, &points, &starts)?)?;
         let mut offsets = vec![Vector2::default(); points.len()];
         let mut layers:Vec<_>=(0..=opt.steps).map(|i|(opt.depth*i as f32/opt.steps as f32,0.0)).collect();
         if opt.bevel_enabled {
-            if rings.len() != 1
-                || !opt.bevel_size.is_finite()
+            if !opt.bevel_size.is_finite()
                 || opt.bevel_size <= 0.0
                 || !opt.bevel_thickness.is_finite()
                 || opt.bevel_thickness <= 0.0
@@ -555,35 +553,20 @@ impl ExtrudeGeometry {
             {
                 return Err(GeometryError::InvalidParameter);
             }
-            let n = points.len();
-            for i in 0..n {
-                let a = points[(i + n - 1) % n];
-                let b = points[i];
-                let c = points[(i + 1) % n];
-                if turn(a, b, c) <= 1e-10 {
-                    return Err(GeometryError::InvalidParameter);
+            for (ring,&start) in rings.iter().zip(&starts){
+                let n=ring.len();
+                for i in 0..n{
+                    let a=ring[(i+n-1)%n];let b=ring[i];let c=ring[(i+1)%n];
+                    let e=normalize(sub(b,a));let f=normalize(sub(c,b));
+                    let n0=Vector2::new(-e.y,e.x);let n1=Vector2::new(-f.y,f.x);
+                    let denominator=1.0+dot(n0,n1);
+                    // Both outer CCW and hole CW windings put the material
+                    // on the left. The same miter offset applies at each ring.
+                    if denominator<=1e-6||!denominator.is_finite(){return Err(GeometryError::InvalidParameter);}
+                    let miter=scale(add(n0,n1),opt.bevel_size/denominator);
+                    if !miter.is_finite(){return Err(GeometryError::NonFinite);}
+                    offsets[start+i]=miter;
                 }
-                let e = normalize(sub(b, a));
-                let f = normalize(sub(c, b));
-                let n0 = Vector2::new(-e.y, e.x);
-                let n1 = Vector2::new(-f.y, f.x);
-                offsets[i] = scale(add(n0, n1), opt.bevel_size / (1.0 + dot(n0, n1)));
-            }
-            let inset: Vec<_> = points
-                .iter()
-                .zip(&offsets)
-                .map(|(&p, &o)| add(p, o))
-                .collect();
-            if area(&inset) <= 1e-10
-                || inset.iter().any(|&p| !inside(p, &points))
-                || inset.iter().enumerate().any(|(i, &p)| {
-                    dot(
-                        sub(inset[(i + 1) % n], p),
-                        sub(points[(i + 1) % n], points[i]),
-                    ) <= 0.0
-                })
-            {
-                return Err(GeometryError::InvalidParameter);
             }
             layers.clear();
             for i in 0..=opt.bevel_segments {
@@ -606,16 +589,39 @@ impl ExtrudeGeometry {
                 for i in 1..opt.steps{layers.push((opt.bevel_thickness+(opt.depth-2.0*opt.bevel_thickness)*i as f32/opt.steps as f32,0.0));}
             }
             layers.extend(top);
-            // Offset is signed relative to the authored outer contour. Check
-            // every distinct offset endpoint; convex intermediate offsets are
-            // linear combinations and remain bounded by the same vertices.
-            if opt.bevel_offset!=0.0{
-                for factor in [-opt.bevel_offset/opt.bevel_size,1.0-opt.bevel_offset/opt.bevel_size]{
-                    let ring:Vec<_>=points.iter().zip(&offsets).map(|(&p,&o)|add(p,scale(o,factor))).collect();
-                    if area(&ring)<=1e-10||ring.iter().enumerate().any(|(i,&p)|dot(sub(ring[(i+1)%n],p),sub(points[(i+1)%n],points[i]))<=0.0){return Err(GeometryError::InvalidParameter);}
+            // Validate each distinct sampled offset, not just the original
+            // polygon. Offset contours must preserve vertex correspondence,
+            // winding, non-crossing edges and disjoint contained holes.
+            // This bounded subset does not solve offset topology changes.
+            let mut checked=std::collections::BTreeSet::new();
+            for &(_,inset)in &layers{checked.insert((inset-opt.bevel_offset/opt.bevel_size).to_bits());}
+            let work=points.len().checked_mul(points.len()).and_then(|n|n.checked_mul(checked.len())).ok_or(GeometryError::TooManyVertices)?;
+            if work>25_000_000{return Err(GeometryError::TooManyVertices);}
+            for factor in checked{let factor=f32::from_bits(factor);
+                let mut offset_rings:Vec<Vec<Vector2>>=Vec::with_capacity(rings.len());
+                for(ring,&start)in rings.iter().zip(&starts){
+                    let moved:Vec<_>=ring.iter().enumerate().map(|(i,&p)|add(p,scale(offsets[start+i],factor))).collect();
+                    if moved.iter().any(|p|!p.is_finite())||area(&moved).abs()<=1e-10||(area(&moved)>0.0)!=(area(ring)>0.0)||moved.iter().enumerate().any(|(i,&p)|dot(sub(moved[(i+1)%ring.len()],p),sub(ring[(i+1)%ring.len()],ring[i]))<=0.0){return Err(GeometryError::InvalidParameter);}
+                    // normalize_ring also checks for self intersections. A
+                    // removed vertex would break side correspondence, so reject.
+                    let normalized=normalize_ring(moved.clone(),area(ring)>0.0)?;
+                    if normalized!=moved{return Err(GeometryError::InvalidParameter);}
+                    if !offset_rings.is_empty(){
+                        if !inside(moved[0],&offset_rings[0])||!no_ring_crossing(&moved,&offset_rings[0])
+                            ||offset_rings.iter().skip(1).any(|r|!no_ring_crossing(&moved,r)||inside(moved[0],r)||inside(r[0],&moved)){
+                            return Err(GeometryError::InvalidParameter);
+                        }
+                    }
+                    offset_rings.push(moved);
                 }
             }
         }
+        // Retriangulate the actual cap offset: concave contours and holes may
+        // need different internal diagonals than the authored base polygon.
+        let factor=if opt.bevel_enabled{layers[0].1-opt.bevel_offset/opt.bevel_size}else{0.0};
+        let cap_points:Vec<_>=points.iter().zip(&offsets).map(|(&p,&o)|add(p,scale(o,factor))).collect();
+        let cap_rings:Vec<_>=rings.iter().zip(&starts).map(|(r,&i)|cap_points[i..i+r.len()].to_vec()).collect();
+        let cap=triangulate(&cap_points,bridge_holes(&cap_rings,&cap_points,&starts)?)?;
         let n = points.len();
         if n * (layers.len() + 2) > 1_000_000 {
             return Err(GeometryError::TooManyVertices);
@@ -711,5 +717,35 @@ impl ExtrudeGeometry{
         out.compute_vertex_normals()?;
         if !out.topology_report()?.is_closed(){return Err(GeometryError::InvalidParameter);}
         Ok(Self(out))
+    }
+}
+
+fn extrusion_cap_indices(g:&BufferGeometry,depth:f32)->Result<usize,crate::AttributeError>{
+    let mut count=0usize;
+    for triangle in g.indices.chunks_exact(3){
+        let z=g.positions[triangle[0]as usize].z;
+        if (z==0.0||z==depth)&&triangle.iter().all(|&i|g.positions[i as usize].z==z){count+=3;}else{break;}
+    }
+    if count==0||count>=g.indices.len(){return Err(crate::AttributeError::InvalidLayout);}Ok(count)
+}
+impl ExtrudeGeometry{
+    /// r188-like two-slot material partition: cap triangles (slot 0), then
+    /// side/bevel triangles (slot 1). Numeric attributes/index order unchanged.
+    pub fn try_new_grouped(shape:&Shape,options:ExtrudeOptions)->Result<crate::BufferGeometryData,crate::AttributeError>{
+        let g=Self::try_new(shape,options)?.0;let cap=extrusion_cap_indices(&g,options.depth)?;
+        let mut out=g.to_typed()?;out.add_group(0,cap,0)?;out.add_group(cap,g.indices.len()-cap,1)?;out.validate()?;Ok(out)
+    }
+    pub fn try_from_shapes_grouped(shapes:&[Shape],options:ExtrudeOptions)->Result<crate::BufferGeometryData,crate::AttributeError>{
+        if shapes.is_empty()||shapes.len()>512{return Err(crate::AttributeError::Limit);}
+        let mut geometry=BufferGeometry::new();let mut groups=Vec::new();
+        for shape in shapes{
+            let g=Self::try_new(shape,options)?.0;let cap=extrusion_cap_indices(&g,options.depth)?;
+            let start=geometry.indices.len();
+            groups.push(crate::GeometryGroup{start,count:cap,material_index:0});
+            groups.push(crate::GeometryGroup{start:start+cap,count:g.indices.len()-cap,material_index:1});
+            if geometry.positions.len().checked_add(g.positions.len()).is_none_or(|n|n>1_000_000){return Err(crate::AttributeError::Limit);}
+            if geometry.positions.is_empty(){geometry=g;}else{geometry.merge(&g)?;}
+        }
+        let mut out=geometry.to_typed()?;out.groups=groups;out.validate()?;Ok(out)
     }
 }
