@@ -338,7 +338,19 @@ pub enum StencilOperation { Keep, Zero, Replace, IncrementClamp, DecrementClamp,
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StencilFace { pub compare: CompareFunction, pub fail: StencilOperation, pub depth_fail: StencilOperation, pub pass: StencilOperation }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StencilState { pub front: StencilFace, pub back: StencilFace, pub read_mask: u8, pub write_mask: u8, pub reference: u8 }
+pub struct StencilMasks { pub read_mask: u8, pub write_mask: u8, pub reference: u8 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StencilState {
+    pub front: StencilFace, pub back: StencilFace,
+    pub read_mask: u8, pub write_mask: u8, pub reference: u8,
+    /// Optional independent back-face values; None retains shared masks/reference.
+    pub back_masks: Option<StencilMasks>,
+}
+impl StencilState {
+    pub const fn front_masks(self) -> StencilMasks { StencilMasks { read_mask: self.read_mask, write_mask: self.write_mask, reference: self.reference } }
+    pub const fn effective_back_masks(self) -> StencilMasks { match self.back_masks { Some(masks) => masks, None => self.front_masks() } }
+    pub const fn references(self) -> (u8, u8) { (self.reference, self.effective_back_masks().reference) }
+}
 
 /// Portable raster depth bias with no optional nonzero clamp.
 #[derive(Clone, Copy, Debug, PartialEq)]

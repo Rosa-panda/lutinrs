@@ -1203,7 +1203,7 @@ mod native {
                     use crate::api::StencilOperation::*;
                     let op = |value| match value { Keep => 0, Zero => 1, Replace => 2, IncrementClamp => 3, DecrementClamp => 4,
                         Invert => 5, IncrementWrap => 6, DecrementWrap => 7 };
-                    let make_face = |face: crate::api::StencilFace| -> Result<Owned, GpuError> {
+                    let make_face = |face: crate::api::StencilFace, masks: crate::api::StencilMasks| -> Result<Owned, GpuError> {
                         let class = class(c"MTLStencilDescriptor", "MTLStencilDescriptor")?;
                         let raw = object(send!(class, c"alloc", Object), "MTLStencilDescriptor alloc")?;
                         let face_desc = Owned::new(send!(raw.as_ptr(), c"init", Object), "MTLStencilDescriptor init")?;
@@ -1211,12 +1211,12 @@ mod native {
                         send!(face_desc.ptr(), c"setStencilFailureOperation:", (), usize => op(face.fail));
                         send!(face_desc.ptr(), c"setDepthFailureOperation:", (), usize => op(face.depth_fail));
                         send!(face_desc.ptr(), c"setDepthStencilPassOperation:", (), usize => op(face.pass));
-                        send!(face_desc.ptr(), c"setReadMask:", (), u32 => u32::from(stencil.read_mask));
-                        send!(face_desc.ptr(), c"setWriteMask:", (), u32 => u32::from(stencil.write_mask));
+                        send!(face_desc.ptr(), c"setReadMask:", (), u32 => u32::from(masks.read_mask));
+                        send!(face_desc.ptr(), c"setWriteMask:", (), u32 => u32::from(masks.write_mask));
                         Ok(face_desc)
                     };
-                    let front = make_face(stencil.front)?;
-                    let back = make_face(stencil.back)?;
+                    let front = make_face(stencil.front, stencil.front_masks())?;
+                    let back = make_face(stencil.back, stencil.effective_back_masks())?;
                     send!(desc.ptr(), c"setFrontFaceStencil:", (), Object => front.ptr());
                     send!(desc.ptr(), c"setBackFaceStencil:", (), Object => back.ptr());
                 }
@@ -1434,8 +1434,17 @@ mod native {
                     if let Some([red, green, blue, alpha]) = next_blend { send!(encoder.as_ptr(), c"setBlendColorRed:green:blue:alpha:", (), f32 => red, f32 => green, f32 => blue, f32 => alpha); }
                     active_blend = next_blend;
                 }
-                if let Some(reference) = span.stencil_reference.or_else(|| plan.stencil().map(|state| state.reference)) {
-                    send!(encoder.as_ptr(), c"setStencilReferenceValue:", (), u32 => u32::from(reference));
+                if let Some((front, back)) = span.stencil_reference.map(|reference| (reference, reference)).or_else(|| plan.stencil().map(|state| state.references())) {
+                    if front == back { send!(encoder.as_ptr(), c"setStencilReferenceValue:", (), u32 => u32::from(front)); }
+                    else {
+                        // SAFETY: fixed public selector, guarded for older Metal runtimes.
+                        let selector = unsafe { sel_registerName(c"setStencilFrontReferenceValue:backReferenceValue:".as_ptr()) };
+                        if send!(encoder.as_ptr(), c"respondsToSelector:", i8, Sel => selector) == 0 {
+                            send!(encoder.as_ptr(), c"endEncoding", ());
+                            return Err(GpuError::NotImplemented(Backend::Metal));
+                        }
+                        send!(encoder.as_ptr(), c"setStencilFrontReferenceValue:backReferenceValue:", (), u32 => u32::from(front), u32 => u32::from(back));
+                    }
                 }
                 if let Some((buffer, offset, format)) = span_index {
                     let offset = u64::from(span.range.first).checked_mul(format.bytes())

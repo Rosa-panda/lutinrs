@@ -436,9 +436,9 @@ pub(in crate::loader::native::device) fn create_graph_pipeline<'a>(
         let (front, back) = if let Some(state) = plan.stencil() {
             use crate::api::StencilOperation::*;
             let op = |value| match value { Keep => 0, Zero => 1, Replace => 2, IncrementClamp => 3, DecrementClamp => 4, Invert => 5, IncrementWrap => 6, DecrementWrap => 7 };
-            let face = |face: crate::api::StencilFace| StencilOpState { fail: op(face.fail), pass: op(face.pass), depth_fail: op(face.depth_fail),
-                compare: compare(face.compare), compare_mask: u32::from(state.read_mask), write_mask: u32::from(state.write_mask), reference: u32::from(state.reference) };
-            (face(state.front), face(state.back))
+            let face = |face: crate::api::StencilFace, masks: crate::api::StencilMasks| StencilOpState { fail: op(face.fail), pass: op(face.pass), depth_fail: op(face.depth_fail),
+                compare: compare(face.compare), compare_mask: u32::from(masks.read_mask), write_mask: u32::from(masks.write_mask), reference: u32::from(masks.reference) };
+            (face(state.front, state.front_masks()), face(state.back, state.effective_back_masks()))
         } else { (stencil, stencil) };
         DepthStencilState { s_type: 25, next: ptr::null(), flags: 0, depth_test: 1,
             depth_write: u32::from(d.write), depth_compare: compare(d.compare), depth_bounds_test: 0,
@@ -523,7 +523,7 @@ pub(in crate::loader::native::device) struct GraphDrawCommands<'a> {
     pub instances: crate::api::DrawRange,
     pub base_vertex: i32,
     pub stencil_reference: Option<u8>,
-    pub default_stencil_reference: Option<u8>,
+    pub default_stencil_reference: Option<(u8, u8)>,
     pub blend_constant: Option<[f32; 4]>,
     pub additional: &'a [crate::native_device::DrawSpan<'a>],
     pub span_geometry: &'a [Option<SpanGeometry>],
@@ -619,7 +619,10 @@ pub(in crate::loader::native::device) fn record_graph(library: &Library, command
                 if let (Some(set), Some(constant)) = (set_blend_constants, next_blend) { set(command, constant.as_ptr()); }
                 active_blend = next_blend;
             }
-            if let (Some(set), Some(reference)) = (set_stencil_reference, span.stencil_reference.or(draw.default_stencil_reference)) { set(command, 3, u32::from(reference)); }
+            if let (Some(set), Some((front, back))) = (set_stencil_reference, span.stencil_reference.map(|reference| (reference, reference)).or(draw.default_stencil_reference)) {
+                if front == back { set(command, 3, u32::from(front)); }
+                else { set(command, 1, u32::from(front)); set(command, 2, u32::from(back)); }
+            }
             if span_index.is_some() {
                 draw_indexed(command, span.range.count, span.instances.count, span.range.first, span.base_vertex, span.instances.first);
             } else {
