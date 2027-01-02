@@ -139,6 +139,7 @@ enum Op {
     DepthValue { texture: u8, sampler: u8, uv: usize, level_zero: bool },
     DepthGather { texture: u8, sampler: u8, uv: usize, reference: usize },
     DepthArraySample{texture:u8,sampler:u8,uv:usize,layer:ArrayLayer,reference:Option<usize>,level_zero:bool},
+    DepthArrayGather{texture:u8,sampler:u8,uv:usize,layer:ArrayLayer,reference:usize},
     ColorGather {texture:u8,sampler:u8,uv:usize,component:u8},
     Uniform(u8), MatrixTransform { matrix: u8, value: usize },
     PaletteTransform { matrix: u8, index: ArrayLayer, value: usize },
@@ -1115,6 +1116,23 @@ impl Graph {
         if !(1..=32768).contains(&count)||sampler.graph!=self.id{return Err(GpuError::InvalidDescriptor("invalid depth array count or sampler"));}
         let index=self.get(layer)?;self.depth_array_sample(texture,sampler.binding,uv,ArrayLayer::Bounded{index,count},None,level_zero)
     }
+    /// Four native base-level comparison taps from one selected depth-array layer.
+    /// Lane ordering is backend-native; symmetric reductions are portable.
+    pub fn gather_depth_array_taps(&mut self,texture:DepthTexture2dArray,sampler:ComparisonSampler,uv:Expr<Float2>,layer:u32,reference:Expr<Float>)->Result<Expr<Float4>,GpuError>{
+        if layer>=32768{return Err(GpuError::InvalidDescriptor("depth gather layer outside bound"));}
+        self.depth_array_gather(texture,sampler,uv,ArrayLayer::Fixed(layer),reference)
+    }
+    pub fn gather_depth_array_taps_dynamic(&mut self,texture:DepthTexture2dArray,sampler:ComparisonSampler,uv:Expr<Float2>,layer:Expr<Float>,count:u32,reference:Expr<Float>)->Result<Expr<Float4>,GpuError>{
+        if !(1..=32768).contains(&count){return Err(GpuError::InvalidDescriptor("depth gather layer count outside bound"));}
+        let index=self.get(layer)?;self.depth_array_gather(texture,sampler,uv,ArrayLayer::Bounded{index,count},reference)
+    }
+    fn depth_array_gather(&mut self,texture:DepthTexture2dArray,sampler:ComparisonSampler,uv:Expr<Float2>,layer:ArrayLayer,reference:Expr<Float>)->Result<Expr<Float4>,GpuError>{
+        if texture.graph!=self.id||sampler.graph!=self.id||self.bindings[usize::from(texture.binding)]!=Some(BindingKind::DepthTexture2dArray)||self.bindings[usize::from(sampler.binding)]!=Some(BindingKind::ComparisonSampler){return Err(GpuError::InvalidDescriptor("incompatible depth array gather"));}
+        let required=match layer{ArrayLayer::Fixed(layer)=>layer+1,ArrayLayer::Bounded{count,..}=>count};
+        let output=self.push(Op::DepthArrayGather{texture:texture.binding,sampler:sampler.binding,uv:self.get(uv)?,layer,reference:self.get(reference)?})?;
+        self.array_layers[usize::from(texture.binding)]=self.array_layers[usize::from(texture.binding)].max(required);Ok(output)
+    }
+
     fn depth_array_sample(&mut self,texture:DepthTexture2dArray,sampler:u8,uv:Expr<Float2>,layer:ArrayLayer,reference:Option<Expr<Float>>,level_zero:bool)->Result<Expr<Float>,GpuError>{
         if texture.graph!=self.id||self.bindings[usize::from(texture.binding)]!=Some(BindingKind::DepthTexture2dArray)||self.bindings[usize::from(sampler)]!=Some(if reference.is_some(){BindingKind::ComparisonSampler}else{BindingKind::Sampler}){return Err(GpuError::InvalidDescriptor("incompatible depth array texture/sampler"));}
         let required=match layer{ArrayLayer::Fixed(layer)=>layer+1,ArrayLayer::Bounded{count,..}=>count};
@@ -1540,7 +1558,7 @@ impl Graph {
         if self.input_interpolation.iter().any(|mode| *mode != Interpolation::Perspective) {
             return Err(GpuError::InvalidDescriptor("vertex attributes cannot specify varying interpolation"));
         }
-        if self.nodes.iter().any(|node| matches!(node.op, Op::Sample { lod: None, .. } | Op::SampleOffset2d { lod: None, .. } | Op::SampleGrad { .. } | Op::SampleBias2d { .. } | Op::ArraySample { lod: None, .. } | Op::DepthSample { .. } | Op::DepthArraySample {..} | Op::DepthValue { level_zero: false, .. } | Op::DepthGather { .. } | Op::ColorGather { .. })) {
+        if self.nodes.iter().any(|node| matches!(node.op, Op::Sample { lod: None, .. } | Op::SampleOffset2d { lod: None, .. } | Op::SampleGrad { .. } | Op::SampleBias2d { .. } | Op::ArraySample { lod: None, .. } | Op::DepthSample { .. } | Op::DepthArraySample {..} | Op::DepthArrayGather{..} | Op::DepthValue { level_zero: false, .. } | Op::DepthGather { .. } | Op::ColorGather { .. })) {
             return Err(GpuError::InvalidDescriptor("vertex shader sampling requires explicit level or bounded fetch"));
         }
         if self.nodes.iter().any(|node| matches!(node.op, Op::Derivative(..))) {
@@ -1816,6 +1834,9 @@ impl Graph {
                     if let Some((dx,dy))=grad { let gradient=if self.bindings[usize::from(texture)]==Some(BindingKind::ColorTextureCubeArray) { "gradientcube" } else {"gradient2d"}; let _=write!(source,", {gradient}(n{dx},n{dy})"); }
                     else if let Some(lod) = lod { let _ = write!(source, ", level(n{lod})"); }
                     source.push(')');
+                }
+                Op::DepthArrayGather{texture,sampler,uv,layer,reference}=>{
+                    let _=write!(source,"d{texture}.gather_compare(s{sampler}, n{uv}, ");metal_bounded_uint(source,layer);let _=write!(source,", n{reference})");
                 }
                 Op::DepthArraySample{texture,sampler,uv,layer,reference,level_zero}=>{
                     let method=if reference.is_some(){"sample_compare"}else{"sample"};let _=write!(source,"d{texture}.{method}(s{sampler}, n{uv}, ");metal_bounded_uint(source,layer);
@@ -2368,7 +2389,7 @@ impl Graph {
         let front_facing = self.uses_front_facing().then(|| (alloc(), alloc(), alloc(), alloc()));
         let depth_variable = if matches!(output, StageOutput::FragmentDepth(..) | StageOutput::FragmentAdvanced {depth:Some(_),..}) { Some(alloc()) } else { None };
         let cutout_ids = if matches!(output, StageOutput::FragmentCutout(..) | StageOutput::DepthCutout(..) | StageOutput::FragmentAdvanced {cutout:Some(_),..}) { Some((alloc(), alloc(), alloc(), alloc(), alloc())) } else { None };
-        let dynamic_array = self.nodes.iter().any(|node| matches!(node.op, Op::ArraySample { layer: ArrayLayer::Bounded { .. }, .. } | Op::DepthArraySample{layer:ArrayLayer::Bounded{..},..} | Op::Fetch2d { x: ArrayLayer::Bounded { .. }, .. } | Op::Fetch3 { coordinate: [ArrayLayer::Bounded { .. }, ..], .. } | Op::PaletteTransform { index: ArrayLayer::Bounded { .. }, .. } | Op::PaletteLoad { index: ArrayLayer::Bounded { .. }, .. }));
+        let dynamic_array = self.nodes.iter().any(|node| matches!(node.op, Op::ArraySample { layer: ArrayLayer::Bounded { .. }, .. } | Op::DepthArraySample{layer:ArrayLayer::Bounded{..},..} | Op::DepthArrayGather{layer:ArrayLayer::Bounded{..},..} | Op::Fetch2d { x: ArrayLayer::Bounded { .. }, .. } | Op::Fetch3 { coordinate: [ArrayLayer::Bounded { .. }, ..], .. } | Op::PaletteTransform { index: ArrayLayer::Bounded { .. }, .. } | Op::PaletteLoad { index: ArrayLayer::Bounded { .. }, .. }));
         let selection = self.nodes.iter().any(|node| matches!(node.op, Op::Select(..)|Op::SelectComponents(..)));
         let boolean = if dynamic_array || selection || front_facing.is_some() || depth_variable.is_some() || matches!(point_size,Some(PointOutput::Dynamic{..})) { Some(cutout_ids.map_or_else(&mut alloc, |ids| ids.0)) } else { cutout_ids.map(|ids| ids.0) };
         let array_boolean = if dynamic_array { boolean } else { None };
@@ -2923,6 +2944,11 @@ impl Graph {
                     if let Some((dx,dy))=grad { inst(&mut body,88,&[ty,value,combined,coordinate,4,id(dx),id(dy)]); }
                     else if let Some(lod) = lod { inst(&mut body, 88, &[ty, value, combined, coordinate, 2, id(lod)]); }
                     else { inst(&mut body, 87, &[ty, value, combined, coordinate]); }
+                }
+                Op::DepthArrayGather{texture,sampler,uv,layer,reference}=>{
+                    let layer_id=match layer{ArrayLayer::Fixed(layer)=>{let value=alloc();inst(&mut globals,43,&[1,value,(layer as f32).to_bits()]);value},ArrayLayer::Bounded{index,count}=>spirv_bounded_float(&mut body,&mut globals,&mut alloc,array_boolean.expect("depth gather layer boolean"),EXT,id(index),count)};
+                    let coordinate=alloc();inst(&mut body,80,&[3,coordinate,id(uv),layer_id]);let image=alloc();let sample=alloc();let combined=alloc();
+                    inst(&mut body,61,&[depth_array_type,image,resource_vars[usize::from(texture)]]);inst(&mut body,61,&[sampler_type,sample,resource_vars[usize::from(sampler)]]);inst(&mut body,86,&[depth_array_sampled,combined,image,sample]);inst(&mut body,97,&[4,value,combined,coordinate,id(reference)]);
                 }
                 Op::DepthArraySample{texture,sampler,uv,layer,reference,level_zero}=>{
                     let layer_id=match layer{ArrayLayer::Fixed(layer)=>{let value=alloc();inst(&mut globals,43,&[1,value,(layer as f32).to_bits()]);value},ArrayLayer::Bounded{index,count}=>spirv_bounded_float(&mut body,&mut globals,&mut alloc,array_boolean.expect("depth array index boolean"),EXT,id(index),count)};
